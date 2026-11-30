@@ -18,6 +18,7 @@ if [ -f android/app/src/main/AndroidManifest.xml ]; then
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>\
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>\
     <uses-permission android:name="android.permission.WAKE_LOCK"/>\
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>\
     <application#' "$M" && rm -f "$M.bak"
   fi
   sed -i.bak 's#android:label="[^"]*"#android:label="Tour Guide"#' "$M" && rm -f "$M.bak"
@@ -39,6 +40,7 @@ if [ -f ios/Runner/Info.plist ] && command -v /usr/libexec/PlistBuddy >/dev/null
   $PB -c "Add :NSPhotoLibraryUsageDescription string 'Add photos when you suggest a tourist place or send a screenshot to support.'" "$P" || true
   $PB -c "Add :NSCameraUsageDescription string 'Take photos of a tourist place you suggest.'" "$P" || true
   $PB -c "Add :NSMicrophoneUsageDescription string 'Record a video of a tourist place you suggest.'" "$P" || true
+  $PB -c "Add :NSPhotoLibraryAddUsageDescription string 'Save your trip videos to Photos.'" "$P" || true
   $PB -c "Set :CFBundleDisplayName 'Tour Guide'" "$P" || true
   if [ -n "${GOOGLE_IOS_CLIENT_ID:-}" ]; then
     REV=$(echo "$GOOGLE_IOS_CLIENT_ID" | awk -F. '{for(i=NF;i>0;i--) printf "%s%s",$i,(i>1?".":"")}')
@@ -59,5 +61,11 @@ fi
 # ---------------- Web ----------------
 if [ -f web/index.html ]; then
   sed -i.bak 's#<title>[^<]*</title>#<title>Tour Guide</title>#' web/index.html && rm -f web/index.html.bak
+  # trip video maker (WebCodecs + MP4)
+  cp tool/web/trip_video.js web/trip_video.js
+  if ! grep -q trip_video.js web/index.html; then
+    sed -i.bak 's#</head>#  <script src="trip_video.js"></script>\n</head>#' web/index.html && rm -f web/index.html.bak
+  fi
+  grep -n 'trip_video.js' web/index.html
 fi
 echo "Platform setup done."

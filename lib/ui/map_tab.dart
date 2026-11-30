@@ -7,6 +7,7 @@ import '../services/net.dart';
 import '../services/offline_tiles.dart';
 import '../state/app_state.dart';
 import 'ac_field.dart';
+import 'trip_video_sheet.dart';
 import 'common.dart';
 import 'help_sheet.dart';
 import 'map_view.dart';
@@ -89,6 +90,10 @@ class _MapTabState extends State<MapTab> {
                 a.trk.follow = false;
                 a.fit();
               }),
+              if (a.start != null || a.route != null) ...[
+                gap(8),
+                _round(Icons.movie_creation_outlined, 'Trip video for social media', () => openTripVideo(context)),
+              ],
             ]),
           ),
           // add place

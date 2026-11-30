@@ -98,6 +98,8 @@ mixin NavM on AppBase, TripsM {
     trk.follow = true;
     trk.got = false;
     trk.arr.clear();
+    trk.offN = 0;
+    trk.fastT = nowMs();
     trk.banner1 = ''; // no banner while just showing your location
     trk.banner2 = '';
     notifyListeners();
@@ -125,6 +127,11 @@ mixin NavM on AppBase, TripsM {
     } catch (_) {}
     trk.disp = null;
     trk.rr = null;
+    trk.offN = 0;
+    if (trk.rotated) {
+      trk.rotated = false;
+      cam(CamReq(bearing: 0, tilt: 0)); // back to north-up
+    }
     updDist();
     notifyListeners();
   }
@@ -220,17 +227,46 @@ mixin NavM on AppBase, TripsM {
     return c;
   }
 
-  void rerouteNav(Place t) {
+  /// Travel mode used for navigation: the one chosen in the place details (car when it was train/bus).
+  String navMode() {
+    final m = detChosen;
+    return m == 'bike' || m == 'foot' || m == 'moto' ? m! : 'car';
+  }
+
+  /// New route from where you are now to [t], like Google Maps:
+  ///  - after a missed turn / a different road ([check] = false): always switch to the fastest route from here;
+  ///  - every few minutes while on the route ([check] = true): switch only when another route is clearly faster.
+  void rerouteNav(Place t, {bool check = false}) {
     final now = nowMs(), pos = trk.pos;
-    if (pos == null || trk.rrBusy || now - trk.rrT < 20000) return;
+    if (pos == null || trk.rrBusy) return;
+    if (!check && now - trk.rrT < 8000) return;
     trk.rrT = now;
     trk.rrBusy = true;
-    Routing.routeLegs('car', [LL(pos.a, pos.o), t.ll], nocache: true).then((l) {
+    final m = navMode();
+    final here = LL(pos.a, pos.o);
+    final Future<List<Leg>> job = (m == 'car' || m == 'moto')
+        ? Routing.altRoutes(Pt('My location', pos.a, pos.o), Pt(t.n, t.a, t.o), const [],
+                tm: m == 'moto' ? 'motorcycle' : 'car')
+            .then((l) => List<Leg>.from(l))
+        : Routing.routeLegs(m, [here, t.ll], nocache: true).then((l) => l.whereType<Leg>().toList());
+    job.then((l) {
       trk.rrBusy = false;
-      if (l.first != null) {
-        trk.rr = (p: l.first!, to: t, steps: l.first!.steps, min: l.first!.min);
-        navUpdate();
+      if (!trk.on || l.isEmpty) return;
+      l.sort((x, y) => x.min.compareTo(y.min)); // fastest first (uses live traffic when TomTom is on)
+      final b = l.first;
+      if (b.pts.length < 2) return;
+      final via = b is RouteAlt && b.via.isNotEmpty ? ' via ${b.via}' : '';
+      if (check) {
+        final save = trk.remMin - b.min;
+        if (save < math.max(3, trk.remMin * .08)) return; // current route is still good
+        trk.rr = (p: b, to: t, steps: b.steps, min: b.min);
+        toast('⚡ Faster route found$via — saves ${fmt(save)}', ms: 7000);
+      } else {
+        trk.rr = (p: b, to: t, steps: b.steps, min: b.min);
+        toast('🔄 Re-routed$via · ${fmt(b.min)} to ${t.n}', ms: 5000);
       }
+      trk.offN = 0;
+      navUpdate();
     }).catchError((_) {
       trk.rrBusy = false;
     });
@@ -248,7 +284,18 @@ mixin NavM on AppBase, TripsM {
     }
     trk.disp = (a: pos.a, o: pos.o, acc: pos.acc, h: pos.h);
     final tgt = navTarget();
-    if (best != null && best.r.d <= math.max(40, pos.acc * .8 + 15)) {
+    // On the route? Allow for GPS error; a single bad fix doesn't count as leaving the route.
+    final tol = math.max(35.0, pos.acc * .8 + 15);
+    var onRoute = best != null && best.r.d <= tol;
+    if (onRoute) {
+      trk.offN = 0;
+    } else if (best != null && best.r.d <= tol * 3 && trk.offN < 2) {
+      trk.offN++;
+      onRoute = true; // wait for one more fix before re-routing
+    } else {
+      trk.offN++;
+    }
+    if (best != null && onRoute) {
       final c = best.c, r = best.r, p = c.p;
       if (r.d < 30) trk.disp = (a: r.a, o: r.o, acc: pos.acc, h: pos.h);
       final rem = math.max(0.0, p.len - r.s);
@@ -270,11 +317,19 @@ mixin NavM on AppBase, TripsM {
         }
       }
       trk.banner1 = nx != null ? '${arrow(nx)} ${nx.x} · in ${dist(nd)}' : '↑ Follow the blue route';
-      trk.banner2 = '${dist(rem)} · ~${fmt(c.min * (p.len > 0 ? rem / p.len : 0))} to ${c.to.n} · GPS ±${pos.acc.round()} m';
+      trk.remMin = c.min * (p.len > 0 ? rem / p.len : 0);
+      trk.banner2 = '${dist(rem)} · ~${fmt(trk.remMin)} to ${c.to.n} · GPS ±${pos.acc.round()} m';
+      // every 5 minutes: is there a faster way now (traffic changed)?
+      if (Net.online && trk.remMin > 10 && nowMs() - trk.fastT > 300000) {
+        trk.fastT = nowMs();
+        rerouteNav(c.to, check: true);
+      }
     } else if (tgt != null) {
       final dd = hav(pos.a, pos.o, tgt.a, tgt.o) * 1000;
-      trk.banner1 = '${best != null ? 'Off route · ' : ''}Head ${compass(bearing(LL(pos.a, pos.o), tgt.ll))} to ${tgt.n}';
-      trk.banner2 = '${dist(dd)} straight-line${Net.online ? ' · finding a route from here…' : ' · offline: re-routing needs internet, follow the saved blue route'}';
+      trk.banner1 = best != null && Net.online
+          ? '🔄 Off route · finding the fastest way to ${tgt.n}…'
+          : 'Head ${compass(bearing(LL(pos.a, pos.o), tgt.ll))} to ${tgt.n}';
+      trk.banner2 = '${dist(dd)} straight-line${Net.online ? '' : ' · offline: re-routing needs internet, follow the saved blue route'}';
       if (Net.online) rerouteNav(tgt);
     } else {
       // only your location (no place to navigate to): no banner, the blue dot is enough
@@ -307,7 +362,19 @@ mixin NavM on AppBase, TripsM {
     updDist();
     if (trk.follow) {
       final d = trk.disp ?? trk.pos!;
-      cam(CamReq(center: LL(d.a, d.o), zoom: trk.got ? null : 15.5));
+      final navigating = trk.banner1.isNotEmpty && navTarget() != null;
+      if (navigating && d.h != null) {
+        // like Google Maps: the map turns so the road ahead is "up", tilted a little
+        trk.rotated = true;
+        cam(CamReq(center: LL(d.a, d.o), zoom: trk.got ? null : 17, bearing: d.h, tilt: 45));
+      } else {
+        if (trk.rotated && !navigating) {
+          trk.rotated = false;
+          cam(CamReq(center: LL(d.a, d.o), zoom: trk.got ? null : 15.5, bearing: 0, tilt: 0));
+        } else {
+          cam(CamReq(center: LL(d.a, d.o), zoom: trk.got ? null : 15.5));
+        }
+      }
     }
     trk.got = true;
     notifyListeners();

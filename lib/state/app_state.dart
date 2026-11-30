@@ -54,6 +54,10 @@ class Trk {
   bool rrBusy = false;
   int rrT = 0;
   String banner1 = '', banner2 = '';
+  int offN = 0; // GPS fixes in a row that were off the route (re-route after 2, so GPS jumps don't trigger it)
+  int fastT = 0; // last "is there a faster route?" check
+  double remMin = 0; // minutes left on the route being followed
+  bool rotated = false; // map turned to the direction of travel
 }
 
 /// A camera move the map should perform.
@@ -61,7 +65,9 @@ class CamReq {
   final LL? center;
   final double? zoom;
   final List<LL>? fit;
-  CamReq({this.center, this.zoom, this.fit});
+  /// map rotation (degrees, 0 = north up) and tilt — used while navigating, like Google Maps
+  final double? bearing, tilt;
+  CamReq({this.center, this.zoom, this.fit, this.bearing, this.tilt});
 }
 
 class Pin {

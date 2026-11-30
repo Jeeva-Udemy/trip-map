@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
@@ -85,6 +87,7 @@ class TgMapState extends State<TgMap> {
       await m.addGeoJsonSource('pts', empty);
       await m.addGeoJsonSource('bub', empty);
       await m.addGeoJsonSource('cone', empty);
+      await m.addGeoJsonSource('me', empty);
       await m.addFillLayer('cone', 'cone', const FillLayerProperties(fillColor: _rt, fillOpacity: .35));
       await m.addLineLayer(
           'lines',
@@ -169,9 +172,49 @@ class TgMapState extends State<TgMap> {
               textHaloWidth: 3,
               textAllowOverlap: true,
               textOffset: [0, -1.4]));
+      // you: a blue arrow that points the way you are moving (added last = drawn on top)
+      try {
+        await m.addImage('nav-arrow', await _arrowPng());
+      } catch (_) {}
+      await m.addSymbolLayer(
+          'me',
+          's-me',
+          const SymbolLayerProperties(
+              iconImage: 'nav-arrow',
+              iconSize: .5,
+              iconRotate: ['get', 'h'],
+              iconRotationAlignment: 'map',
+              iconPitchAlignment: 'map',
+              iconAllowOverlap: true,
+              iconIgnorePlacement: true));
       ready = true;
       _sync();
     } catch (_) {}
+  }
+
+  /// The "you are here" arrow (Google-Maps style): white ring, blue disc, white arrow pointing up (north).
+  /// The map turns it to your direction of travel.
+  static Future<Uint8List> _arrowPng() async {
+    const s = 112.0;
+    final rec = ui.PictureRecorder();
+    final cv = Canvas(rec);
+    const c = Offset(s / 2, s / 2);
+    cv.drawCircle(c + const Offset(0, 3), s * .40, Paint()
+      ..color = const Color(0x55000000)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5));
+    cv.drawCircle(c, s * .40, Paint()..color = Colors.white);
+    cv.drawCircle(c, s * .33, Paint()..color = const Color(0xFF1A73E8));
+    final arrow = Path()
+      ..moveTo(s / 2, s * .20)
+      ..lineTo(s * .70, s * .72)
+      ..lineTo(s / 2, s * .60)
+      ..lineTo(s * .30, s * .72)
+      ..close();
+    cv.drawPath(arrow, Paint()..color = Colors.white);
+    final img = await rec.endRecording().toImage(s.toInt(), s.toInt());
+    final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+    img.dispose();
+    return bd!.buffer.asUint8List();
   }
 
   // ---------------- what to draw (port of the web app's draw()) ----------------
@@ -200,7 +243,7 @@ class TgMapState extends State<TgMap> {
     if (m == null || !ready || !mounted) return;
     final a = app;
     final lines = <Map<String, dynamic>>[], pts = <Map<String, dynamic>>[], bub = <Map<String, dynamic>>[];
-    var cone = <Map<String, dynamic>>[];
+    final cone = <Map<String, dynamic>>[], me = <Map<String, dynamic>>[];
     final zoom = m.cameraPosition?.zoom ?? 5;
     final nd = a.nDays();
     bool offDay(int i) => a.dayF >= 0 && i < a.order.length && a.order[i].day != a.dayF;
@@ -264,7 +307,7 @@ class TgMapState extends State<TgMap> {
       for (final g in a.legs) {
         lines.add(_line(g.pts, g.c, g.dash ? 3.5 : 6, 1, dash: g.dash, cas: !g.dash, z: 6));
       }
-      if (a.trk.on && a.trk.rr != null && a.legs.isEmpty) {
+      if (a.trk.on && a.trk.rr != null) {
         lines.add(_line(a.trk.rr!.p.pts, _rt, 5, 1, cas: true, z: 7));
       }
       pts.add(_pt(a.start!.ll, {'r': 8, 'c': '#ffffff', 'sc': _rt, 'sw': 4, 'z': 6}));
@@ -313,38 +356,18 @@ class TgMapState extends State<TgMap> {
         pts.add(_pt(LL(g.a, g.o), {'r': math.max(10, g.acc / mpp), 'c': _rt, 'op': .13, 'sop': 0, 'z': 40}));
       }
       if (g.h != null) {
-        final rr = 34 * mpp / 1000; // km
-        LL off(double b) {
-          final br = b * math.pi / 180;
-          return LL(g.a + rr / 111 * math.cos(br), g.o + rr / (111 * math.cos(g.a * math.pi / 180)) * math.sin(br));
-        }
-
-        final p1 = off(g.h! - 28), p2 = off(g.h! + 28);
-        cone = [
-          {
-            'type': 'Feature',
-            'geometry': {
-              'type': 'Polygon',
-              'coordinates': [
-                [
-                  [g.o, g.a],
-                  [p1.o, p1.a],
-                  [p2.o, p2.a],
-                  [g.o, g.a]
-                ]
-              ]
-            },
-            'properties': {}
-          }
-        ];
+        // direction known (you have moved a little): arrow pointing that way
+        me.add(_pt(LL(g.a, g.o), {'h': g.h}));
+      } else {
+        pts.add(_pt(LL(g.a, g.o), {'r': 9, 'c': _rt, 'sw': 3, 'z': 41}));
       }
-      pts.add(_pt(LL(g.a, g.o), {'r': 9, 'c': _rt, 'sw': 3, 'z': 41}));
     }
     try {
       await m.setGeoJsonSource('lines', {'type': 'FeatureCollection', 'features': lines});
       await m.setGeoJsonSource('pts', {'type': 'FeatureCollection', 'features': pts});
       await m.setGeoJsonSource('bub', {'type': 'FeatureCollection', 'features': bub});
       await m.setGeoJsonSource('cone', {'type': 'FeatureCollection', 'features': cone});
+      await m.setGeoJsonSource('me', {'type': 'FeatureCollection', 'features': me});
     } catch (_) {}
   }
 
@@ -399,6 +422,13 @@ class TgMapState extends State<TgMap> {
           top: 150,
           right: 70,
           bottom: math.min(widget.bottomPad, h * .5) + 30));
+      return;
+    }
+    if (r.bearing != null || r.tilt != null) {
+      final cp = m.cameraPosition;
+      final tgt = r.center != null ? LatLng(r.center!.a, r.center!.o) : (cp?.target ?? const LatLng(22.5, 79));
+      m.animateCamera(CameraUpdate.newCameraPosition(CameraPosition(
+          target: tgt, zoom: r.zoom ?? cp?.zoom ?? 15, bearing: r.bearing ?? cp?.bearing ?? 0, tilt: r.tilt ?? cp?.tilt ?? 0)));
       return;
     }
     if (r.center != null) {

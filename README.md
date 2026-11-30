@@ -22,8 +22,12 @@ Everything is built by GitHub Actions — nothing to install on your laptop.
 - Distances by road from the entry point, or from you while tracking
 - Place details: photos (Wikipedia, Commons, community uploads), description, videos,
   entry fee and best time (report → admin review), ways to get there (walk, cycle, bike, car, train, bus)
-- GPS tracking & turn-by-turn: follow mode, heading, off-route re-routing, “You reached …” → mark viewed,
-  screen kept awake
+- GPS tracking & turn-by-turn: blue direction arrow, map turns to your direction of travel while navigating
+  (Google-Maps style), automatic re-routing to the fastest route after a missed turn, a check every 5 minutes
+  for a faster route, “You reached …” → mark viewed, screen kept awake
+- 🎬 Trip video (map button): Travel-Animator-style MP4 — the route draws itself while a car / bike / plane / walker
+  travels it, places pop up, then a summary. 9:16, 1:1 or 16:9, 10–30 s, HD or Full HD, satellite or map.
+  Share / save to gallery on phones, download on the web (Chrome, Edge, Safari 16.4+)
 - Save offline: road route, places, photos and map tiles (tiles on Android / iOS)
 - Map types: Map / Satellite with names / Hybrid; OpenStreetMap(Esri) or TomTom maps; traffic layer
 - Set start on map, open the trip in Google Maps (split by day / 10 stops)
@@ -89,7 +93,9 @@ If the **Check code** step shows errors, copy them from the log and send them to
 - `lib/services/` – geocoding, places, routing, train/bus, details, autocomplete, backend, auth, map style, offline tiles
 - `lib/ui/` – map, panel, place details, trip / history / admin / suggest / help / login screens
 - `lib/core/` – models (same JSON as the web app), storage, helpers, static data (towns, states, seasonal places)
+- `lib/services/trip_video.dart` – draws the trip video frames; `video_sink*.dart` – MP4 encoding (phone / web)
 - `tool/setup_platforms.sh` – creates android/ios/web folders in CI and adds permissions
+- `tool/web/trip_video.js` – web video encoder (WebCodecs + mp4-muxer), copied into `web/` by the setup script
 - `neon/` – backend: `functions/api.ts` (API), `neon.ts` (config), `sql/` (tables), `scripts/` (migrate / import), `data/` (CSV to import)
 - `backend/Code.gs` – the old Apps Script backend, commented out (reference only)
 
