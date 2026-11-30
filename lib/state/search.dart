@@ -164,7 +164,7 @@ mixin SearchM on AppBase, TripsM {
         s = gpsPos;
       }
       say('Finding tourist places in ${d.name}…');
-      loader(true, 'Finding tourist places in ${d.name}', 'Checking our database first…');
+      loader(true, 'Finding tourist places in ${d.name}', 'Searching our database…');
       final p = await Places.fetchPlaces(d.lat, d.lng, radius, (st, l) {
         loaderSrc(st, l);
         msg = 'Finding tourist places in ${d.name}…';
@@ -201,12 +201,12 @@ mixin SearchM on AppBase, TripsM {
       d = mkTrip(d, draft: true);
       note = fn;
       if (Places.partial) {
-        note += 'OpenStreetMap was busy, so this list may miss some places — tap Go again later for the full list.';
+        note += 'Our database could not be reached, so this is the list saved on your phone. ';
       }
       load(d);
       sheet('half');
       barMinReq.value = true;
-      if (d.places.isEmpty) say('No tourist places found here. Try a bigger radius (⋯).');
+      if (d.places.isEmpty) say('No tourist places in our database around ${d.name} yet. Try a bigger radius (⋯), or suggest a place with “Add place”.');
     } catch (e) {
       final m = e is String ? e : 'Search failed. Check your internet connection and tap Go again.';
       final sd = findSaved(q);
@@ -229,10 +229,7 @@ mixin SearchM on AppBase, TripsM {
     busyOn();
     final p = await getGps();
     busyOff();
-    if (p == null) {
-      say('Could not get location. Allow location access, or type a start place.');
-      return;
-    }
+    if (p == null) return; // getGps already told the user why
     q0Ctrl.text = 'My location';
     if (qCtrl.text.trim().isEmpty) {
       search();
@@ -385,7 +382,7 @@ mixin SearchM on AppBase, TripsM {
       d.from = sp == null ? null : Pt(sp.name, sp.lat, sp.lng, sp.label);
       tpQ = dq;
       tpHead = 'Finding tourist places in ${d.name}…';
-      loader(true, 'Finding tourist places in ${d.name}', 'Checking our database first…');
+      loader(true, 'Finding tourist places in ${d.name}', 'Searching our database…');
       final p = await Places.fetchPlaces(d.lat, d.lng, r, (st, l) {
         loaderSrc(st, l);
         tpSrc = Map.of(st);
@@ -452,7 +449,7 @@ mixin SearchM on AppBase, TripsM {
     Timer(const Duration(seconds: 12), () => loader(false));
     if (tpRp != null) await tpRp;
     final tt = mkTrip(d, dFrom: f, dTo: t, sel: n == d.places.length ? null : Map.of(tpSel), useSel: true, draft: true);
-    note = tpPart ? 'OpenStreetMap was slow, so the place list may be incomplete.' : '';
+    note = tpPart ? 'Our database could not be reached, so this is the list saved on your phone. ' : '';
     tpD = null;
     tpShown = false;
     openTrip(tt);

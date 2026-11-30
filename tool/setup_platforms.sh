@@ -21,8 +21,13 @@ if [ -f android/app/src/main/AndroidManifest.xml ]; then
     <application#' "$M" && rm -f "$M.bak"
   fi
   sed -i.bak 's#android:label="[^"]*"#android:label="Tour Guide"#' "$M" && rm -f "$M.bak"
+  # stop the build if the location permissions did not make it into the manifest
+  if ! grep -q 'android.permission.ACCESS_FINE_LOCATION' "$M"; then
+    echo "::error::Location permissions are missing from AndroidManifest.xml"; exit 1
+  fi
+  grep -n 'uses-permission' "$M"
   for G in android/app/build.gradle.kts android/app/build.gradle; do
-    [ -f "$G" ] && sed -i.bak -E 's/minSdk( =|Version) flutter\.minSdkVersion/minSdk = 24/' "$G" && rm -f "$G.bak"
+    if [ -f "$G" ]; then sed -i.bak -E 's/minSdk( =|Version) flutter\.minSdkVersion/minSdk = 24/' "$G" && rm -f "$G.bak"; fi
   done
 fi
 

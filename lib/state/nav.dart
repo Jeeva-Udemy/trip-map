@@ -93,10 +93,7 @@ mixin NavM on AppBase, TripsM {
 
   // ---------- GPS tracking & turn-by-turn ----------
   Future<void> startTrk() async {
-    if (!await AppBase.locOk()) {
-      say('Location is not available. Allow location access for Tour Guide.');
-      return;
-    }
+    if (!await ensureLocation()) return;
     trk.on = true;
     trk.follow = true;
     trk.got = false;
@@ -111,8 +108,10 @@ mixin NavM on AppBase, TripsM {
     trk.sub = Geolocator.getPositionStream(
             locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 0))
         .listen(onPos, onError: (e) {
-      trk.banner1 = 'Location unavailable: allow location access';
+      trk.banner1 = 'Location unavailable';
+      trk.banner2 = 'Turn on Location (GPS) and allow location access for Tour Guide';
       notifyListeners();
+      ensureLocation();
     });
   }
 

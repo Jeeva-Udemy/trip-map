@@ -190,7 +190,7 @@ abstract class AppBase extends ChangeNotifier {
     if (s['db'] == 'ok') {
       ldSub = 'Found in our database';
     } else if (s['db'] == 'no') {
-      ldSub = 'Not in our database yet — searching other sources…';
+      ldSub = 'No places in our database here yet';
     }
     ldSrc = Map.of(s);
     ldCount = l.isNotEmpty ? '${l.length} places found so far' : '';
@@ -825,27 +825,55 @@ abstract class AppBase extends ChangeNotifier {
   }
 
   // ================= location =================
-  static Future<bool> locOk() async {
+  /// One place for every location feature (track button, "my location" in the planner, pins, start-up):
+  /// checks that Location (GPS) is on, shows the system permission pop-up when needed, and tells the
+  /// user what to do — with a button to open the right settings screen — when it can't continue.
+  Future<bool> ensureLocation({bool quiet = false}) async {
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) return false;
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        if (!quiet) {
+          toast('Location (GPS) is turned off. Turn it on to use your live location.', btn: 'Turn on', ms: 9000, fn: () {
+            Geolocator.openLocationSettings();
+          });
+        }
+        return false;
+      }
       var p = await Geolocator.checkPermission();
-      if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
-      return p == LocationPermission.always || p == LocationPermission.whileInUse;
-    } catch (_) {
+      if (p == LocationPermission.denied) {
+        p = await Geolocator.requestPermission(); // the system pop-up
+        Store.lsSet('locAsked', 1);
+      }
+      if (p == LocationPermission.deniedForever) {
+        if (!quiet) {
+          toast('Location access is blocked for Tour Guide. Allow it in Settings → Permissions → Location.',
+              btn: 'Open settings', ms: 10000, fn: () {
+            Geolocator.openAppSettings();
+          });
+        }
+        return false;
+      }
+      if (p == LocationPermission.denied) {
+        if (!quiet) toast('Location access was not allowed. Tap the location button again to allow it.', ms: 6000);
+        return false;
+      }
+      return true; // whileInUse or always
+    } catch (e) {
+      if (!quiet) toast('Location is not available on this device ($e)', ms: 6000);
       return false;
     }
   }
 
   Future<Pt?> getGps({bool high = true}) async {
-    if (!await locOk()) return null;
+    if (!await ensureLocation()) return null;
     try {
       final p = await Geolocator.getCurrentPosition(
           locationSettings: LocationSettings(
               accuracy: high ? LocationAccuracy.high : LocationAccuracy.medium,
-              timeLimit: const Duration(seconds: 15)));
+              timeLimit: const Duration(seconds: 20)));
       gpsPos = Pt('My location', p.latitude, p.longitude);
       return gpsPos;
     } catch (_) {
+      toast('Could not get your location. Move to an open area or try again.', ms: 6000);
       return null;
     }
   }
@@ -855,12 +883,17 @@ abstract class AppBase extends ChangeNotifier {
     cam(CamReq(center: const LL(22.5, 79), zoom: 3.8));
     () async {
       try {
-        if (!await Geolocator.isLocationServiceEnabled()) return;
-        final p = await Geolocator.checkPermission();
-        if (p == LocationPermission.denied || p == LocationPermission.deniedForever) return;
-        final pos = await Geolocator.getLastKnownPosition() ??
+        // Like the web app: ask for location once on the first start (the system pop-up), quietly afterwards.
+        final first = Store.ls('locAsked') == null;
+        if (first) Store.lsSet('locAsked', 1);
+        if (!await ensureLocation(quiet: !first)) return;
+        Position? last;
+        try {
+          last = await Geolocator.getLastKnownPosition(); // not available on the web
+        } catch (_) {}
+        final pos = last ??
             await Geolocator.getCurrentPosition(
-                locationSettings: const LocationSettings(timeLimit: Duration(seconds: 8)));
+                locationSettings: const LocationSettings(timeLimit: Duration(seconds: 10)));
         if (dest != null || trk.got) return;
         gpsPos = Pt('My location', pos.latitude, pos.longitude);
         if (q0Ctrl.text.isEmpty) q0Ctrl.text = 'My location';

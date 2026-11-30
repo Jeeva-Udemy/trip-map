@@ -133,7 +133,7 @@ class _TripTabState extends State<TripTab> {
                         a.tpMsg = 'Getting your location…';
                         a.notify();
                         final g = await a.getGps();
-                        a.tpMsg = g == null ? 'Could not get your location. Allow location access, or type a start place.' : '';
+                        a.tpMsg = g == null ? 'Could not get your location. Type a start place, or try the 📍 button again.' : '';
                         if (g != null) sC.text = 'My location';
                         a.notify();
                       },
@@ -201,7 +201,7 @@ class _TripTabState extends State<TripTab> {
           if (a.tpSrc != null) ...[gap(6), SrcChips(a.tpSrc!)],
           const Skel(5),
         ] else if (d.places.isEmpty)
-          Text('No tourist places found in ${d.name}. Try a bigger radius.', style: const TextStyle(fontWeight: FontWeight.w700))
+          Text('No tourist places in our database around ${d.name} yet. Try a bigger radius.', style: const TextStyle(fontWeight: FontWeight.w700))
         else ...[
           Text('${d.places.length} places in ${d.name}${a.tpLive ? ' so far' : ''} — tick the ones you want to visit',
               style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -212,9 +212,8 @@ class _TripTabState extends State<TripTab> {
               a.tFind(sC.text.trim(), dC.text.trim(), dF, dT, r);
             }),
           if (!a.tpLive && d.alts.isEmpty)
-            mu('${a.tpFar}${a.tpPart ? 'OpenStreetMap was slow, so this list may miss some places — search again later for the full list.' : ''}', size: 12),
-          if (!a.tpLive && a.tpFromDb)
-            TextButton(onPressed: a.moreSources, child: const Text('Not seeing a place? Search all sources')),
+            mu('${a.tpFar}${a.tpPart ? 'Our database could not be reached, so this is the list saved on your phone.' : ''}', size: 12),
+          // (the "Search all sources" link was removed — places come only from our database)
           Row(children: [
             OutlinedButton(
                 onPressed: () => setState(() => a.tpSel = {for (final p in d.places) p.key: 1}), child: const Text('Select all')),

@@ -226,7 +226,7 @@ class _MapTabState extends State<MapTab> {
                         if (a.qCtrl.text.trim().isNotEmpty && !a.busy) a.search();
                       },
                       onSubmit: a.search)),
-              IconButton(tooltip: 'Use my location', onPressed: a.gpsStart, icon: const Icon(Icons.location_on_outlined)),
+              // (the "use my location" icon was removed here — use the 🧭 button above the zoom buttons)
               TextButton.icon(
                   onPressed: () async {
                     if (await uiConfirm(context, 'Reset the map?',
@@ -302,13 +302,12 @@ class _MapTabState extends State<MapTab> {
 
   Widget _options(BuildContext context) {
     final a = app;
-    final saved = a.savedList();
     final hasKey = Net.ttAvail();
     return Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
       DropdownButton<String>(
         value: MapStyle.lyr(),
         items: const [
-          DropdownMenuItem(value: 'map', child: Text('Map')),
+          DropdownMenuItem(value: 'map', child: Text('Map (default)')),
           DropdownMenuItem(value: 'sat', child: Text('Satellite (with names)')),
           DropdownMenuItem(value: 'hyb', child: Text('Hybrid (roads + names)')),
         ],
@@ -345,23 +344,7 @@ class _MapTabState extends State<MapTab> {
           a.notify();
         },
       ),
-      DropdownButton<String>(
-        value: '',
-        items: [
-          const DropdownMenuItem(value: '', child: Text('Saved offline…')),
-          for (final d in saved)
-            DropdownMenuItem(value: toS(d['name']), child: Text('${toS(d['name'])} (${asList(d['places']).length})')),
-        ],
-        onChanged: (v) {
-          if (v == null || v.isEmpty) return;
-          final d = a.findSaved(v);
-          if (d != null) {
-            a.start = null;
-            a.note = '';
-            a.openSaved(d);
-          }
-        },
-      ),
+      // (the "Saved offline…" list was removed — saved trips open from the Trip tab, and offline searches use the saved copy)
       OutlinedButton(
           onPressed: () => a.saveOffline((pts, paths, prog) => OfflineTiles.save(a.dest!.name, pts, paths, TG.light, prog)),
           child: const Text('⬇ Save offline')),

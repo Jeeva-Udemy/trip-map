@@ -22,7 +22,7 @@ class MapStyle {
 
   static String lyr() {
     final v = Store.ls('lyr')?.toString();
-    return v == 'map' || v == 'hyb' || v == 'sat' ? v! : 'sat';
+    return v == 'map' || v == 'hyb' || v == 'sat' ? v! : 'map'; // default: Map
   }
 
   static bool traffic() => Store.ls('traffic') != null;

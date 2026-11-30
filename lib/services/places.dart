@@ -256,41 +256,47 @@ class Places {
       prog({'cache': 'ok'}, l);
       return l;
     }
-    final s = <String, String>{};
-    if (Backend.on && !live) {
-      s['db'] = 'wait';
+    // Places come ONLY from our own database (Neon) — see neon/functions/api.ts "near".
+    if (!Backend.on) {
+      throw 'The place database is not connected in this build (BACKEND_URL is not set). Add the BACKEND_URL variable on GitHub and build again.';
+    }
+    final s = <String, String>{'db': 'wait'};
+    prog(s, []);
+    final db = await dbNear(lat, lng, r, q);
+    if (db == null) {
+      s['db'] = 'no';
       prog(s, []);
-    }
-    final db = live ? null : await dbNear(lat, lng, r, q);
-    if (db != null && db.isNotEmpty) {
-      s['db'] = 'ok';
-      final l = mergeDb(db);
-      lastFromDb = true;
-      prog(s, l);
-      Store.put('r', key, {'t': nowMs(), 'list': l.map((p) => p.toJson()).toList(), 'db': 1});
-      return l;
-    }
-    if (s.containsKey('db')) s['db'] = 'no';
-    try {
-      final res = await livePlaces(lat, lng, r, s, prog, db ?? []);
-      pushPlaces(res.list, signedIn);
-      if (res.complete) {
-        Store.put('r', key, {'t': nowMs(), 'list': res.list.map((p) => p.toJson()).toList()});
-      } else {
-        partial = true;
-      }
-      return res.list;
-    } catch (e) {
-      if (db != null && db.isNotEmpty) {
-        partial = true;
-        return mergeP([db]);
-      }
       if (cl.isNotEmpty) {
-        partial = true;
+        partial = true; // offline / server not reachable: use the copy saved on the phone
         return cl.map(Place.fromJson).toList();
       }
-      rethrow;
+      throw 'Could not reach our place database. Check your internet and try again.';
     }
+    s['db'] = 'ok';
+    final l = mergeDb(db);
+    lastFromDb = true;
+    prog(s, l);
+    Store.put('r', key, {'t': nowMs(), 'list': l.map((p) => p.toJson()).toList(), 'db': 1});
+    return l;
+
+    // ---- Live sources: switched off. Searches use only our database. ----
+    // Kept for reference (and still used by Admin → Database → "Add an area" to fill the database):
+    //
+    // if (s.containsKey('db')) s['db'] = 'no';
+    // try {
+    //   final res = await livePlaces(lat, lng, r, s, prog, db ?? []);   // OpenStreetMap + Wikipedia + TomTom
+    //   pushPlaces(res.list, signedIn);
+    //   if (res.complete) {
+    //     Store.put('r', key, {'t': nowMs(), 'list': res.list.map((p) => p.toJson()).toList()});
+    //   } else {
+    //     partial = true;
+    //   }
+    //   return res.list;
+    // } catch (e) {
+    //   if (db != null && db.isNotEmpty) { partial = true; return mergeP([db]); }
+    //   if (cl.isNotEmpty) { partial = true; return cl.map(Place.fromJson).toList(); }
+    //   rethrow;
+    // }
   }
 
   // ---- approved community places (cached; refreshed every 10 min when online) ----
@@ -390,7 +396,7 @@ class Places {
     return res;
   }
 
-  /// Places around a point: cache → our database → live sources, plus community and private places.
+  /// Places around a point: saved copy (1 hour) → our database, plus community and private places.
   static Future<List<Place>> fetchPlaces(double lat, double lng, int r, Prog prog,
       {bool live = false, String q = '', bool signedIn = false, List<dynamic> myPlaces = const []}) async {
     try {
