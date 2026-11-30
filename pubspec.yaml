@@ -1,0 +1,23 @@
+name: flutter_map_app
+description: Tour Guide map app - Android, iOS and Web from one codebase (Flutter + MapLibre).
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  maplibre_gl: ^0.28.1
+  geolocator: ^14.0.0
+  http: ^1.2.0
+  url_launcher: ^6.3.0
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/places.geojson
