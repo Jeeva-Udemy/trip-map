@@ -109,7 +109,8 @@ class _MapTabState extends State<MapTab> {
             ),
           ),
           // navigation banner
-          if (a.trk.on)
+          // turn-by-turn banner: only while navigating to a place (hidden when just showing your location)
+          if (a.trk.on && a.trk.banner1.isNotEmpty)
             Positioned(
               left: 10,
               right: 60,

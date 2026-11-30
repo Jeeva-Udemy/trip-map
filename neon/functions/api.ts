@@ -454,10 +454,19 @@ function limited(ip: string) { // ~600 requests a minute per address (a map scre
 
 // ---------------------------------------------------------------- HTTP
 const app = new Hono();
-const origins = String(process.env.ALLOWED_ORIGINS || '').split(/[\s,]+/).filter(Boolean);
-app.use('*', cors({ origin: origins.length ? origins : '*', allowMethods: ['GET', 'POST', 'OPTIONS'], maxAge: 86400 }));
+// Web origins allowed to call the API from a browser (compared without case: GitHub user names have capitals,
+// browsers send them in lower case). Phones don't send an Origin, so this only affects the web app.
+const origins = String(process.env.ALLOWED_ORIGINS || '').toLowerCase().split(/[\s,]+/).filter(Boolean)
+  .map((o) => o.replace(/\/+$/, ''));
+app.use('*', cors({
+  origin: (o) => (!origins.length || origins.includes(String(o).toLowerCase()) ? o || '*' : null),
+  allowMethods: ['GET', 'POST', 'OPTIONS'],
+  maxAge: 86400,
+}));
 
 const fail = (e: unknown) => ({ ok: false, error: typeof e === 'string' ? e : (e as Error)?.message || String(e) });
+// anything unexpected still answers with JSON (and the CORS headers), so the app can show the reason
+app.onError((e, c) => c.json(fail(e), 500));
 
 app.get('/tt/*', async (c) => {
   const key = process.env.TOMTOM_KEY;

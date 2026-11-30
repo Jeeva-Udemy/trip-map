@@ -41,6 +41,13 @@ class MapStyle {
     return esri[l]!;
   }
 
+  static int maxZoomOf(String url) {
+    if (url.contains('api.tomtom.com') || url.contains('/tt/')) return 18;
+    if (url.contains('World_Imagery')) return 17; // satellite photos
+    if (url.contains('/Reference/')) return 16; // names / roads drawn on top of the satellite photos
+    return 17; // street map
+  }
+
   static String attribution(String l) {
     if (Net.ttTiles()) return l == 'map' ? 'Map © TomTom' : 'Imagery and labels © TomTom';
     return {
@@ -63,7 +70,9 @@ class MapStyle {
       }
     ];
     for (var i = 0; i < t.length; i++) {
-      sources['base$i'] = {'type': 'raster', 'tiles': [t[i]], 'tileSize': 256, 'maxzoom': 19};
+      // Highest zoom with real pictures; beyond it the map enlarges the last real tile instead of
+      // showing Esri's "Map data not yet available" placeholder.
+      sources['base$i'] = {'type': 'raster', 'tiles': [t[i]], 'tileSize': 256, 'maxzoom': maxZoomOf(t[i])};
       layers.add({'id': 'base$i', 'type': 'raster', 'source': 'base$i'});
     }
     if (!forOffline && traffic() && Net.ttOn()) {

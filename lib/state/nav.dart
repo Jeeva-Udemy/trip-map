@@ -98,7 +98,7 @@ mixin NavM on AppBase, TripsM {
     trk.follow = true;
     trk.got = false;
     trk.arr.clear();
-    trk.banner1 = 'Waiting for GPS…';
+    trk.banner1 = ''; // no banner while just showing your location
     trk.banner2 = '';
     notifyListeners();
     try {
@@ -277,7 +277,8 @@ mixin NavM on AppBase, TripsM {
       trk.banner2 = '${dist(dd)} straight-line${Net.online ? ' · finding a route from here…' : ' · offline: re-routing needs internet, follow the saved blue route'}';
       if (Net.online) rerouteNav(tgt);
     } else {
-      trk.banner1 = '📍 GPS ±${pos.acc.round()} m';
+      // only your location (no place to navigate to): no banner, the blue dot is enough
+      trk.banner1 = '';
       trk.banner2 = '';
     }
     final n0 = nextIdx();

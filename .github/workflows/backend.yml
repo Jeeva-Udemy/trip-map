@@ -67,8 +67,11 @@ jobs:
           ADMIN_EMAILS: ${{ vars.ADMIN_EMAILS }}
           GOOGLE_CLIENT_IDS: ${{ vars.GOOGLE_CLIENT_IDS }}
           TOMTOM_KEY: ${{ secrets.TOMTOM_KEY }}
-          ALLOWED_ORIGINS: https://${{ github.repository_owner }}.github.io
-        run: npx neon deploy -y --project-id "$NEON_PROJECT_ID"
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          export ALLOWED_ORIGINS="https://$(echo "$OWNER" | tr '[:upper:]' '[:lower:]').github.io"
+          echo "Web app allowed from: $ALLOWED_ORIGINS"
+          npx neon deploy -y --project-id "$NEON_PROJECT_ID"
 
       - name: Show the function URL (put it in the BACKEND_URL variable)
         run: npx neon functions get api --project-id "$NEON_PROJECT_ID"
