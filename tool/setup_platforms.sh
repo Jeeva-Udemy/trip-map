@@ -5,6 +5,7 @@
 #   env GOOGLE_IOS_CLIENT_ID (optional) – adds the iOS Google sign-in URL scheme
 set -euo pipefail
 PLATFORMS="${1:-android,ios,web}"
+COMPILE_SDK=36   # plugins such as flutter_quick_video_encoder ship with compileSdk 33; AndroidX deps need >= 34
 
 flutter create . --platforms="$PLATFORMS" --org com.jeeva.tourguide --project-name flutter_map_app
 rm -rf test   # default counter-app test does not apply to this app
@@ -28,8 +29,51 @@ if [ -f android/app/src/main/AndroidManifest.xml ]; then
   fi
   grep -n 'uses-permission' "$M"
   for G in android/app/build.gradle.kts android/app/build.gradle; do
-    if [ -f "$G" ]; then sed -i.bak -E 's/minSdk( =|Version) flutter\.minSdkVersion/minSdk = 24/' "$G" && rm -f "$G.bak"; fi
+    if [ -f "$G" ]; then
+      sed -i.bak -E 's/minSdk( =|Version) flutter\.minSdkVersion/minSdk = 24/' "$G" && rm -f "$G.bak"
+      # app module: compile against a new enough SDK for the AndroidX libraries
+      sed -i.bak -E "s/compileSdk(Version)?( =)? flutter\.compileSdkVersion/compileSdk = $COMPILE_SDK/" "$G" && rm -f "$G.bak"
+    fi
   done
+
+  # Plugin modules (e.g. flutter_quick_video_encoder, compileSdk 33) use their own compileSdk,
+  # which makes :plugin:checkReleaseAarMetadata fail. Force a newer one on every subproject.
+  ROOT=""
+  for R in android/build.gradle.kts android/build.gradle; do
+    if [ -f "$R" ]; then ROOT="$R"; break; fi
+  done
+  if [ -n "$ROOT" ] && ! grep -q 'forceCompileSdk' "$ROOT"; then
+    if [[ "$ROOT" == *.kts ]]; then
+      cat >> "$ROOT" <<EOF
+
+// forceCompileSdk: some plugins ship with an old compileSdk
+subprojects {
+    if (project.name != "app") {
+        val forceCompileSdk: Project.() -> Unit = {
+            extensions.findByName("android")?.withGroovyBuilder {
+                "compileSdkVersion"($COMPILE_SDK)
+            }
+        }
+        if (state.executed) forceCompileSdk() else afterEvaluate { forceCompileSdk() }
+    }
+}
+EOF
+    else
+      cat >> "$ROOT" <<EOF
+
+// forceCompileSdk: some plugins ship with an old compileSdk
+subprojects { p ->
+    if (p.name != "app") {
+        def forceCompileSdk = {
+            if (p.hasProperty("android")) { p.android.compileSdkVersion $COMPILE_SDK }
+        }
+        if (p.state.executed) { forceCompileSdk() } else { p.afterEvaluate { forceCompileSdk() } }
+    }
+}
+EOF
+    fi
+    echo "Forced compileSdk $COMPILE_SDK on plugin modules in $ROOT"
+  fi
 fi
 
 # ---------------- iOS ----------------
