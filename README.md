@@ -1,0 +1,109 @@
+# Tour Guide — Flutter + MapLibre (Android · iOS · Web)
+
+A port of every feature in the Tour Guide web app (`index.html`) to one Flutter codebase.
+The backend is **Neon Postgres + a Neon Function** (`neon/`), which replaced the Google Sheet + Apps Script
+backend (kept, commented out, in `backend/Code.gs`). Trips are still backed up to each user's own Google Drive,
+so they sync between the web app and this app.
+Everything is built by GitHub Actions — nothing to install on your laptop.
+
+## Features (same as index.html)
+- Sign in with Google (Drive backup of trips) or continue as guest; day / night theme
+- Map tab: Start (📍 my location) → up to 5 stops (reorder / remove) → Destination, Go, Swap, Reset
+- Search-as-you-type: popular Indian towns, states, seasonal places, your recent searches and trips,
+  the place database and community places; typo tolerant; live TomTom / Photon results
+- “Not the right place?” alternatives; far-away start warning
+- Tourist places from our database first, then OpenStreetMap + Wikipedia + TomTom together
+  (live source status), community and private places merged in, results saved back to the database
+- Up to 3 road routes with live traffic (TomTom) or OSRM, time bubbles, tap a route to choose it,
+  refresh with traffic, legs through stops, Car / Train / Bus / Bike options with estimates and links
+- Trip order (nearest-next), numbered markers, road route through all places, multi-day split
+  (auto-plan + move a place to another day), day colours and day filters, busy-day warning
+- To visit / Visited (undo) / Choose (re-plan with the selected places)
+- Distances by road from the entry point, or from you while tracking
+- Place details: photos (Wikipedia, Commons, community uploads), description, videos,
+  entry fee and best time (report → admin review), ways to get there (walk, cycle, bike, car, train, bus)
+- GPS tracking & turn-by-turn: follow mode, heading, off-route re-routing, “You reached …” → mark viewed,
+  screen kept awake
+- Save offline: road route, places, photos and map tiles (tiles on Android / iOS)
+- Map types: Map / Satellite with names / Hybrid; OpenStreetMap(Esri) or TomTom maps; traffic layer
+- Set start on map, open the trip in Google Maps (split by day / 10 stops)
+- Trip tab: profile & backup status, plan by dates + destination + radius, tick places, your trips
+  (open / finish / delete with undo), seasonal ideas, my place suggestions
+- History: completed trips, places covered / missed, distance, reopen / delete; trips auto-finish after their dates
+- Suggest a place: drop a pin or use your location, name, category, public/private, description,
+  entry fee, best time, up to 6 photos + 2 videos, offline queue
+- Help & Support: problem / question / idea / feedback, screenshot, device details, your messages & replies, FAQ
+- Admin (admins only): pending / approved / rejected requests with edit + approve / reject / delete,
+  live places hide / show, place database (add a whole area, search, hide / show), support inbox with replies
+
+## One-time setup
+
+### 1. Repository
+1. Create a **public** GitHub repository (public = free Actions minutes, incl. macOS for iOS).
+2. **Add file → Upload files**: everything in this folder (`lib`, `tool`, `backend`, `pubspec.yaml`,
+   `analysis_options.yaml`, `.gitignore`, `README.md`). Commit to `main`.
+3. **Add file → Create new file**, name `.github/workflows/build.yml`, paste the contents of `build.yml`, commit.
+
+### 2. Secrets and variables (Settings → Secrets and variables → Actions)
+| Type | Name | Value |
+|---|---|---|
+| Secret | `ANDROID_KEYSTORE_B64` | the text inside `keystore_base64.txt` (in your Map folder) |
+| Variable | `BACKEND_URL` | your Neon Function URL (from the backend workflow) |
+| Variable | `TT_PROXY` | `1` — TomTom goes through the backend, the key is not in the app |
+| Variable | `GOOGLE_WEB_CLIENT_ID` | your Google OAuth client ID (from `config.js`) |
+| Variable | `GOOGLE_IOS_CLIENT_ID` | optional, only if you make an iOS client |
+
+### 3. Google Cloud Console → APIs & Services → Credentials (same project as the web client)
+- **Create credentials → OAuth client ID → Android**
+  - Package name: `com.jeeva.tourguide.flutter_map_app`
+  - SHA-1: `DD:72:CE:61:6C:27:0F:D3:8C:6B:43:76:28:F9:4E:89:78:F2:36:6D`
+- Web client → **Authorized JavaScript origins** must include `https://<your-user>.github.io`
+  (already there if your old web app runs on GitHub Pages).
+- iOS (optional): OAuth client type iOS, bundle ID `com.jeeva.tourguide.flutterMapApp`.
+
+### 4. Backend on Neon (database + API)
+1. **Add file → Create new file** `.github/workflows/backend.yml`, paste the contents of `backend.yml`.
+2. Secrets: `NEON_API_KEY` (Neon Console → Account settings → API keys), `TOMTOM_KEY` (optional).
+   Variables: `NEON_PROJECT_ID` (Neon → Settings → General), `ADMIN_EMAILS`, `GOOGLE_CLIENT_IDS`
+   (web + Android client IDs, comma separated).
+3. Actions → **Deploy backend (Neon)** → Run workflow → tick **Import** the first time
+   (loads `neon/data/*.csv`; safe to repeat). It creates the tables, deploys the function and prints its URL.
+4. Put that URL in the `BACKEND_URL` variable, set variable `TT_PROXY` = `1`, and re-run **Build Android, Web & iOS**.
+5. Optional: export the other Google Sheet tabs (Requests, Places, Fees, Support) as CSV into `neon/data/`
+   named `requests.csv`, `places.csv`, `fees.csv`, `support.csv` and run the import again.
+
+### 5. GitHub Pages
+Settings → Pages → Source: **GitHub Actions**, then re-run the workflow.
+Web app: `https://<your-user>.github.io/<repo-name>/`
+
+## Getting the apps
+Actions → latest run → **Artifacts**:
+- `tour-guide-android-apk` → unzip, copy `app-release.apk` to the phone, install.
+- `tour-guide-ios-unsigned` → proves iOS builds; installing on an iPhone needs an Apple Developer account.
+
+If the **Check code** step shows errors, copy them from the log and send them to Claude to fix.
+
+## Code map
+- `lib/main.dart` – start-up, bottom tabs
+- `lib/state/` – everything the app knows and does (`app_state.dart`, `trips.dart`, `search.dart`, `nav.dart`)
+- `lib/services/` – geocoding, places, routing, train/bus, details, autocomplete, backend, auth, map style, offline tiles
+- `lib/ui/` – map, panel, place details, trip / history / admin / suggest / help / login screens
+- `lib/core/` – models (same JSON as the web app), storage, helpers, static data (towns, states, seasonal places)
+- `tool/setup_platforms.sh` – creates android/ios/web folders in CI and adds permissions
+- `neon/` – backend: `functions/api.ts` (API), `neon.ts` (config), `sql/` (tables), `scripts/` (migrate / import), `data/` (CSV to import)
+- `backend/Code.gs` – the old Apps Script backend, commented out (reference only)
+
+## Where every secret lives
+| What | Where it is kept | In the app? |
+|---|---|---|
+| Database password (`DATABASE_URL`) | Neon only — injected into the function; the workflow fetches it at run time and masks it | Never |
+| `NEON_API_KEY` | GitHub secret | Never |
+| TomTom key | GitHub secret → function environment (`/tt/` proxy adds it) | Never |
+| Admin emails | GitHub variable → function environment | Never |
+| Android signing key | GitHub secret `ANDROID_KEYSTORE_B64` | Never |
+| Google OAuth client IDs | GitHub variables (public identifiers by design, not secrets) | Yes (by design) |
+| Backend URL | GitHub variable (public endpoint) | Yes (by design) |
+
+The function checks the Google sign-in token on every write, only accepts your client IDs, keeps admin
+actions server-side, uses parameterised SQL, rate-limits the TomTom proxy, and stores photos in a private
+bucket shown through 1-hour signed links.

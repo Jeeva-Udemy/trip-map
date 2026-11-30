@@ -1,0 +1,484 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:maplibre_gl/maplibre_gl.dart';
+
+import '../core/config.dart';
+import '../core/models.dart';
+import '../core/store.dart';
+import '../core/util.dart';
+import '../services/map_style.dart';
+import '../services/net.dart';
+import '../state/app_state.dart';
+import 'common.dart';
+
+const _rt = '#1a73e8', _vc = '#8a939c';
+
+/// The map: raster tiles (Esri / TomTom) + everything the app draws (routes, numbered places, you).
+class TgMap extends StatefulWidget {
+  final double bottomPad;
+  const TgMap({super.key, this.bottomPad = 200});
+  @override
+  State<TgMap> createState() => TgMapState();
+}
+
+class TgMapState extends State<TgMap> {
+  MapLibreMapController? c;
+  bool ready = false;
+  String styleKey = '';
+  String style = '';
+  Timer? _deb;
+  Offset? _down;
+  double _moved = 0;
+
+  String _key() =>
+      '${MapStyle.lyr()}|${Net.prov()}|${MapStyle.traffic()}|${TG.light}|${Net.ttTiles()}|${Net.ttOn()}';
+
+  @override
+  void initState() {
+    super.initState();
+    styleKey = _key();
+    style = MapStyle.build(light: TG.light);
+    app.addListener(_changed);
+    app.camReq.addListener(_cam);
+    Net.ttChanged.addListener(_restyle);
+    Net.onlineChanges.addListener(_restyle);
+  }
+
+  @override
+  void dispose() {
+    app.removeListener(_changed);
+    app.camReq.removeListener(_cam);
+    Net.ttChanged.removeListener(_restyle);
+    Net.onlineChanges.removeListener(_restyle);
+    _deb?.cancel();
+    super.dispose();
+  }
+
+  /// Map type / provider / traffic / theme changed → new style.
+  void _restyle() {
+    final k = _key();
+    if (k == styleKey) return;
+    styleKey = k;
+    ready = false;
+    setState(() => style = MapStyle.build(light: TG.light));
+  }
+
+  void restyle() => _restyle();
+
+  void _changed() {
+    if (_key() != styleKey) {
+      _restyle();
+      return;
+    }
+    _deb?.cancel();
+    _deb = Timer(const Duration(milliseconds: 30), _sync);
+  }
+
+  Future<void> _onStyle() async {
+    final m = c;
+    if (m == null) return;
+    final empty = {'type': 'FeatureCollection', 'features': <dynamic>[]};
+    try {
+      await m.addGeoJsonSource('lines', empty);
+      await m.addGeoJsonSource('pts', empty);
+      await m.addGeoJsonSource('bub', empty);
+      await m.addGeoJsonSource('cone', empty);
+      await m.addFillLayer('cone', 'cone', const FillLayerProperties(fillColor: _rt, fillOpacity: .35));
+      await m.addLineLayer(
+          'lines',
+          'l-casing',
+          LineLayerProperties(
+              lineColor: '#ffffff',
+              lineWidth: ['+', ['get', 'w'], 4],
+              lineOpacity: ['*', ['get', 'op'], .9],
+              lineJoin: 'round',
+              lineCap: 'round',
+              lineSortKey: ['get', 'z']),
+          filter: ['==', ['get', 'cas'], 1]);
+      await m.addLineLayer(
+          'lines',
+          'l-solid',
+          LineLayerProperties(
+              lineColor: ['get', 'c'],
+              lineWidth: ['get', 'w'],
+              lineOpacity: ['get', 'op'],
+              lineJoin: 'round',
+              lineCap: 'round',
+              lineSortKey: ['get', 'z']),
+          filter: ['==', ['get', 'dash'], 0]);
+      await m.addLineLayer(
+          'lines',
+          'l-dash',
+          LineLayerProperties(
+              lineColor: ['get', 'c'],
+              lineWidth: ['get', 'w'],
+              lineOpacity: ['get', 'op'],
+              lineDasharray: [2, 1.8],
+              lineSortKey: ['get', 'z']),
+          filter: ['==', ['get', 'dash'], 1]);
+      await m.addCircleLayer(
+          'pts',
+          'c-main',
+          CircleLayerProperties(
+              circleRadius: ['get', 'r'],
+              circleColor: ['get', 'c'],
+              circleOpacity: ['get', 'op'],
+              circleStrokeColor: ['get', 'sc'],
+              circleStrokeWidth: ['get', 'sw'],
+              circleStrokeOpacity: ['get', 'sop'],
+              circleSortKey: ['get', 'z']));
+      await m.addSymbolLayer(
+          'pts',
+          's-num',
+          SymbolLayerProperties(
+              textField: ['get', 'num'],
+              textFont: Cfg.fontBold,
+              textSize: 11.5,
+              textColor: ['get', 'tc'],
+              textOpacity: ['get', 'op'],
+              textAllowOverlap: true,
+              textIgnorePlacement: true),
+          filter: ['has', 'num']);
+      await m.addSymbolLayer(
+          'pts',
+          's-lbl',
+          SymbolLayerProperties(
+              textField: ['get', 'lbl'],
+              textFont: Cfg.fontRegular,
+              textSize: 11.5,
+              textColor: TG.light ? '#18221c' : '#f4f1ea',
+              textHaloColor: TG.light ? '#f4f0e6' : '#08100c',
+              textHaloWidth: 2,
+              textOpacity: ['get', 'lop'],
+              textVariableAnchor: ['left', 'right', 'top', 'bottom'],
+              textRadialOffset: 1.3,
+              textJustify: 'auto',
+              textMaxWidth: 14),
+          filter: ['has', 'lbl']);
+      await m.addSymbolLayer(
+          'bub',
+          's-bub',
+          SymbolLayerProperties(
+              textField: ['get', 't'],
+              textFont: Cfg.fontBold,
+              textSize: 12.5,
+              textColor: ['get', 'tc'],
+              textHaloColor: ['get', 'hc'],
+              textHaloWidth: 3,
+              textAllowOverlap: true,
+              textOffset: [0, -1.4]));
+      ready = true;
+      _sync();
+    } catch (_) {}
+  }
+
+  // ---------------- what to draw (port of the web app's draw()) ----------------
+  Map<String, dynamic> _line(List<LL> pts, String c, double w, double op,
+          {bool dash = false, bool cas = false, int z = 0, String kind = '', int k = -1}) =>
+      {
+        'type': 'Feature',
+        'geometry': {
+          'type': 'LineString',
+          'coordinates': pts.map((p) => [p.o, p.a]).toList()
+        },
+        'properties': {'c': c, 'w': w, 'op': op, 'dash': dash ? 1 : 0, 'cas': cas ? 1 : 0, 'z': z, 'kind': kind, 'k': k}
+      };
+
+  Map<String, dynamic> _pt(LL p, Map<String, dynamic> props) => {
+        'type': 'Feature',
+        'geometry': {
+          'type': 'Point',
+          'coordinates': [p.o, p.a]
+        },
+        'properties': {'op': 1, 'sop': 1, 'sw': 0, 'sc': '#ffffff', 'tc': '#ffffff', 'lop': 1, 'z': 0, ...props}
+      };
+
+  Future<void> _sync() async {
+    final m = c;
+    if (m == null || !ready || !mounted) return;
+    final a = app;
+    final lines = <Map<String, dynamic>>[], pts = <Map<String, dynamic>>[], bub = <Map<String, dynamic>>[];
+    var cone = <Map<String, dynamic>>[];
+    final zoom = m.cameraPosition?.zoom ?? 5;
+    final nd = a.nDays();
+    bool offDay(int i) => a.dayF >= 0 && i < a.order.length && a.order[i].day != a.dayF;
+    if (a.start != null) {
+      final dim = a.legs.isNotEmpty;
+      final r = a.route;
+      if (r != null && r.pts.length > 1) {
+        final al = r.alts.length > 1 ? r.alts : null;
+        if (al != null) {
+          for (var k = 0; k < al.length; k++) {
+            if (k == r.sel) continue;
+            lines.add(_line(al[k].pts, '#8ab4f8', 5, dim ? .25 : .95, cas: !dim, z: 1, kind: 'alt', k: k));
+          }
+        }
+        lines.add(_line(r.pts, _rt, al != null ? 5 : 4, dim ? .3 : (al != null ? .95 : .6), cas: al != null && !dim, z: 2));
+        if (!dim) {
+          for (final t in r.traffic) {
+            final i1 = math.min(t.i1 + 1, r.pts.length);
+            if (t.i0 < 0 || t.i0 >= i1) continue;
+            final seg = r.pts.sublist(t.i0, i1);
+            if (seg.length > 1) {
+              lines.add(_line(seg, t.m >= 3 ? '#d93025' : (t.m == 2 ? '#e8710a' : '#f9ab00'), 5, 1, z: 3));
+            }
+          }
+        }
+        pts.add(_pt(r.pts.first, {'r': 11, 'c': _rt, 'sw': 2, 'num': 'A', 'z': 5}));
+        final stops = a.dest?.stops ?? [];
+        for (var i = 0; i < stops.length; i++) {
+          pts.add(_pt(stops[i].ll, {'r': 11, 'c': '#ffffff', 'sc': _rt, 'sw': 3, 'num': String.fromCharCode(66 + i), 'tc': _rt, 'z': 5}));
+        }
+        // time bubbles: tap one to choose that route
+        if (al != null && a.legs.isEmpty) {
+          for (var k = 0; k < al.length; k++) {
+            final p = _bubbleAt(al, k);
+            if (p == null) continue;
+            final sel = k == r.sel;
+            bub.add(_pt(p, {'t': fmt(al[k].min), 'tc': sel ? '#ffffff' : '#1967d2', 'hc': sel ? _rt : '#ffffff', 'k': k, 'kind': 'bub'}));
+          }
+        }
+      }
+      final t = a.tour;
+      if (t != null) {
+        for (final pass in [true, false]) {
+          for (var i = 0; i < t.legs.length; i++) {
+            final l = t.legs[i];
+            final v = i < a.order.length && a.isV(a.order[i].p);
+            if (v != pass) continue;
+            final col = v ? _vc : (nd > 1 && i < a.order.length ? dayCol(a.order[i].day) : _rt);
+            final f = offDay(i) ? .22 : 1.0;
+            if (l.straight) {
+              lines.add(_line(l.pts, col, 3, (dim ? .3 : .8) * f, dash: true, z: 4));
+            } else {
+              lines.add(_line(l.pts, col, 5, (dim ? .35 : (v ? .9 : 1)) * f, cas: !dim && f == 1, z: v ? 4 : 5));
+            }
+          }
+        }
+      } else if (a.order.isNotEmpty) {
+        lines.add(_line([a.start!.ll, ...a.order.map((o) => o.p.ll)], '#${TG.mk.toARGB32().toRadixString(16).substring(2)}', 2.5, .6,
+            dash: true, z: 4));
+      }
+      for (final g in a.legs) {
+        lines.add(_line(g.pts, g.c, g.dash ? 3.5 : 6, 1, dash: g.dash, cas: !g.dash, z: 6));
+      }
+      if (a.trk.on && a.trk.rr != null && a.legs.isEmpty) {
+        lines.add(_line(a.trk.rr!.p.pts, _rt, 5, 1, cas: true, z: 7));
+      }
+      pts.add(_pt(a.start!.ll, {'r': 8, 'c': '#ffffff', 'sc': _rt, 'sw': 4, 'z': 6}));
+      final mk = '#${TG.mk.toARGB32().toRadixString(16).substring(2)}';
+      for (var i = 0; i < a.order.length; i++) {
+        final o = a.order[i];
+        final v = a.isV(o.p), off = offDay(i);
+        final n = o.p.n.length > 32 ? '${o.p.n.substring(0, 31)}…' : o.p.n;
+        pts.add(_pt(o.p.ll, {
+          'r': i == a.selected ? 15 : 11,
+          'c': v ? _vc : (nd > 1 ? dayCol(o.day) : mk),
+          'sw': 2,
+          'op': off ? .3 : 1,
+          'sop': off ? .3 : 1,
+          'num': '${i + 1}',
+          if (!off) 'lbl': n,
+          'lop': v ? .7 : 1,
+          'z': i == a.selected ? 20 : 10,
+          'kind': 'place',
+          'i': i,
+        }));
+      }
+    }
+    final pin = a.pinPt;
+    if (pin != null) {
+      if (pin.acc > 0) {
+        pts.add(_pt(LL(pin.a, pin.o),
+            {'r': math.max(6, pin.acc / metersPerPixel(pin.a, zoom)), 'c': '#e53935', 'op': .12, 'sop': 0, 'z': 30}));
+      }
+      pts.add(_pt(LL(pin.a, pin.o), {'r': 9, 'c': '#e53935', 'sw': 3, 'z': 31, if (pin.n.isNotEmpty) 'lbl': pin.n}));
+    }
+    if (a.focusPt != null) {
+      pts.add(_pt(a.focusPt!, {'r': 22, 'c': '#f4b400', 'op': 0, 'sc': '#f4b400', 'sw': 4, 'z': 32}));
+    }
+    ({double a, double o, double acc, double? h})? g;
+    if (a.trk.on && a.trk.disp != null) {
+      g = a.trk.disp;
+    } else if (a.gpsPos != null && a.start == null) {
+      g = (a: a.gpsPos!.lat, o: a.gpsPos!.lng, acc: 0.0, h: null);
+    }
+    final gg = g;
+    if (gg != null) {
+      final g = gg;
+      final mpp = metersPerPixel(g.a, zoom);
+      if (g.acc > 0) {
+        pts.add(_pt(LL(g.a, g.o), {'r': math.max(10, g.acc / mpp), 'c': _rt, 'op': .13, 'sop': 0, 'z': 40}));
+      }
+      if (g.h != null) {
+        final rr = 34 * mpp / 1000; // km
+        LL off(double b) {
+          final br = b * math.pi / 180;
+          return LL(g.a + rr / 111 * math.cos(br), g.o + rr / (111 * math.cos(g.a * math.pi / 180)) * math.sin(br));
+        }
+
+        final p1 = off(g.h! - 28), p2 = off(g.h! + 28);
+        cone = [
+          {
+            'type': 'Feature',
+            'geometry': {
+              'type': 'Polygon',
+              'coordinates': [
+                [
+                  [g.o, g.a],
+                  [p1.o, p1.a],
+                  [p2.o, p2.a],
+                  [g.o, g.a]
+                ]
+              ]
+            },
+            'properties': {}
+          }
+        ];
+      }
+      pts.add(_pt(LL(g.a, g.o), {'r': 9, 'c': _rt, 'sw': 3, 'z': 41}));
+    }
+    try {
+      await m.setGeoJsonSource('lines', {'type': 'FeatureCollection', 'features': lines});
+      await m.setGeoJsonSource('pts', {'type': 'FeatureCollection', 'features': pts});
+      await m.setGeoJsonSource('bub', {'type': 'FeatureCollection', 'features': bub});
+      await m.setGeoJsonSource('cone', {'type': 'FeatureCollection', 'features': cone});
+    } catch (_) {}
+  }
+
+  /// Where to put a route's time bubble: the point furthest from the other routes.
+  LL? _bubbleAt(List<RouteAlt> al, int k) {
+    final a = al[k];
+    if (a.pts.length < 2) return null;
+    LL? best;
+    var bs = -1.0;
+    for (var f = .1; f <= .9; f += .05) {
+      final q = a.pts[((a.pts.length - 1) * f).floor()];
+      var dmin = 1e9;
+      for (var j = 0; j < al.length; j++) {
+        if (j == k) continue;
+        final b = al[j];
+        final st = math.max(1, b.pts.length ~/ 200);
+        for (var i = 0; i < b.pts.length; i += st) {
+          final d = havLL(b.pts[i], q);
+          if (d < dmin) dmin = d;
+        }
+      }
+      if (dmin > bs) {
+        bs = dmin;
+        best = q;
+      }
+    }
+    return best;
+  }
+
+  // ---------------- camera ----------------
+  void _cam() {
+    final r = app.camReq.value;
+    final m = c;
+    if (r == null || m == null) return;
+    if (r.fit != null && r.fit!.isNotEmpty) {
+      final p = r.fit!;
+      var a0 = 90.0, a1 = -90.0, o0 = 180.0, o1 = -180.0;
+      for (final q in p) {
+        a0 = math.min(a0, q.a);
+        a1 = math.max(a1, q.a);
+        o0 = math.min(o0, q.o);
+        o1 = math.max(o1, q.o);
+      }
+      if ((a1 - a0).abs() < .002 && (o1 - o0).abs() < .002) {
+        m.animateCamera(CameraUpdate.newLatLngZoom(LatLng((a0 + a1) / 2, (o0 + o1) / 2), 14));
+        return;
+      }
+      final h = MediaQuery.of(context).size.height;
+      m.animateCamera(CameraUpdate.newLatLngBounds(
+          LatLngBounds(southwest: LatLng(a0, o0), northeast: LatLng(a1, o1)),
+          left: 50,
+          top: 150,
+          right: 70,
+          bottom: math.min(widget.bottomPad, h * .5) + 30));
+      return;
+    }
+    if (r.center != null) {
+      final ll = LatLng(r.center!.a, r.center!.o);
+      m.animateCamera(r.zoom != null ? CameraUpdate.newLatLngZoom(ll, r.zoom!) : CameraUpdate.newLatLng(ll));
+    }
+  }
+
+  void zoomBy(double d) => c?.animateCamera(d > 0 ? CameraUpdate.zoomIn() : CameraUpdate.zoomOut());
+
+  // ---------------- taps ----------------
+  Future<void> _onClick(math.Point<double> pt, LatLng ll) async {
+    final a = app;
+    if (_moved > 6) return;
+    if (a.sugMode) {
+      a.pinPt = Pin(ll.latitude, ll.longitude);
+      a.notify();
+      return;
+    }
+    if (a.picking) {
+      a.setStartAt(LL(ll.latitude, ll.longitude));
+      return;
+    }
+    final m = c;
+    if (m == null) return;
+    try {
+      final f = await m.queryRenderedFeaturesInRect(
+          Rect.fromCenter(center: Offset(pt.x, pt.y), width: 36, height: 36), ['s-bub', 'c-main', 'l-solid'], null);
+      int? alt, place;
+      for (final x in f) {
+        final p = asMap(asMap(x)['properties']);
+        final kind = toS(p['kind']);
+        if ((kind == 'bub' || kind == 'alt') && alt == null) alt = toI(p['k']);
+        if (kind == 'place' && place == null) place = toI(p['i']);
+      }
+      if (alt != null && a.route != null && alt != a.route!.sel) {
+        a.pickAlt(alt);
+      } else if (place != null) {
+        if (a.tab != 'todo') a.setTab('todo');
+        a.selected = place;
+        a.render();
+        a.showDetail(place);
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) {
+        _down = e.position;
+        _moved = 0;
+      },
+      onPointerMove: (e) {
+        if (_down == null) return;
+        _moved = math.max(_moved, (e.position - _down!).distance);
+        if (_moved > 6) app.mapMovedByUser();
+      },
+      onPointerUp: (_) => _down = null,
+      child: MapLibreMap(
+        key: ValueKey(styleKey),
+        styleString: style,
+        initialCameraPosition: const CameraPosition(target: LatLng(22.5, 79), zoom: 3.8),
+        trackCameraPosition: true,
+        featureTapsTriggersMapClick: true,
+        compassEnabled: true,
+        rotateGesturesEnabled: true,
+        tiltGesturesEnabled: false,
+        attributionButtonPosition: AttributionButtonPosition.bottomLeft,
+        onMapCreated: (ctl) => c = ctl,
+        onStyleLoadedCallback: _onStyle,
+        onMapClick: _onClick,
+        onCameraIdle: () {
+          if (app.trk.on || app.pinPt != null) _sync();
+        },
+      ),
+    );
+  }
+}
+
+/// Map-type options persisted like the web app.
+void setLyr(String v) => Store.lsSet('lyr', v);

@@ -1,0 +1,29 @@
+name: flutter_map_app
+description: Tour Guide - plan road trips, tourist places, routes and offline maps. Android, iOS and Web from one codebase.
+publish_to: 'none'
+version: 1.1.0+2
+
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  maplibre_gl: ^0.28.1
+  geolocator: ^14.0.0
+  http: ^1.2.0
+  url_launcher: ^6.3.0
+  shared_preferences: ^2.3.0
+  connectivity_plus: ^6.1.0
+  google_sign_in: ^6.2.2
+  image_picker: ^1.1.2
+  wakelock_plus: ^1.2.8
+  cached_network_image: ^3.4.1
+  flutter_cache_manager: ^3.4.1
+  path_provider: ^2.1.4
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

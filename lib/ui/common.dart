@@ -1,0 +1,589 @@
+import 'dart:async';
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../core/store.dart';
+import '../core/util.dart';
+import '../services/places.dart';
+import '../state/app_state.dart';
+
+/// The one app state shared by all screens.
+final app = AppState();
+
+// ---------------- colours (same as the web app's day / night themes) ----------------
+class TG {
+  static bool get light => Store.ls('theme') == 'light';
+  static Color get bg => light ? const Color(0xFFF4F0E6) : const Color(0xFF08100C);
+  static Color get card => light ? const Color(0xFFFFFDF8) : const Color(0xFF101A14);
+  static Color get tx => light ? const Color(0xFF18221C) : const Color(0xFFF4F1EA);
+  static Color get mu => light ? const Color(0xFF5D6A61) : const Color(0xFFA7B3AA);
+  static Color get bd => light ? const Color(0xFFDDD5C4) : const Color(0xFF22302A);
+  static Color get mk => light ? const Color(0xFF1F8A55) : const Color(0xFF2FA36B);
+  static Color get ok => light ? const Color(0xFF1F8A55) : const Color(0xFF4CC58A);
+  static Color get coral => light ? const Color(0xFFE2493E) : const Color(0xFFFF5A4E);
+  static Color get soft => light ? const Color(0x0A000000) : const Color(0x0AFFFFFF);
+  static const rt = Color(0xFF1A73E8);
+  static const warn = Color(0xFFE8710A);
+  static const bad = Color(0xFFD93025);
+}
+
+Color hexColor(String h) {
+  final s = h.replaceAll('#', '');
+  return Color(int.parse(s.length == 6 ? 'FF$s' : s, radix: 16));
+}
+
+ThemeData buildTheme() {
+  final light = TG.light;
+  final scheme = ColorScheme(
+    brightness: light ? Brightness.light : Brightness.dark,
+    primary: TG.mk,
+    onPrimary: Colors.white,
+    secondary: TG.coral,
+    onSecondary: Colors.white,
+    error: TG.bad,
+    onError: Colors.white,
+    surface: TG.card,
+    onSurface: TG.tx,
+  );
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: scheme,
+    scaffoldBackgroundColor: TG.bg,
+    cardColor: TG.card,
+    dividerColor: TG.bd,
+    textTheme: Typography.material2021(platform: TargetPlatform.android)
+        .englishLike
+        .apply(bodyColor: TG.tx, displayColor: TG.tx),
+    inputDecorationTheme: InputDecorationTheme(
+      isDense: true,
+      filled: true,
+      fillColor: TG.soft,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: TG.bd)),
+      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: TG.bd)),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+            backgroundColor: TG.tx, foregroundColor: TG.bg, shape: const StadiumBorder())),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+            foregroundColor: TG.tx, side: BorderSide(color: TG.bd), shape: const StadiumBorder())),
+    chipTheme: ChipThemeData(side: BorderSide(color: TG.bd)),
+  );
+}
+
+// ---------------- small helpers ----------------
+Future<void> openUrl(String u) async {
+  try {
+    await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
+  } catch (_) {}
+}
+
+Widget mu(String t, {double size = 13, int? maxLines}) =>
+    Text(t, maxLines: maxLines, overflow: maxLines != null ? TextOverflow.ellipsis : null, style: TextStyle(color: TG.mu, fontSize: size));
+
+Widget gap([double h = 8]) => SizedBox(height: h, width: h);
+
+class TgCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsets? margin;
+  const TgCard({super.key, required this.child, this.margin});
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: margin ?? const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+            color: TG.card, borderRadius: BorderRadius.circular(16), border: Border.all(color: TG.bd)),
+        child: child,
+      );
+}
+
+class Badge2 extends StatelessWidget {
+  final String text;
+  final bool green;
+  const Badge2(this.text, {super.key, this.green = false});
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+            color: green ? TG.ok.withValues(alpha: .18) : TG.soft,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: green ? TG.ok : TG.bd)),
+        child: Text(text, style: TextStyle(fontSize: 11.5, color: green ? TG.ok : TG.mu, fontWeight: FontWeight.w600)),
+      );
+}
+
+/// Skeleton rows while loading.
+class Skel extends StatelessWidget {
+  final int n;
+  const Skel([this.n = 4, Key? key]) : super(key: key);
+  @override
+  Widget build(BuildContext context) => Column(
+        children: [
+          for (var i = 0; i < n; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(children: [
+                CircleAvatar(radius: 15, backgroundColor: TG.soft),
+                gap(10),
+                Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  FractionallySizedBox(
+                      widthFactor: (45 + ((i * 17) % 35)) / 100,
+                      child: Container(height: 14, decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(6)))),
+                  gap(8),
+                  FractionallySizedBox(
+                      widthFactor: .3,
+                      child: Container(height: 11, decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(6)))),
+                ])),
+              ]),
+            )
+        ],
+      );
+}
+
+const _srcMark = {'ok': '✓', 'no': '–'};
+
+/// "✓ Our database  ⟳ OpenStreetMap  – TomTom"
+class SrcChips extends StatelessWidget {
+  final Map<String, String> s;
+  const SrcChips(this.s, {super.key});
+  @override
+  Widget build(BuildContext context) => Wrap(spacing: 6, runSpacing: 6, children: [
+        for (final k in s.keys)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: s[k] == 'ok' ? TG.ok : TG.bd)),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (s[k] == 'wait')
+                const SizedBox(width: 10, height: 10, child: CircularProgressIndicator(strokeWidth: 1.6))
+              else
+                Text(_srcMark[s[k]] ?? '', style: TextStyle(fontSize: 11, color: s[k] == 'ok' ? TG.ok : TG.mu)),
+              const SizedBox(width: 4),
+              Text(srcNames[k] ?? k, style: TextStyle(fontSize: 11, color: s[k] == 'ok' ? TG.ok : TG.mu)),
+            ]),
+          )
+      ]);
+}
+
+Widget spin([double s = 14]) => SizedBox(width: s, height: s, child: const CircularProgressIndicator(strokeWidth: 2));
+
+/// Network image with an offline cache (photos saved for offline open without internet).
+Widget netImg(String url, {double? w, double? h, BoxFit fit = BoxFit.cover}) => CachedNetworkImage(
+      imageUrl: url,
+      width: w,
+      height: h,
+      fit: fit,
+      placeholder: (_, __) => Container(width: w, height: h, color: TG.soft),
+      errorWidget: (_, __, ___) => const SizedBox.shrink(),
+    );
+
+// ---------------- dialogs (the web app's uiModal) ----------------
+class ModalErr {
+  final String text;
+  ModalErr(this.text);
+}
+
+/// A dialog with an optional body; the action shows a spinner while it runs and can return an error text.
+Future<bool> uiModal(
+  BuildContext context, {
+  required String title,
+  String msg = '',
+  Widget? body,
+  String ok = 'OK',
+  String cancel = 'Cancel',
+  bool noCancel = false,
+  bool danger = false,
+  String busy = 'Working…',
+  FutureOr<String?> Function()? action,
+}) async {
+  final r = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => _Modal(
+        title: title,
+        msg: msg,
+        body: body,
+        ok: ok,
+        cancel: cancel,
+        noCancel: noCancel,
+        danger: danger,
+        busy: busy,
+        action: action),
+  );
+  return r == true;
+}
+
+class _Modal extends StatefulWidget {
+  final String title, msg, ok, cancel, busy;
+  final Widget? body;
+  final bool noCancel, danger;
+  final FutureOr<String?> Function()? action;
+  const _Modal(
+      {required this.title,
+      required this.msg,
+      required this.ok,
+      required this.cancel,
+      required this.busy,
+      this.body,
+      required this.noCancel,
+      required this.danger,
+      this.action});
+  @override
+  State<_Modal> createState() => _ModalState();
+}
+
+class _ModalState extends State<_Modal> {
+  bool working = false;
+  String err = '';
+
+  Future<void> _ok() async {
+    if (widget.action == null) {
+      Navigator.pop(context, true);
+      return;
+    }
+    setState(() {
+      err = '';
+      working = true;
+    });
+    try {
+      final e = await widget.action!();
+      if (!mounted) return;
+      if (e != null) {
+        setState(() {
+          err = e;
+          working = false;
+        });
+        return;
+      }
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        err = e is String ? e : 'Something went wrong. Please try again.';
+        working = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        backgroundColor: TG.card,
+        title: Text(widget.title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (widget.msg.isNotEmpty) Text(widget.msg, style: TextStyle(color: TG.mu)),
+            if (widget.body != null) ...[gap(10), widget.body!],
+            if (err.isNotEmpty) ...[gap(8), Text(err, style: const TextStyle(color: TG.bad))],
+            if (working) ...[
+              gap(12),
+              Row(children: [spin(18), gap(10), Text(widget.busy)])
+            ],
+          ]),
+        )),
+        actions: working
+            ? []
+            : [
+                if (!widget.noCancel) TextButton(onPressed: () => Navigator.pop(context, false), child: Text(widget.cancel)),
+                FilledButton(
+                    style: widget.danger ? FilledButton.styleFrom(backgroundColor: TG.bad, foregroundColor: Colors.white) : null,
+                    onPressed: _ok,
+                    child: Text(widget.ok)),
+              ],
+      );
+}
+
+Future<bool> uiConfirm(BuildContext c, String title, String msg, String ok, {bool danger = false}) =>
+    uiModal(c, title: title, msg: msg, ok: ok, danger: danger);
+
+// ---------------- seasons / times of day ----------------
+class Opt {
+  final String k, n, ic, m;
+  const Opt(this.k, this.n, this.ic, [this.m = '']);
+}
+
+const seas = [
+  Opt('summer', 'Summer', '☀️', 'Mar–May'),
+  Opt('monsoon', 'Monsoon', '🌧️', 'Jun–Sep'),
+  Opt('autumn', 'Post-monsoon', '🍂', 'Oct–Nov'),
+  Opt('winter', 'Winter', '❄️', 'Dec–Feb'),
+];
+const tods = [
+  Opt('morning', 'Morning', '🌅'),
+  Opt('day', 'Daytime', '🌞'),
+  Opt('evening', 'Evening', '🌇'),
+  Opt('night', 'Night', '🌙'),
+];
+
+String seasonOf([DateTime? d]) {
+  final m = (d ?? DateTime.now()).month;
+  return m >= 3 && m <= 5
+      ? 'summer'
+      : m >= 6 && m <= 9
+          ? 'monsoon'
+          : m >= 10 && m <= 11
+              ? 'autumn'
+              : 'winter';
+}
+
+Opt? sv(String k) {
+  for (final x in seas) {
+    if (x.k == k) return x;
+  }
+  return null;
+}
+
+List<String> keysOf(String v) => v.split(',').where((s) => s.isNotEmpty).toList();
+String seasTxt(String v) => keysOf(v).map((k) => sv(k)?.n ?? '').where((s) => s.isNotEmpty).join(', ');
+String todTxt(String v) =>
+    keysOf(v).map((k) => tods.where((x) => x.k == k).map((x) => x.n).firstOrNull ?? '').where((s) => s.isNotEmpty).join(', ');
+
+String tripSeason() {
+  final f = parseYmd(app.dest?.dFrom);
+  return seasonOf(f);
+}
+
+/// Multi-select chips (seasons, times of day).
+class ChipsPick extends StatefulWidget {
+  final List<Opt> opts;
+  final Set<String> sel;
+  const ChipsPick(this.opts, this.sel, {super.key});
+  @override
+  State<ChipsPick> createState() => _ChipsPickState();
+}
+
+class _ChipsPickState extends State<ChipsPick> {
+  @override
+  Widget build(BuildContext context) => Wrap(spacing: 6, runSpacing: 6, children: [
+        for (final x in widget.opts)
+          FilterChip(
+            label: Text('${x.ic} ${x.n}${x.m.isNotEmpty ? '  ${x.m}' : ''}', style: const TextStyle(fontSize: 12.5)),
+            selected: widget.sel.contains(x.k),
+            onSelected: (v) => setState(() => v ? widget.sel.add(x.k) : widget.sel.remove(x.k)),
+          )
+      ]);
+}
+
+/// Best season + time of day + tip.
+class TimeForm {
+  final Set<String> s = {}, t = {};
+  final tip = TextEditingController();
+  TimeForm([String season = '', String tod = '', String tp = '']) {
+    s.addAll(keysOf(season));
+    t.addAll(keysOf(tod));
+    tip.text = tp;
+  }
+  String get season => seas.where((x) => s.contains(x.k)).map((x) => x.k).join(',');
+  String get tod => tods.where((x) => t.contains(x.k)).map((x) => x.k).join(',');
+  void reset() {
+    s.clear();
+    t.clear();
+    tip.clear();
+  }
+
+  Widget widget() => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        mu('Best season (choose any)'),
+        gap(4),
+        ChipsPick(seas, s),
+        gap(10),
+        mu('Best time of day'),
+        gap(4),
+        ChipsPick(tods, t),
+        gap(10),
+        TextField(
+            controller: tip,
+            maxLength: 200,
+            decoration: const InputDecoration(hintText: 'Tip (optional), e.g. Go before 9 am to beat the crowds')),
+      ]);
+}
+
+/// Entry fee: Not sure / Free / Paid ₹amount + details.
+class FeeBox extends StatefulWidget {
+  final FeeVal v;
+  const FeeBox(this.v, {super.key});
+  @override
+  State<FeeBox> createState() => _FeeBoxState();
+}
+
+class FeeVal {
+  String kind = '';
+  final amt = TextEditingController(), note = TextEditingController();
+
+  /// null = amount missing; '' = not sure
+  String? get val {
+    if (kind == 'free') return 'Free';
+    if (kind == 'paid') {
+      final a = amt.text.trim();
+      if (a.isEmpty) return null;
+      return '₹$a${note.text.trim().isNotEmpty ? ' · ${note.text.trim()}' : ''}';
+    }
+    return '';
+  }
+
+  void reset() {
+    kind = '';
+    amt.clear();
+    note.clear();
+  }
+}
+
+class _FeeBoxState extends State<FeeBox> {
+  @override
+  Widget build(BuildContext context) {
+    final v = widget.v;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        DropdownButton<String>(
+          value: v.kind,
+          items: const [
+            DropdownMenuItem(value: '', child: Text('Not sure')),
+            DropdownMenuItem(value: 'free', child: Text('Free')),
+            DropdownMenuItem(value: 'paid', child: Text('Paid')),
+          ],
+          onChanged: (x) => setState(() => v.kind = x ?? ''),
+        ),
+        if (v.kind == 'paid') ...[
+          gap(10),
+          Expanded(
+              child: TextField(
+                  controller: v.amt,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(hintText: 'Amount in ₹'))),
+        ],
+      ]),
+      if (v.kind == 'paid')
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: TextField(
+              controller: v.note,
+              maxLength: 80,
+              decoration: const InputDecoration(hintText: 'Details (optional), e.g. kids ₹10, camera ₹50')),
+        ),
+    ]);
+  }
+}
+
+// ---------------- toast with undo ----------------
+class ToastHost extends StatefulWidget {
+  final Widget child;
+  const ToastHost({super.key, required this.child});
+  @override
+  State<ToastHost> createState() => ToastHostState();
+}
+
+class ToastHostState extends State<ToastHost> with SingleTickerProviderStateMixin {
+  String? text;
+  String? btn;
+  VoidCallback? fn;
+  Timer? t;
+  late final AnimationController prog = AnimationController(vsync: this);
+
+  void show(String m, {String? btn, VoidCallback? fn, int ms = 4000}) {
+    t?.cancel();
+    setState(() {
+      text = m;
+      this.btn = btn;
+      this.fn = fn;
+    });
+    prog
+      ..duration = Duration(milliseconds: ms)
+      ..forward(from: 0);
+    t = Timer(Duration(milliseconds: ms), () {
+      if (mounted) setState(() => text = null);
+    });
+  }
+
+  @override
+  void dispose() {
+    prog.dispose();
+    t?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(children: [
+        widget.child,
+        if (text != null)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 86 + MediaQuery.of(context).padding.bottom,
+            child: Material(
+              elevation: 8,
+              color: TG.tx,
+              borderRadius: BorderRadius.circular(14),
+              clipBehavior: Clip.antiAlias,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+                  child: Row(children: [
+                    Expanded(
+                        child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(text!, style: TextStyle(color: TG.bg, fontSize: 14)),
+                    )),
+                    if (btn != null)
+                      TextButton(
+                          onPressed: () {
+                            t?.cancel();
+                            final f = fn;
+                            setState(() => text = null);
+                            f?.call();
+                          },
+                          child: Text(btn!, style: TextStyle(color: TG.coral, fontWeight: FontWeight.w700))),
+                  ]),
+                ),
+                AnimatedBuilder(
+                    animation: prog,
+                    builder: (_, __) => LinearProgressIndicator(
+                        value: 1 - prog.value, minHeight: 2, backgroundColor: Colors.transparent, color: TG.coral)),
+              ]),
+            ),
+          ),
+      ]);
+}
+
+// ---------------- full-screen loader with source status ----------------
+class LoaderOverlay extends StatelessWidget {
+  const LoaderOverlay({super.key});
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+      listenable: app,
+      builder: (_, __) {
+        if (!app.ldOn) return const SizedBox.shrink();
+        return Positioned.fill(
+          child: Container(
+            color: Colors.black45,
+            alignment: Alignment.center,
+            child: Container(
+              margin: const EdgeInsets.all(30),
+              padding: const EdgeInsets.all(22),
+              constraints: const BoxConstraints(maxWidth: 380),
+              decoration: BoxDecoration(color: TG.card, borderRadius: BorderRadius.circular(20)),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                const SizedBox(width: 44, height: 44, child: CircularProgressIndicator(strokeWidth: 3)),
+                gap(14),
+                Text(app.ldTitle,
+                    textAlign: TextAlign.center, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                if (app.ldSub.isNotEmpty) ...[gap(6), mu(app.ldSub)],
+                if (app.ldSrc != null) ...[gap(10), SrcChips(app.ldSrc!)],
+                if (app.ldCount.isNotEmpty) ...[gap(8), mu(app.ldCount, size: 12)],
+              ]),
+            ),
+          ),
+        );
+      });
+}
+
+// ---------------- light / dark mode ----------------
+final themeRev = ValueNotifier<int>(0);
+void setTheme(String t) {
+  Store.lsSet('theme', t);
+  themeRev.value++;
+  app.notify();
+}

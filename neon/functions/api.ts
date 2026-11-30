@@ -1,0 +1,523 @@
+/**
+ * Tour Guide backend on Neon Functions (replaces the Google Apps Script + Google Sheet backend).
+ *
+ * It answers exactly the same requests the app already sends to Apps Script:
+ *   GET  /?action=places | names | near | fees | seasonal | cache | media
+ *   POST /   body: {"action": "...", "token": "<Google access token>", ...}
+ * plus a TomTom proxy so the TomTom key stays on the server:
+ *   GET  /tt/<tomtom path>?<query>
+ *
+ * Secrets come from the environment (never from the app):
+ *   DATABASE_URL          injected by Neon
+ *   AWS_*                 injected by Neon when the "media" bucket exists (photos & videos)
+ *   ADMIN_EMAILS          admin Gmail addresses, comma separated
+ *   GOOGLE_CLIENT_IDS     your OAuth client IDs (web, Android, iOS), comma separated
+ *   TOMTOM_KEY            optional, TomTom API key used by the proxy
+ *   ALLOWED_ORIGINS       optional, e.g. https://jeeva-udemy.github.io (web app origin); empty = any
+ */
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { attachDatabasePool } from '@neon/functions';
+import { Pool } from 'pg';
+import { randomUUID } from 'node:crypto';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+// ---------------------------------------------------------------- setup
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
+attachDatabasePool(pool);
+const q = (sql: string, params: unknown[] = []) => pool.query(sql, params);
+
+const BUCKET = process.env.MEDIA_BUCKET || 'media';
+let s3: S3Client | null = null;
+function storage(): S3Client {
+  if (!process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_ENDPOINT_URL_S3) throw 'Photo storage is not set up yet.';
+  s3 ??= new S3Client({
+    region: process.env.AWS_REGION,
+    endpoint: process.env.AWS_ENDPOINT_URL_S3,
+    credentials: { accessKeyId: process.env.AWS_ACCESS_KEY_ID!, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY! },
+    forcePathStyle: true,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+  });
+  return s3;
+}
+
+const list = (v: string | undefined) => String(v || '').toLowerCase().split(/[\s,;]+/).filter(Boolean);
+const ADMINS = () => list(process.env.ADMIN_EMAILS);
+const CLIENT_IDS = () => String(process.env.GOOGLE_CLIENT_IDS || '').split(/[\s,;]+/).filter(Boolean);
+
+const SEASONS = ['summer', 'monsoon', 'autumn', 'winter'], TODS = ['morning', 'day', 'evening', 'night'];
+const SRC = new Set(['osm', 'tt', 'wiki', 'admin', 'search']);
+const MAX_FILE_BYTES = 30 * 1024 * 1024, MAX_FILES = 10;
+
+const str = (v: unknown, n = 500) => String(v == null ? '' : v).slice(0, n);
+const num = (v: unknown) => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) ? n : NaN; };
+const pick = (v: unknown, ok: string[]) =>
+  String(v || '').toLowerCase().split(/[\s,;]+/).filter((x, i, a) => ok.includes(x) && a.indexOf(x) === i).join(',');
+const newId = (p: string) => p + Date.now().toString(36) + Math.floor(Math.random() * 1e4);
+function hav(a: number, b: number, c: number, d: number) {
+  const p = Math.PI / 180, x = Math.sin((c - a) * p / 2), y = Math.sin((d - b) * p / 2);
+  return 12742 * Math.asin(Math.sqrt(x * x + Math.cos(a * p) * Math.cos(c * p) * y * y));
+}
+const r2 = (x: number) => Math.round(x * 100) / 100, r4 = (x: number) => Math.round(x * 1e4) / 1e4;
+
+/** snake_case row → the camelCase objects the app expects (same field names as the old sheet). */
+function camel(row: Record<string, unknown>) {
+  const o: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) o[k.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = v;
+  return o;
+}
+
+// small in-memory caches (each function instance), cleared when data changes
+const cache = new Map<string, { t: number; v: unknown }>();
+function cached<T>(k: string, ms: number, f: () => Promise<T>): Promise<T> {
+  const hit = cache.get(k);
+  if (hit && Date.now() - hit.t < ms) return Promise.resolve(hit.v as T);
+  return f().then((v) => { cache.set(k, { t: Date.now(), v }); return v; });
+}
+const dbChanged = () => { cache.delete('names'); cache.delete('info'); cache.delete('places'); };
+
+// ---------------------------------------------------------------- Google sign-in check
+type User = { email: string; admin: boolean };
+const tokCache = new Map<string, { u: User; exp: number }>();
+async function who(token: unknown): Promise<User> {
+  const t = str(token, 4000);
+  if (!t) throw 'Please sign in with Google.';
+  const hit = tokCache.get(t);
+  if (hit && hit.exp > Date.now()) return hit.u;
+  const r = await fetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + encodeURIComponent(t));
+  if (r.status !== 200) throw 'Your sign-in has expired. Please try again.';
+  const info = (await r.json()) as Record<string, string>;
+  const ids = CLIENT_IDS();
+  if (ids.length && !ids.includes(info.aud) && !ids.includes(info.azp)) throw 'This sign-in is not for the Tour Guide app.';
+  if (!info.email || String(info.email_verified) !== 'true') throw 'Your Google account email is not verified.';
+  const email = info.email.toLowerCase();
+  const u = { email, admin: ADMINS().includes(email) };
+  const left = Math.min(+info.expires_in || 300, 600) * 1000;
+  tokCache.set(t, { u, exp: Date.now() + left });
+  if (tokCache.size > 2000) tokCache.clear();
+  return u;
+}
+const needAdmin = (u: User) => { if (!u.admin) throw 'Admins only.'; };
+
+// ---------------------------------------------------------------- media (Neon Object Storage)
+// Media items keep the old shape {id, type}; ids starting with "n:" live in Neon storage,
+// older ids are Google Drive files and keep working.
+async function putFile(prefix: string, f: { name?: unknown; type?: unknown; data?: unknown }, onlyImages = false) {
+  const type = str(f.type, 80);
+  if (!/^(image|video)\//.test(type) || (onlyImages && !type.startsWith('image/'))) {
+    throw onlyImages ? 'Screenshots must be pictures.' : 'Only photos and videos are allowed.';
+  }
+  const bytes = Buffer.from(String(f.data || ''), 'base64');
+  if (!bytes.length) throw 'The file is empty.';
+  if (bytes.length > (onlyImages ? 8 * 1024 * 1024 : MAX_FILE_BYTES)) throw 'File too large.';
+  const safe = str(f.name, 60).replace(/[^\w.-]+/g, '_') || 'file';
+  const key = `${prefix}/${randomUUID()}-${safe}`;
+  await storage().send(new PutObjectCommand({ Bucket: BUCKET, Key: key, Body: bytes, ContentType: type }));
+  return { id: 'n:' + key, type: type.startsWith('video') ? 'video' : 'image' };
+}
+async function dropFiles(media: unknown) {
+  for (const m of Array.isArray(media) ? media : []) {
+    const id = String((m as { id?: string }).id || '');
+    if (!id.startsWith('n:')) continue;
+    try { await storage().send(new DeleteObjectCommand({ Bucket: BUCKET, Key: id.slice(2) })); } catch { /* already gone */ }
+  }
+}
+
+// ---------------------------------------------------------------- read-only data
+async function names() {
+  return cached('names', 6 * 3600e3, async () => {
+    const out: unknown[][] = [];
+    const seen = new Set<string>();
+    const reg = new Map<string, [number, number, number]>();
+    const { rows } = await q(`select name, lat, lng, coalesce(region,'') region, coalesce(state,'') state
+      from place_db where coalesce(active,true) and name <> '' and lat is not null and lng is not null`);
+    for (const r of rows) {
+      const k = (+r.lat).toFixed(4) + ',' + (+r.lng).toFixed(4);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push([String(r.name).trim(), r4(+r.lat), r4(+r.lng), r.region.trim(), r.state.trim()]);
+      if (r.region.trim()) {
+        const g = reg.get(r.region.trim() + '|' + r.state.trim()) || [0, 0, 0];
+        g[0] += +r.lat; g[1] += +r.lng; g[2]++;
+        reg.set(r.region.trim() + '|' + r.state.trim(), g);
+      }
+    }
+    for (const [k, g] of reg) { const p = k.split('|'); out.push([p[0], r4(g[0] / g[2]), r4(g[1] / g[2]), '', p[1], 1]); }
+    const pl = await q(`select name, lat, lng from places where coalesce(active,true) and lat is not null and lng is not null`);
+    for (const p of pl.rows) out.push([String(p.name), +p.lat, +p.lng, '', '', 2]);
+    return { ok: true, names: out.slice(0, 8000) };
+  });
+}
+
+/** Places within r metres, plus any whose name or region matches what was searched (within 100 km). */
+async function near(lat: number, lng: number, r: number, qs0: string) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { ok: false, error: 'Bad location.' };
+  const km = r / 1000;
+  const qq = qs0.trim().toLowerCase();
+  const qs = qq.length >= 3 ? qq.split(/[\s,]+/).filter((w) => w.length >= 3) : [];
+  const span = Math.max(km, qs.length ? 100 : 0);
+  const dLat = span / 111, dLng = span / (111 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+  const { rows } = await q(`select name, coalesce(category,'') category, lat, lng, coalesce(source,'') source, coalesce(region,'') region
+      from place_db where coalesce(active,true) and lat between $1 and $2 and lng between $3 and $4`,
+    [lat - dLat, lat + dLat, lng - dLng, lng + dLng]);
+  const out = [];
+  for (const p of rows) {
+    const d = hav(lat, lng, +p.lat, +p.lng), txt = (p.name + ' ' + p.region).toLowerCase();
+    if (d <= km || (d <= 100 && qs.length && qs.some((w) => txt.includes(w)))) {
+      out.push({ n: String(p.name).trim(), t: p.category, a: +p.lat, o: +p.lng, s: p.source, d: r2(d) });
+    }
+  }
+  out.sort((x, y) => x.d - y.d);
+  return { ok: true, places: out.slice(0, 80), total: out.length };
+}
+
+/** [name, lat, lng, fee, season, tod, tip, category] for fees / best times approved by the admin. */
+async function infoAll(): Promise<string[][]> {
+  return cached('info', 600e3, async () => {
+    const f = await q(`select name, lat, lng, coalesce(fee,'') fee, coalesce(season,'') season, coalesce(tod,'') tod, coalesce(tip,'') tip
+      from fees where name <> '' and lat is not null and lng is not null
+      and (trim(coalesce(fee,'')) <> '' or coalesce(season,'') <> '' or coalesce(tod,'') <> '')`);
+    const p = await q(`select name, lat, lng, coalesce(fee,'') fee, coalesce(season,'') season, coalesce(tod,'') tod, coalesce(tip,'') tip, coalesce(category,'') category
+      from places where coalesce(active,true) and (trim(coalesce(fee,'')) <> '' or coalesce(season,'') <> '' or coalesce(tod,'') <> '')`);
+    return [
+      ...f.rows.map((x) => [x.name, +x.lat, +x.lng, x.fee, x.season, x.tod, x.tip]),
+      ...p.rows.map((x) => [x.name, +x.lat, +x.lng, x.fee, x.season, x.tod, x.tip, x.category]),
+    ] as unknown as string[][];
+  });
+}
+const infoObj = (x: unknown[]) => ({ n: x[0], a: x[1], o: x[2], f: x[3], s: x[4], t: x[5], p: x[6], c: x[7] || '' });
+
+async function communityPlaces() {
+  return cached('places', 300e3, async () => {
+    const { rows } = await q(`select id, name, category, description, lat, lng, media, approved_at, fee, ownership, season, tod, tip
+      from places where coalesce(active,true) order by approved_at nulls first`);
+    return { ok: true, places: rows.map(camel), t: Date.now() };
+  });
+}
+
+// ---------------------------------------------------------------- writes
+async function addPlaces(u: User, input: unknown) {
+  if (!Array.isArray(input) || !input.length) return 0;
+  const clean = input.slice(0, 100)
+    .map((p: Record<string, unknown>) => ({ n: str(p.n, 120).trim(), t: str(p.t, 40), a: +String(p.a), o: +String(p.o), s: SRC.has(String(p.s)) ? String(p.s) : 'search' }))
+    .filter((p) => p.n && Math.abs(p.a) <= 90 && Math.abs(p.o) <= 180);
+  if (!clean.length) return 0;
+  const pad = 0.02;
+  const box = await q(`select lower(name) n, lat, lng from place_db where lat between $1 and $2 and lng between $3 and $4`, [
+    Math.min(...clean.map((p) => p.a)) - pad, Math.max(...clean.map((p) => p.a)) + pad,
+    Math.min(...clean.map((p) => p.o)) - pad, Math.max(...clean.map((p) => p.o)) + pad]);
+  const have: [string, number, number][] = box.rows.map((r) => [r.n, +r.lat, +r.lng]);
+  const now = Date.now();
+  let added = 0;
+  for (const p of clean) {
+    const ln = p.n.toLowerCase();
+    if (have.some((h) => { const d = hav(p.a, p.o, h[1], h[2]); return d < 0.04 || (h[0] === ln && d < 1); })) continue;
+    have.push([ln, p.a, p.o]);
+    await q(`insert into place_db (id, name, category, lat, lng, source, added_by, added, active)
+      values ($1,$2,$3,$4,$5,$6,$7,current_date,true) on conflict do nothing`,
+    ['D' + now.toString(36) + added, p.n, p.t, p.a, p.o, p.s, u.email]);
+    added++;
+  }
+  if (added) dbChanged();
+  return added;
+}
+
+const feeKey = (n: string, lat: number, lng: number) => String(n).toLowerCase().trim() + '@' + (+lat).toFixed(3) + ',' + (+lng).toFixed(3);
+async function upsertInfo(db: { query: Pool['query'] }, n: string, lat: number, lng: number, set: Record<string, string>, by: string, admin: string) {
+  const cols = Object.keys(set);
+  const params: unknown[] = [feeKey(n, lat, lng), n, lat, lng, by, admin, ...cols.map((c) => set[c])];
+  await db.query(
+    `insert into fees (key, name, lat, lng, reported_by, approved_by, updated${cols.map((c) => ', ' + c).join('')})
+     values ($1,$2,$3,$4,$5,$6,now()${cols.map((_, i) => `, $${7 + i}`).join('')})
+     on conflict (key) do update set name=excluded.name, lat=excluded.lat, lng=excluded.lng, reported_by=excluded.reported_by,
+       approved_by=excluded.approved_by, updated=now()${cols.map((c) => `, ${c}=excluded.${c}`).join('')}`, params);
+}
+
+// ---------------------------------------------------------------- POST actions
+async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
+  const u = await who(b.token);
+  switch (b.action) {
+    case 'whoami':
+      return { ok: true, email: u.email, admin: u.admin };
+
+    case 'putCache': {
+      const k = str(b.k, 80), lst = b.list;
+      if (!/^pl2:-?\d{1,2}\.\d{2},-?\d{1,3}\.\d{2}:\d{3,6}$/.test(k)) throw 'Bad cache key.';
+      if (!Array.isArray(lst) || !lst.length || lst.length > 60) throw 'Bad list.';
+      const clean = lst.map((p: Record<string, unknown>) => ({ n: str(p.n, 120), a: +String(p.a), o: +String(p.o), t: str(p.t, 40), d: r2(+String(p.d) || 0) }))
+        .filter((p) => p.n && Number.isFinite(p.a) && Number.isFinite(p.o));
+      await q(`insert into place_cache (key, updated, json) values ($1, now(), $2)
+        on conflict (key) do update set updated=now(), json=excluded.json`, [k, JSON.stringify(clean)]);
+      return { ok: true };
+    }
+
+    case 'addPlaces':
+      return { ok: true, added: await addPlaces(u, b.list) };
+
+    case 'dbList': {
+      needAdmin(u);
+      const s = str(b.q, 60).toLowerCase();
+      const where = s ? `where lower(name || ' ' || coalesce(region,'')) like $1` : '';
+      const p = s ? ['%' + s.replace(/[%_]/g, '') + '%'] : [];
+      const total = +(await q('select count(*) c from place_db')).rows[0].c;
+      const matches = s ? +(await q(`select count(*) c from place_db ${where}`, p)).rows[0].c : total;
+      const { rows } = await q(`select id, name, region, category, lat, lng, source, added_by, added, active from place_db ${where}
+        order by added desc nulls last, id desc limit 200`, p);
+      return {
+        ok: true, total, matches,
+        places: rows.map((r) => ({ ...camel(r), active: r.active !== false, bad: r.lat == null || r.lng == null })),
+      };
+    }
+
+    case 'dbSetActive': {
+      needAdmin(u);
+      const r = await q('update place_db set active=$2 where id=$1', [str(b.id, 40), !!b.active]);
+      if (!r.rowCount) throw 'Place not found.';
+      dbChanged();
+      return { ok: true };
+    }
+
+    case 'submit': {
+      const x = b.req || {}, lat = num(x.lat), lng = num(x.lng);
+      if (!str(x.name, 120).trim()) throw 'Please give the place a name.';
+      if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw 'The pin location is not valid.';
+      const id = newId('R');
+      await q(`insert into requests (id, email, name, category, description, lat, lng, media, status, kind, fee, ownership, season, tod, tip)
+        values ($1,$2,$3,$4,$5,$6,$7,'[]','uploading','place',$8,$9,$10,$11,$12)`,
+      [id, u.email, str(x.name, 120), str(x.category, 40), str(x.description, 2000), lat, lng, str(x.fee, 120),
+        x.ownership === 'private' ? 'private' : 'public', pick(x.season, SEASONS), pick(x.tod, TODS), str(x.tip, 200)]);
+      return { ok: true, id };
+    }
+
+    case 'submitFee': {
+      const x = b.req || {}, lat = num(x.lat), lng = num(x.lng);
+      if (!str(x.name, 120).trim() || !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw 'Place details are missing.';
+      if (!str(x.fee, 120).trim()) throw 'Please give the entry fee.';
+      const id = newId('F');
+      await q(`insert into requests (id, email, name, category, description, lat, lng, media, status, kind, fee)
+        values ($1,$2,$3,$4,$5,$6,$7,'[]','pending','fee',$8)`,
+      [id, u.email, str(x.name, 120), str(x.category, 40), str(x.note, 500), lat, lng, str(x.fee, 120)]);
+      return { ok: true, id };
+    }
+
+    case 'submitTime': {
+      const x = b.req || {}, lat = num(x.lat), lng = num(x.lng), ts = pick(x.season, SEASONS), tt = pick(x.tod, TODS);
+      if (!str(x.name, 120).trim() || !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw 'Place details are missing.';
+      if (!ts && !tt) throw 'Please choose a season or a time of day.';
+      const id = newId('T');
+      await q(`insert into requests (id, email, name, category, description, lat, lng, media, status, kind, season, tod, tip)
+        values ($1,$2,$3,$4,'',$5,$6,'[]','pending','time',$7,$8,$9)`,
+      [id, u.email, str(x.name, 120), str(x.category, 40), lat, lng, ts, tt, str(x.tip, 200)]);
+      return { ok: true, id };
+    }
+
+    case 'upload': { // one photo / video at a time
+      const r = (await q('select email, status, media from requests where id=$1', [str(b.id, 40)])).rows[0];
+      if (!r || r.email !== u.email || r.status !== 'uploading') throw 'Request not found.';
+      const media = Array.isArray(r.media) ? r.media : [];
+      if (media.length >= MAX_FILES) throw 'Too many files.';
+      const m = await putFile('requests/' + str(b.id, 40), b.file || {});
+      const upd = await q(`update requests set media = coalesce(media,'[]'::jsonb) || $2::jsonb where id=$1 returning media`, [str(b.id, 40), JSON.stringify([m])]);
+      return { ok: true, media: upd.rows[0].media };
+    }
+
+    case 'finish': {
+      const r = await q(`update requests set status='pending' where id=$1 and email=$2`, [str(b.id, 40), u.email]);
+      if (!r.rowCount) throw 'Request not found.';
+      return { ok: true };
+    }
+
+    case 'support': {
+      const it = b.item || {};
+      const ty = ['problem', 'question', 'idea', 'feedback'].includes(it.type) ? it.type : 'feedback';
+      const msg = str(it.message, 3000).trim();
+      if (msg.length < 5) throw 'Please write a few words.';
+      const recent = +(await q(`select count(*) c from support where email=$1 and created > now() - interval '1 hour'`, [u.email])).rows[0].c;
+      if (recent >= 10) throw 'Too many messages in the last hour. Please try again later.';
+      const sid = newId('S');
+      const media = it.file && it.file.data ? [await putFile('support/' + sid, it.file, true)] : [];
+      await q(`insert into support (id, email, name, type, message, device, page, media, status)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,'open')`,
+      [sid, u.email, str(it.name, 80), ty, msg, str(it.device, 2000), str(it.page, 200), JSON.stringify(media)]);
+      return { ok: true, id: sid };
+    }
+
+    case 'mySupport': {
+      const { rows } = await q(`select id, created, email, name, type, message, page, media, status, reply, replied_at
+        from support where email=$1 order by created desc`, [u.email]);
+      return { ok: true, items: rows.map(camel) };
+    }
+
+    case 'supportList': {
+      needAdmin(u);
+      const f = str(b.status, 20) || 'open';
+      const open = +(await q(`select count(*) c from support where coalesce(status,'open') <> 'resolved'`)).rows[0].c;
+      const where = f === 'all' ? '' : f === 'resolved' ? `where status = 'resolved'` : `where coalesce(status,'open') <> 'resolved'`;
+      const { rows } = await q(`select * from support ${where} order by created desc limit 500`);
+      return { ok: true, open, items: rows.map(camel) };
+    }
+
+    case 'supportUpdate': {
+      needAdmin(u);
+      const id = str(b.id, 40);
+      if (!(await q('select 1 from support where id=$1', [id])).rowCount) throw 'Message not found.';
+      if (b.status === 'open' || b.status === 'resolved') await q('update support set status=$2 where id=$1', [id, b.status]);
+      if (b.reply != null) await q('update support set reply=$2, replied_by=$3, replied_at=now() where id=$1', [id, str(b.reply, 1500), u.email]);
+      return { ok: true };
+    }
+
+    case 'mine': {
+      const { rows } = await q('select * from requests where email=$1 order by created desc', [u.email]);
+      return { ok: true, requests: rows.map(camel) };
+    }
+
+    case 'list': {
+      needAdmin(u);
+      const st = str(b.status, 20) || 'pending';
+      if (st === 'places') {
+        const { rows } = await q('select * from places order by approved_at desc nulls last');
+        return { ok: true, places: rows.map(camel) };
+      }
+      const { rows } = await q('select * from requests where status=$1 order by created desc', [st]);
+      return { ok: true, requests: rows.map(camel) };
+    }
+
+    case 'review': {
+      needAdmin(u);
+      const db = await pool.connect();
+      let pid = '';
+      try {
+        await db.query('begin');
+        const rr = (await db.query('select * from requests where id=$1 for update', [str(b.id, 40)])).rows[0];
+        if (!rr) throw 'Request not found.';
+        if (rr.status !== 'pending') throw 'This request was already reviewed.';
+        const val = (k: string, def: unknown) => (b[k] != null ? b[k] : def);
+        if (b.decision === 'approve' && rr.kind === 'fee') {
+          await upsertInfo(db, rr.name, +rr.lat, +rr.lng, { fee: str(val('fee', rr.fee), 120) }, rr.email, u.email);
+        } else if (b.decision === 'approve' && rr.kind === 'time') {
+          await upsertInfo(db, rr.name, +rr.lat, +rr.lng, {
+            season: pick(val('season', rr.season), SEASONS), tod: pick(val('tod', rr.tod), TODS), tip: str(val('tip', rr.tip), 200),
+          }, rr.email, u.email);
+        } else if (b.decision === 'approve') {
+          pid = 'P' + Date.now().toString(36);
+          const drop: string[] = Array.isArray(b.drop) ? b.drop.map(String) : [];
+          const media = (Array.isArray(rr.media) ? rr.media : []).filter((m: { id: string }) => !drop.includes(m.id));
+          await db.query(`insert into places (id, name, category, description, lat, lng, media, added_by, approved_by, approved_at, active, fee, ownership, season, tod, tip)
+            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),true,$10,$11,$12,$13,$14)`,
+          [pid, str(b.name || rr.name, 120), str(b.category || rr.category, 40), str(val('description', rr.description), 2000),
+            Number.isFinite(num(b.lat)) ? num(b.lat) : rr.lat, Number.isFinite(num(b.lng)) ? num(b.lng) : rr.lng,
+            JSON.stringify(media), rr.email, u.email, str(val('fee', rr.fee), 120),
+            (b.ownership || rr.ownership) === 'private' ? 'private' : 'public',
+            pick(val('season', rr.season), SEASONS), pick(val('tod', rr.tod), TODS), str(val('tip', rr.tip), 200)]);
+        }
+        await db.query(`update requests set status=$2, admin_note=$3, reviewed_by=$4, reviewed_at=now(), place_id=$5 where id=$1`,
+          [rr.id, b.decision === 'approve' ? 'approved' : 'rejected', str(b.note, 500), u.email, pid]);
+        await db.query('commit');
+      } catch (e) {
+        await db.query('rollback').catch(() => {});
+        throw e;
+      } finally {
+        db.release();
+      }
+      dbChanged();
+      return { ok: true, placeId: pid };
+    }
+
+    case 'deleteReq': {
+      needAdmin(u);
+      const r = (await q('delete from requests where id=$1 returning media', [str(b.id, 40)])).rows[0];
+      if (!r) throw 'Request not found.';
+      await dropFiles(r.media);
+      return { ok: true };
+    }
+
+    case 'setActive': {
+      needAdmin(u);
+      const r = await q('update places set active=$2 where id=$1', [str(b.id, 40), !!b.active]);
+      if (!r.rowCount) throw 'Place not found.';
+      dbChanged();
+      return { ok: true };
+    }
+  }
+  throw 'Unknown action.';
+}
+
+// ---------------------------------------------------------------- TomTom proxy (the key never leaves the server)
+const TT_PATHS = [/^search\/2\//, /^routing\/1\//, /^map\/1\/tile\//, /^traffic\/map\/4\/tile\//];
+const hits = new Map<string, { t: number; n: number }>();
+function limited(ip: string) { // ~600 requests a minute per address (a map screen loads many tiles)
+  const now = Date.now(), h = hits.get(ip);
+  if (!h || now - h.t > 60000) { hits.set(ip, { t: now, n: 1 }); if (hits.size > 5000) hits.clear(); return false; }
+  return ++h.n > 600;
+}
+
+// ---------------------------------------------------------------- HTTP
+const app = new Hono();
+const origins = String(process.env.ALLOWED_ORIGINS || '').split(/[\s,]+/).filter(Boolean);
+app.use('*', cors({ origin: origins.length ? origins : '*', allowMethods: ['GET', 'POST', 'OPTIONS'], maxAge: 86400 }));
+
+const fail = (e: unknown) => ({ ok: false, error: typeof e === 'string' ? e : (e as Error)?.message || String(e) });
+
+app.get('/tt/*', async (c) => {
+  const key = process.env.TOMTOM_KEY;
+  if (!key) return c.json({ ok: false, error: 'TomTom is not set up.' }, 404);
+  const path = c.req.path.replace(/^\/tt\//, '');
+  if (!TT_PATHS.some((p) => p.test(path))) return c.json({ ok: false, error: 'Not allowed.' }, 403);
+  const ip = (c.req.header('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
+  if (limited(ip)) return c.json({ ok: false, error: 'Too many requests.' }, 429);
+  const u = new URL(c.req.url);
+  u.searchParams.delete('key');
+  u.searchParams.delete('p');
+  u.searchParams.set('key', key);
+  const r = await fetch(`https://api.tomtom.com/${path}?${u.searchParams.toString()}`);
+  const tile = path.startsWith('map/') || path.startsWith('traffic/');
+  return new Response(r.body, {
+    status: r.status,
+    headers: {
+      'Content-Type': r.headers.get('content-type') || 'application/octet-stream',
+      'Cache-Control': r.ok ? (tile ? 'public, max-age=86400' : 'public, max-age=60') : 'no-store',
+    },
+  });
+});
+
+app.get('/', async (c) => {
+  const p = (k: string) => c.req.query(k) ?? '';
+  try {
+    switch (p('action') || 'places') {
+      case 'names': return c.json(await names());
+      case 'seasonal': return c.json({ ok: true, places: (await infoAll()).filter((x) => x[4]).slice(0, 500).map(infoObj) });
+      case 'fees': {
+        const lat = num(p('lat')), lng = num(p('lng')), km = Math.min(100000, num(p('r')) || 30000) / 1000;
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return c.json({ ok: false, error: 'Bad location.' });
+        return c.json({ ok: true, fees: (await infoAll()).filter((x) => hav(lat, lng, +x[1], +x[2]) <= km).map(infoObj) });
+      }
+      case 'near': return c.json(await near(num(p('lat')), num(p('lng')), Math.min(50000, num(p('r')) || 10000), str(p('q'), 80)));
+      case 'cache': {
+        const r = (await q('select updated, json from place_cache where key=$1', [str(p('k'), 80)])).rows[0];
+        return c.json(r ? { ok: true, t: new Date(r.updated).getTime(), list: r.json } : { ok: true, miss: true });
+      }
+      case 'media': { // short-lived link to a photo / video in Neon storage
+        const k = str(p('k'), 300);
+        if (!/^(requests|support)\/[\w.-]+\/[\w.-]+$/.test(k)) return c.json({ ok: false, error: 'Bad file.' }, 400);
+        const url = await getSignedUrl(storage(), new GetObjectCommand({ Bucket: BUCKET, Key: k }), { expiresIn: 3600 });
+        return c.redirect(url, 302);
+      }
+      case 'places': return c.json(await communityPlaces());
+      default: return c.json({ ok: true });
+    }
+  } catch (e) {
+    return c.json(fail(e));
+  }
+});
+
+app.post('/', async (c) => {
+  try {
+    const b = JSON.parse((await c.req.text()) || '{}');
+    return c.json(await post(b));
+  } catch (e) {
+    return c.json(fail(e));
+  }
+});
+
+export default app;

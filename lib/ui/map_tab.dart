@@ -1,0 +1,491 @@
+import 'package:flutter/material.dart';
+
+import '../core/store.dart';
+import '../core/util.dart';
+import '../services/map_style.dart';
+import '../services/net.dart';
+import '../services/offline_tiles.dart';
+import '../state/app_state.dart';
+import 'ac_field.dart';
+import 'common.dart';
+import 'help_sheet.dart';
+import 'map_view.dart';
+import 'sheet_content.dart';
+import 'suggest_page.dart';
+
+/// Map tab: search bar, map, buttons and the sliding panel.
+class MapTab extends StatefulWidget {
+  const MapTab({super.key});
+  @override
+  State<MapTab> createState() => _MapTabState();
+}
+
+class _MapTabState extends State<MapTab> {
+  final mapKey = GlobalKey<TgMapState>();
+  final sheetCtl = DraggableScrollableController();
+  bool barMin = false, opts = false;
+  static const sizes = {'peek': .16, 'half': .46, 'full': .88};
+
+  @override
+  void initState() {
+    super.initState();
+    app.sheetReq.addListener(_sheet);
+    app.barMinReq.addListener(_bar);
+  }
+
+  @override
+  void dispose() {
+    app.sheetReq.removeListener(_sheet);
+    app.barMinReq.removeListener(_bar);
+    super.dispose();
+  }
+
+  void _sheet() {
+    final s = sizes[app.sheetReq.value] ?? .46;
+    if (sheetCtl.isAttached) {
+      sheetCtl.animateTo(s, duration: const Duration(milliseconds: 280), curve: Curves.easeOut);
+    }
+  }
+
+  void _bar() {
+    if (mounted) {
+      setState(() {
+        barMin = app.barMinReq.value;
+        if (barMin) opts = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final h = MediaQuery.of(context).size.height;
+    return ListenableBuilder(
+      listenable: app,
+      builder: (context, _) {
+        final a = app;
+        return Stack(children: [
+          Positioned.fill(child: TgMap(key: mapKey, bottomPad: h * .46)),
+          // attribution
+          Positioned(
+            left: 8,
+            bottom: h * .16 + 4,
+            child: Text(MapStyle.attribution(MapStyle.lyr()),
+                style: const TextStyle(fontSize: 9.5, color: Colors.white70, shadows: [Shadow(blurRadius: 3)])),
+          ),
+          // right-hand buttons
+          Positioned(
+            right: 10,
+            top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200),
+            child: Column(children: [
+              _round(a.trk.on ? (a.trk.follow ? Icons.navigation : Icons.my_location) : Icons.navigation_outlined,
+                  a.trk.on ? (!a.trk.follow ? 'Re-center on me' : 'Stop tracking') : 'Track my location', a.trkButton,
+                  on: a.trk.on),
+              gap(8),
+              _round(Icons.add, 'Zoom in', () => mapKey.currentState?.zoomBy(1)),
+              gap(8),
+              _round(Icons.remove, 'Zoom out', () => mapKey.currentState?.zoomBy(-1)),
+              gap(8),
+              _round(Icons.zoom_out_map, 'Show all places', () {
+                a.trk.follow = false;
+                a.fit();
+              }),
+            ]),
+          ),
+          // add place
+          Positioned(
+            left: 10,
+            top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200),
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: TG.card, foregroundColor: TG.tx),
+              onPressed: () {
+                if (a.pinPt != null && !a.pinPt!.review && (sugDraft.files.isNotEmpty || sugDraft.name.text.isNotEmpty)) {
+                  openSuggest(context);
+                } else {
+                  startPin();
+                }
+              },
+              icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+              label: const Text('Add place'),
+            ),
+          ),
+          // navigation banner
+          if (a.trk.on)
+            Positioned(
+              left: 10,
+              right: 60,
+              top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200) + 48,
+              child: Material(
+                color: TG.rt,
+                borderRadius: BorderRadius.circular(14),
+                elevation: 6,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(a.trk.banner1, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 15)),
+                    if (a.trk.banner2.isNotEmpty)
+                      Text(a.trk.banner2, style: const TextStyle(color: Colors.white70, fontSize: 12.5)),
+                  ]),
+                ),
+              ),
+            ),
+          // pin bar (suggest a place / admin review)
+          if (a.sugMode || (a.pinPt != null && a.pinPt!.review))
+            Positioned(
+                left: 10,
+                right: 10,
+                top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200) + 48,
+                child: const PinBar()),
+          // the panel
+          DraggableScrollableSheet(
+            controller: sheetCtl,
+            initialChildSize: .16,
+            minChildSize: .1,
+            maxChildSize: .9,
+            snap: true,
+            snapSizes: const [.16, .46, .88],
+            builder: (context, sc) => Material(
+              color: TG.card,
+              elevation: 12,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+              child: SheetContent(sc: sc),
+            ),
+          ),
+          // search bar
+          Positioned(left: 0, right: 0, top: 0, child: SafeArea(bottom: false, child: _searchBar(context))),
+          if (a.busyN > 0)
+            Positioned(
+                left: 0,
+                right: 0,
+                top: MediaQuery.of(context).padding.top,
+                child: const LinearProgressIndicator(minHeight: 2.5)),
+        ]);
+      },
+    );
+  }
+
+  Widget _round(IconData ic, String tip, VoidCallback cb, {bool on = false}) => Material(
+        color: on ? TG.rt : TG.card,
+        shape: const CircleBorder(),
+        elevation: 4,
+        child: IconButton(tooltip: tip, onPressed: cb, icon: Icon(ic, color: on ? Colors.white : TG.tx)),
+      );
+
+  void startPin() {
+    final a = app;
+    if (a.curTab != 'map') a.go('map');
+    a.sugPage = false;
+    a.sugMode = true;
+    if (a.pinPt != null && a.pinPt!.review) a.pinPt = null;
+    a.sheet('peek');
+    a.notify();
+  }
+
+  Widget _searchBar(BuildContext context) {
+    final a = app;
+    if (barMin) {
+      final s = a.q0Ctrl.text.trim(), d = a.qCtrl.text.trim();
+      return Padding(
+        padding: const EdgeInsets.all(10),
+        child: Material(
+          color: TG.card,
+          elevation: 6,
+          borderRadius: BorderRadius.circular(28),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(28),
+            onTap: () => setState(() => barMin = false),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+              child: Row(children: [
+                const Text('🔍'),
+                gap(10),
+                Expanded(
+                    child: Text(d.isNotEmpty ? (s.isNotEmpty ? '$s → $d' : d) : 'Search a destination',
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+                mu('Edit'),
+              ]),
+            ),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.all(10),
+      child: Material(
+        color: TG.card,
+        elevation: 6,
+        borderRadius: BorderRadius.circular(20),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              Expanded(
+                  child: AcField(
+                      ctrl: a.q0Ctrl,
+                      hint: 'Start (e.g. Dharmapuri)',
+                      onPick: (_) {
+                        if (a.qCtrl.text.trim().isNotEmpty && !a.busy) a.search();
+                      },
+                      onSubmit: a.search)),
+              IconButton(tooltip: 'Use my location', onPressed: a.gpsStart, icon: const Icon(Icons.location_on_outlined)),
+              TextButton.icon(
+                  onPressed: () async {
+                    if (await uiConfirm(context, 'Reset the map?',
+                        'This clears the map and the search boxes. Your saved trips, visited places and history are kept.', 'Reset')) {
+                      a.reset();
+                    }
+                  },
+                  icon: const Icon(Icons.restart_alt, size: 18),
+                  label: const Text('Reset')),
+            ]),
+            for (var i = 0; i < a.stp.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Row(children: [
+                  CircleAvatar(
+                      radius: 11,
+                      backgroundColor: Colors.white,
+                      child: Text(String.fromCharCode(66 + i),
+                          style: const TextStyle(color: TG.rt, fontWeight: FontWeight.w700, fontSize: 11))),
+                  gap(6),
+                  Expanded(
+                      child: AcField(
+                          ctrl: a.stp[i].ctrl,
+                          hint: 'Stop ${i + 1} (e.g. Erode)',
+                          onChanged: (v) => a.stopText(i, v),
+                          onPick: (_) {
+                            if (a.dest != null && !a.busy) a.search();
+                          },
+                          onSubmit: a.search)),
+                  IconButton(visualDensity: VisualDensity.compact, onPressed: i == 0 ? null : () => a.moveStop(i, i - 1), icon: const Icon(Icons.arrow_upward, size: 18)),
+                  IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: i == a.stp.length - 1 ? null : () => a.moveStop(i, i + 1),
+                      icon: const Icon(Icons.arrow_downward, size: 18)),
+                  IconButton(visualDensity: VisualDensity.compact, onPressed: () => a.removeStop(i), icon: const Icon(Icons.close, size: 18)),
+                ]),
+              ),
+            gap(6),
+            Row(children: [
+              Expanded(
+                  child: AcField(
+                      ctrl: a.qCtrl,
+                      hint: 'Destination (e.g. Yercaud)',
+                      onPick: (_) {
+                        if (!a.busy) a.search();
+                      },
+                      onSubmit: a.search)),
+              gap(6),
+              FilledButton(
+                  onPressed: a.busy ? null : a.search,
+                  child: a.busy ? spin(16) : const Text('Go')),
+              IconButton(tooltip: 'More options', onPressed: () => setState(() => opts = !opts), icon: const Icon(Icons.more_horiz)),
+              IconButton(
+                  tooltip: 'Hide search',
+                  onPressed: () => setState(() {
+                        barMin = true;
+                        opts = false;
+                      }),
+                  icon: const Icon(Icons.expand_less)),
+            ]),
+            Row(children: [
+              TextButton(
+                  onPressed: a.stp.length >= 5 ? null : a.addStop,
+                  child: Text(a.stp.length >= 5 ? 'Up to 5 stops' : '＋ Add stop')),
+              TextButton(onPressed: a.swap, child: const Text('⇅ Swap')),
+            ]),
+            if (opts) _options(context),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _options(BuildContext context) {
+    final a = app;
+    final saved = a.savedList();
+    final hasKey = Net.ttAvail();
+    return Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+      DropdownButton<String>(
+        value: MapStyle.lyr(),
+        items: const [
+          DropdownMenuItem(value: 'map', child: Text('Map')),
+          DropdownMenuItem(value: 'sat', child: Text('Satellite (with names)')),
+          DropdownMenuItem(value: 'hyb', child: Text('Hybrid (roads + names)')),
+        ],
+        onChanged: (v) {
+          setLyr(v ?? 'sat');
+          a.notify();
+        },
+      ),
+      DropdownButton<String>(
+        value: hasKey ? Net.prov() : 'osm',
+        items: [
+          const DropdownMenuItem(value: 'osm', child: Text('Maps: OpenStreetMap')),
+          DropdownMenuItem(value: 'tomtom', enabled: hasKey, child: Text(hasKey ? 'Maps: TomTom' : 'Maps: TomTom (no key set)')),
+        ],
+        onChanged: (v) {
+          Store.lsSet('prov', v);
+          Net.ttDown = 0;
+          a.notify();
+          a.toast(v == 'tomtom'
+              ? 'Showing the TomTom map'
+              : 'Showing the OpenStreetMap map${hasKey ? ' — routes and live traffic still use TomTom' : ''}');
+        },
+      ),
+      DropdownButton<int>(
+        value: a.radius,
+        items: const [
+          DropdownMenuItem(value: 5000, child: Text('5 km')),
+          DropdownMenuItem(value: 10000, child: Text('10 km')),
+          DropdownMenuItem(value: 20000, child: Text('20 km')),
+          DropdownMenuItem(value: 40000, child: Text('40 km')),
+        ],
+        onChanged: (v) {
+          a.radius = v ?? 10000;
+          a.notify();
+        },
+      ),
+      DropdownButton<String>(
+        value: '',
+        items: [
+          const DropdownMenuItem(value: '', child: Text('Saved offline…')),
+          for (final d in saved)
+            DropdownMenuItem(value: toS(d['name']), child: Text('${toS(d['name'])} (${asList(d['places']).length})')),
+        ],
+        onChanged: (v) {
+          if (v == null || v.isEmpty) return;
+          final d = a.findSaved(v);
+          if (d != null) {
+            a.start = null;
+            a.note = '';
+            a.openSaved(d);
+          }
+        },
+      ),
+      OutlinedButton(
+          onPressed: () => a.saveOffline((pts, paths, prog) => OfflineTiles.save(a.dest!.name, pts, paths, TG.light, prog)),
+          child: const Text('⬇ Save offline')),
+      FilterChip(
+          label: const Text('Set start on map'),
+          selected: a.picking,
+          onSelected: (v) {
+            a.picking = v;
+            a.notify();
+          }),
+      FilterChip(
+          label: const Text('🚦 Traffic'),
+          selected: MapStyle.traffic(),
+          onSelected: (v) {
+            if (!Net.ttOn()) {
+              a.toast('The traffic layer needs a TomTom key and internet');
+              return;
+            }
+            Store.lsSet('traffic', MapStyle.traffic() ? null : 1);
+            a.notify();
+            a.toast(MapStyle.traffic() ? 'Traffic layer on: green = moving, orange/red = slow' : 'Traffic layer off');
+          }),
+      OutlinedButton(onPressed: () => openHelp(context), child: const Text('💬 Help')),
+      DropdownButton<String>(
+        value: TG.light ? 'light' : 'dark',
+        items: const [
+          DropdownMenuItem(value: 'dark', child: Text('Theme: Night')),
+          DropdownMenuItem(value: 'light', child: Text('Theme: Day')),
+        ],
+        onChanged: (v) => setTheme(v ?? 'dark'),
+      ),
+    ]);
+  }
+}
+
+/// "📌 Suggest a place" bar while dropping a pin, or "Reviewing: …" for the admin.
+class PinBar extends StatefulWidget {
+  const PinBar({super.key});
+  @override
+  State<PinBar> createState() => _PinBarState();
+}
+
+class _PinBarState extends State<PinBar> {
+  String info = '';
+  bool busy = false;
+  @override
+  Widget build(BuildContext context) {
+    final a = app;
+    final p = a.pinPt;
+    return Material(
+      color: TG.card,
+      elevation: 8,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: p != null && p.review
+            ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text.rich(TextSpan(children: [
+                  const TextSpan(text: 'Reviewing: ', style: TextStyle(fontWeight: FontWeight.w700)),
+                  TextSpan(text: p.n)
+                ])),
+                gap(6),
+                Wrap(spacing: 8, children: [
+                  FilledButton(
+                      onPressed: () {
+                        a.pinPt = null;
+                        a.go('admin');
+                      },
+                      child: const Text('← Back to Admin')),
+                  OutlinedButton(
+                      onPressed: () {
+                        a.pinPt = null;
+                        a.notify();
+                      },
+                      child: const Text('Close')),
+                ]),
+              ])
+            : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('📌 Suggest a place', style: TextStyle(fontWeight: FontWeight.w700)),
+                mu(busy
+                    ? 'Getting your location…'
+                    : info.isNotEmpty
+                        ? info
+                        : p != null
+                            ? 'Pin at ${p.a.toStringAsFixed(5)}, ${p.o.toStringAsFixed(5)} — tap the map again to move it.'
+                            : 'Tap the map exactly where the place is, or use your live location.'),
+                gap(6),
+                Wrap(spacing: 8, children: [
+                  OutlinedButton(
+                      onPressed: () async {
+                        final t = a.trk.pos;
+                        if (t != null) {
+                          _setPin(t.a, t.o, t.acc);
+                          return;
+                        }
+                        setState(() => busy = true);
+                        final g = await a.getGps();
+                        setState(() => busy = false);
+                        if (g == null) {
+                          setState(() => info = 'Could not get your location. Allow location access, or tap the map.');
+                          return;
+                        }
+                        _setPin(g.lat, g.lng, 0);
+                      },
+                      child: const Text('📍 My location')),
+                  FilledButton(onPressed: p == null ? null : () => openSuggest(context), child: const Text('Next →')),
+                  OutlinedButton(
+                      onPressed: () {
+                        a.sugMode = false;
+                        a.pinPt = null;
+                        a.notify();
+                      },
+                      child: const Text('Cancel')),
+                ]),
+              ]),
+      ),
+    );
+  }
+
+  void _setPin(double la, double lo, double acc) {
+    final a = app;
+    a.pinPt = Pin(la, lo, acc: acc);
+    if (a.trk.on) a.trk.follow = false;
+    a.cam(CamReq(center: LL(la, lo), zoom: 16));
+    a.notify();
+  }
+}

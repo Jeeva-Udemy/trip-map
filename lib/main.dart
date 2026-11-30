@@ -1,0 +1,123 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+
+import 'services/auth.dart';
+import 'services/autocomplete.dart';
+import 'services/net.dart';
+import 'core/store.dart';
+import 'ui/admin_tab.dart';
+import 'ui/common.dart';
+import 'ui/history_tab.dart';
+import 'ui/login_page.dart';
+import 'ui/map_tab.dart';
+import 'ui/trip_tab.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Store.init();
+  await Net.init();
+  Auth.init();
+  AC.refreshNames();
+  // photos saved for offline use go into the image cache
+  app.precacheUrl = (u) async {
+    try {
+      await DefaultCacheManager().downloadFile(u);
+    } catch (_) {}
+  };
+  runApp(const TourGuideApp());
+}
+
+class TourGuideApp extends StatefulWidget {
+  const TourGuideApp({super.key});
+  @override
+  State<TourGuideApp> createState() => _TourGuideAppState();
+}
+
+class _TourGuideAppState extends State<TourGuideApp> {
+  final toastKey = GlobalKey<ToastHostState>();
+
+  @override
+  void initState() {
+    super.initState();
+    app.toastFn = (m, {btn, fn, ms = 4000}) => toastKey.currentState?.show(m, btn: btn, fn: fn, ms: ms);
+    Net.onToast = (m) => app.toast(m, ms: 6000);
+    Net.onlineChanges.addListener(() {
+      if (Net.online) {
+        if (Auth.signedIn) {
+          app.sync();
+          app.flushQueue();
+          Future.delayed(const Duration(milliseconds: 1500), app.flushSup);
+        }
+        if (app.dest != null) {
+          app.notify();
+        } else {
+          app.say('Back online.');
+        }
+      } else {
+        app.say('You are offline. Saved maps, saved routes and GPS tracking still work.');
+      }
+    });
+    final s = Auth.sess;
+    if (s != null && (s.guest || s.uid.isNotEmpty)) {
+      app.enterApp();
+    } else {
+      app.loginShown = true;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      app.initRegion();
+      if (!Net.online) app.say('You are offline. Open a trip from the Trip tab, or a saved destination from ⋯ → Saved offline.');
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+        valueListenable: themeRev,
+        builder: (_, __, ___) => MaterialApp(
+          title: 'Tour Guide',
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(),
+          builder: (context, child) => ToastHost(key: toastKey, child: child ?? const SizedBox.shrink()),
+          home: const Shell(),
+        ),
+      );
+}
+
+/// Bottom tabs: Map · Trip · History · Admin (admins only).
+class Shell extends StatelessWidget {
+  const Shell({super.key});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: app,
+        builder: (context, _) {
+          if (app.loginShown) return const LoginPage();
+          final admin = Auth.sess?.admin == true && Auth.signedIn;
+          final tabs = ['map', 'trip', 'hist', if (admin) 'admin'];
+          var idx = tabs.indexOf(app.curTab);
+          if (idx < 0) idx = 0;
+          return Scaffold(
+            body: Stack(children: [
+              IndexedStack(index: idx, children: [
+                const MapTab(),
+                const SafeArea(child: TripTab()),
+                const SafeArea(child: HistoryTab()),
+                if (admin) const SafeArea(child: AdminTab()),
+              ]),
+              const LoaderOverlay(),
+            ]),
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: idx,
+              backgroundColor: TG.card,
+              height: 64,
+              onDestinationSelected: (i) => app.go(tabs[i]),
+              destinations: [
+                const NavigationDestination(icon: Icon(Icons.map_outlined), selectedIcon: Icon(Icons.map), label: 'Map'),
+                const NavigationDestination(icon: Icon(Icons.luggage_outlined), selectedIcon: Icon(Icons.luggage), label: 'Trip'),
+                const NavigationDestination(icon: Icon(Icons.history), label: 'History'),
+                if (admin) const NavigationDestination(icon: Icon(Icons.verified_user_outlined), label: 'Admin'),
+              ],
+            ),
+          );
+        },
+      );
+}

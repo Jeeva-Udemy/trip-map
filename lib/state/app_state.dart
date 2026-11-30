@@ -1,0 +1,910 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../core/models.dart';
+import '../core/store.dart';
+import '../core/util.dart';
+import '../services/auth.dart';
+import '../services/autocomplete.dart';
+import '../services/backend.dart';
+import '../services/details.dart';
+import '../services/geocode.dart';
+import '../services/net.dart';
+import '../services/places.dart';
+import '../services/routing.dart';
+
+part 'trips.dart';
+part 'nav.dart';
+part 'search.dart';
+
+/// Place in the trip order: p = place, leg = straight km from the previous one, day = day index.
+class Ord {
+  final Place p;
+  final double leg;
+  int day;
+  Ord(this.p, this.leg, [this.day = 0]);
+}
+
+class Tour {
+  final List<Leg> legs;
+  Tour(this.legs);
+}
+
+class Dm {
+  LL? src;
+  bool live = false;
+  Map<String, ({double km, bool road})> d = {};
+  String key = '';
+}
+
+/// GPS tracking / navigation state.
+class Trk {
+  bool on = false, follow = true;
+  StreamSubscription<Position>? sub;
+  ({double a, double o, double acc, double? h})? pos, disp;
+  ({Leg p, Place to, List<RStep> steps, double min})? rr;
+  bool got = false;
+  final Set<String> arr = {};
+  bool rrBusy = false;
+  int rrT = 0;
+  String banner1 = '', banner2 = '';
+}
+
+/// A camera move the map should perform.
+class CamReq {
+  final LL? center;
+  final double? zoom;
+  final List<LL>? fit;
+  CamReq({this.center, this.zoom, this.fit});
+}
+
+class Pin {
+  double a, o, acc;
+  String n;
+  bool review;
+  Pin(this.a, this.o, {this.acc = 0, this.n = '', this.review = false});
+}
+
+class StopEdit {
+  String q;
+  Pt? p;
+  final TextEditingController ctrl;
+  StopEdit(this.q, this.p) : ctrl = TextEditingController(text: q);
+}
+
+typedef ToastFn = void Function(String msg, {String? btn, VoidCallback? fn, int ms});
+
+const dayColors = [
+  '#1a73e8', '#e8710a', '#188038', '#a142f4', '#d01884', '#12b5cb', '#c5221f',
+  '#9334e6', '#b06000', '#5f6368', '#0b8043', '#3f51b5', '#795548', '#ad1457'
+];
+String dayCol(int d) => dayColors[d % dayColors.length];
+
+/// Everything the app knows (port of the web app's global variables) + the actions.
+class AppState extends AppBase with TripsM, SearchM, NavM {
+  AppState() : super();
+}
+
+abstract class AppBase extends ChangeNotifier {
+  AppBase() {
+    q0Ctrl = TextEditingController();
+    qCtrl = TextEditingController();
+    AC.trips = () => tr.values;
+  }
+
+  // ---- UI hooks (set by the widgets) ----
+  ToastFn toastFn = (m, {btn, fn, ms = 4000}) {};
+  void toast(String m, {String? btn, VoidCallback? fn, int ms = 4000}) => toastFn(m, btn: btn, fn: fn, ms: ms);
+  final camReq = ValueNotifier<CamReq?>(null);
+  final sheetReq = ValueNotifier<String>('peek');
+  final barMinReq = ValueNotifier<bool>(false);
+  String curTab = Store.ls('tab')?.toString() ?? 'map';
+  bool loginShown = true;
+
+  void sheet(String m) {
+    sheetReq.value = m;
+  }
+
+  void cam(CamReq r) => camReq.value = r;
+
+  // ---- search bar ----
+  late final TextEditingController q0Ctrl, qCtrl;
+  int radius = 10000;
+  List<StopEdit> stp = [];
+  bool busy = false;
+
+  // ---- map state ----
+  Trip? dest;
+  List<Place> places = [];
+  TripRoute? route;
+  Pt? gpsPos;
+  Place? start;
+  List<Ord> order = [];
+  int selected = -1;
+  bool detailOpen = false;
+  bool picking = false;
+  Tour? tour;
+  String tourSig = '';
+  int tourSeq = 0;
+  List<Seg> legs = [];
+  Journey? curRes;
+  Place? curTo;
+  String tab = 'todo';
+  LL? focusPt;
+  Pin? pinPt;
+  bool sugMode = false;
+  final trk = Trk();
+  Map<String, Viewed> viewed = {};
+  final Map<String, Det> det = {};
+  int dayF = -1;
+  final dm = Dm();
+  int dmT = 0;
+  String note = '';
+  String msg = 'Plan a trip in the Trip tab, or enter a Start and Destination above and tap Go.';
+  Map<String, String>? msgSrc;
+  int msgCount = 0;
+  Map<String, int> pickSel = {};
+
+  // route panel
+  bool rcOpen = false;
+  String rcMode = 'car';
+  final Map<String, Journey> rcTr = {};
+  final Map<String, Future<Journey>> rcPend = {};
+  String? rcPre;
+  int bikeSel = 0;
+
+  // loader overlay
+  bool ldOn = false;
+  String ldTitle = '', ldSub = '';
+  Map<String, String>? ldSrc;
+  String ldCount = '';
+  int busyN = 0;
+
+  void say(String t) {
+    msg = t;
+    msgSrc = null;
+    notifyListeners();
+  }
+
+  void loader(bool on, [String? title, String? sub]) {
+    ldOn = on;
+    if (on) {
+      if (title != null) {
+        ldTitle = title;
+        ldSrc = null;
+        ldCount = '';
+      }
+      ldSub = sub ?? '';
+    }
+    notifyListeners();
+  }
+
+  void loaderSrc(Map<String, String> s, List<Place> l) {
+    if (!ldOn) return;
+    if (s['db'] == 'ok') {
+      ldSub = 'Found in our database';
+    } else if (s['db'] == 'no') {
+      ldSub = 'Not in our database yet — searching other sources…';
+    }
+    ldSrc = Map.of(s);
+    ldCount = l.isNotEmpty ? '${l.length} places found so far' : '';
+    notifyListeners();
+  }
+
+  void busyOn() {
+    busyN++;
+    notifyListeners();
+  }
+
+  void busyOff() {
+    busyN = math.max(0, busyN - 1);
+    notifyListeners();
+  }
+
+  // ================= visited =================
+  bool isV(Place p) => viewed.containsKey(p.key);
+  int nextIdx() {
+    for (var i = 0; i < order.length; i++) {
+      if (!isV(order[i].p)) return i;
+    }
+    return -1;
+  }
+
+  int idxOf(String k) {
+    for (var i = 0; i < order.length; i++) {
+      if (order[i].p.key == k) return i;
+    }
+    return -1;
+  }
+
+  bool inTrip(String k) => places.any((p) => p.key == k);
+
+  void lsSet() {
+    if (dest != null && tr.containsKey(dest!.id)) {
+      dest!.viewed = viewed;
+      saveTrip(dest!);
+    }
+  }
+
+  void markViewed(Place p) {
+    final k = p.key;
+    viewed[k] = Viewed(p.n, nowMs(), dest?.name ?? '', p.a, p.o);
+    lsSet();
+    selected = -1;
+    closeDetail();
+    render();
+    sheet('half');
+    if (trk.on) navUpdate();
+    toast('Marked “${p.n}” as viewed', btn: 'Undo', ms: 7000, fn: () {
+      viewed.remove(k);
+      lsSet();
+      selected = -1;
+      render();
+      if (trk.on) navUpdate();
+      toast('Restored “${p.n}” to your list');
+    });
+  }
+
+  void unvisit(String k) {
+    final v = viewed.remove(k);
+    if (v == null) return;
+    lsSet();
+    render();
+    if (trk.on) navUpdate();
+    toast('“${v.n}” moved back to To visit', btn: 'Undo', ms: 7000, fn: () {
+      viewed[k] = v;
+      lsSet();
+      render();
+    });
+  }
+
+  void focusOn(double a, double o) {
+    trk.follow = false;
+    focusPt = LL(a, o);
+    cam(CamReq(center: LL(a, o), zoom: 14.5));
+    sheet('peek');
+    notifyListeners();
+    Timer(const Duration(seconds: 3), () {
+      focusPt = null;
+      notifyListeners();
+    });
+  }
+
+  void setTab(String t) {
+    tab = t;
+    selected = -1;
+    if (t == 'pick') pickInit();
+    closeDetail();
+    notifyListeners();
+  }
+
+  // ================= choose which places to visit =================
+  List<Place> active() {
+    if (dest == null || dest!.sel == null) return places;
+    final a = places.where((p) => dest!.sel!.containsKey(p.key)).toList();
+    return a.isNotEmpty ? a : places;
+  }
+
+  void pickInit() {
+    pickSel = {for (final p in active()) p.key: 1};
+  }
+
+  void applyPick() {
+    final n = pickSel.length;
+    if (n == 0 || dest == null) return;
+    dest!.sel = n == places.length ? null : Map.of(pickSel);
+    final r = Store.get('d', dest!.name);
+    if (r != null) {
+      final m = asMap(r);
+      m['sel'] = dest!.sel;
+      Store.put('d', dest!.name, m);
+    }
+    if (tr.containsKey(dest!.id)) saveTrip(dest!);
+    selected = -1;
+    tourSig = '';
+    fit();
+    setTab('todo');
+    render();
+    final a = active().length;
+    toast('Trip re-planned with $a place${a > 1 ? 's' : ''}');
+  }
+
+  // ================= distances from the entry point, or from you while tracking =================
+  double dkm(Place p) {
+    final x = dm.d[p.key];
+    return x != null ? x.km : (start != null ? hav(start!.a, start!.o, p.a, p.o) : 0);
+  }
+
+  String distTxt(Place p) {
+    final x = dm.d[p.key];
+    if (x == null) return '';
+    return '${x.road ? '' : '≈ '}${x.km.toStringAsFixed(1)} km ${dm.live ? 'from you' : 'from entry'}';
+  }
+
+  bool updDist({bool force = false}) {
+    if (dest == null || start == null || places.isEmpty) return false;
+    final live = trk.on && trk.pos != null;
+    final src = live ? LL(trk.pos!.a, trk.pos!.o) : LL(start!.a, start!.o);
+    final key = '${live ? 'L' : 'S'}${src.a.toStringAsFixed(5)},${src.o.toStringAsFixed(5)}|${places.length}';
+    if (!force && key == dm.key) return false;
+    if (live && !force && dm.live && dm.src != null && havLL(dm.src!, src) < 0.15 && nowMs() - dmT < 60000) return false;
+    dm
+      ..src = src
+      ..live = live
+      ..key = key
+      ..d = {for (final p in places) p.key: (km: hav(src.a, src.o, p.a, p.o), road: false)};
+    dmT = nowMs();
+    final tok = key, ck = 'tb:$key', P = [...places];
+    () async {
+      List<dynamic>? t = live ? null : asList(Store.get('r', ck));
+      if (t != null && t.isEmpty) t = null;
+      if (t == null) {
+        if (!Net.online) return;
+        try {
+          final res = await Routing.table(src, P.map((p) => p.ll).toList());
+          t = res;
+          if (!live) Store.put('r', ck, res);
+        } catch (_) {
+          return;
+        }
+      }
+      if (dm.key != tok) return;
+      for (var j = 0; j < P.length && j < t.length; j++) {
+        final v = asList(t[j]);
+        if (v.isNotEmpty && v[0] != null) dm.d[P[j].key] = (km: toD(v[0]) / 1000, road: true);
+      }
+      notifyListeners();
+    }();
+    return true;
+  }
+
+  // ================= days: split the places over the trip dates =================
+  int nDays([Trip? t]) => (t ?? dest)?.nDays ?? 1;
+
+  String dayDate(int d) {
+    final f = parseYmd(dest?.dFrom);
+    if (f == null) return '';
+    return wdDayMon(f.add(Duration(days: d)));
+  }
+
+  static int dwell(Place p) {
+    final t = '${p.t} ${p.n}'.toLowerCase();
+    if (RegExp('wildlife|eco-reserve|safari|national park').hasMatch(t)) return 120;
+    if (RegExp('museum|gallery|palace|fort|castle|zoo|theme park|aquarium|archaeolog').hasMatch(t)) return 90;
+    if (RegExp('tribal village|culture').hasMatch(t)) return 60;
+    if (RegExp('garden|botanical|park|lake|boat|beach|falls|waterfall|dam').hasMatch(t)) return 60;
+    if (RegExp('view|peak|point|monument|memorial').hasMatch(t)) return 30;
+    if (RegExp('temple|church|mosque|worship|shrine|religious').hasMatch(t)) return 40;
+    return 45;
+  }
+
+  static List<Ord> nnOrder(List<Place> list, Place from) {
+    final left = [...list];
+    var cur = from;
+    final res = <Ord>[];
+    while (left.isNotEmpty) {
+      var bi = 0;
+      var bd = 1e9;
+      for (var i = 0; i < left.length; i++) {
+        final d = hav(cur.a, cur.o, left[i].a, left[i].o);
+        if (d < bd) {
+          bd = d;
+          bi = i;
+        }
+      }
+      final p = left.removeAt(bi);
+      res.add(Ord(p, bd));
+      cur = p;
+    }
+    return res;
+  }
+
+  /// split a route into k consecutive days so the busiest day is as light as possible
+  static List<int> partition(List<double> cost, int k) {
+    final n = cost.length;
+    final day = List<int>.filled(n, 0);
+    if (k >= n) {
+      for (var i = 0; i < n; i++) {
+        day[i] = i;
+      }
+      return day;
+    }
+    final pre = <double>[0];
+    for (final c in cost) {
+      pre.add(pre.last + c);
+    }
+    final m = List.generate(n + 1, (_) => List<double>.filled(k + 1, 0));
+    final dd = List.generate(n + 1, (_) => List<int>.filled(k + 1, 0));
+    for (var i = 1; i <= n; i++) {
+      m[i][1] = pre[i];
+    }
+    for (var j = 2; j <= k; j++) {
+      m[1][j] = pre[1];
+    }
+    for (var i = 2; i <= n; i++) {
+      for (var j = 2; j <= k; j++) {
+        var best = double.infinity;
+        var bx = 1;
+        for (var x = 1; x < i; x++) {
+          final v = math.max(m[x][j - 1], pre[i] - pre[x]);
+          if (v < best) {
+            best = v;
+            bx = x;
+          }
+        }
+        m[i][j] = best;
+        dd[i][j] = bx;
+      }
+    }
+    var i = n, j = k;
+    while (j > 0 && i > 0) {
+      final x = (j == 1 || i == 1) ? 0 : dd[i][j];
+      for (var q = x; q < i; q++) {
+        day[q] = j - 1;
+      }
+      i = x;
+      j--;
+    }
+    return day;
+  }
+
+  void compute() {
+    if (start == null) {
+      order = [];
+      return;
+    }
+    final a = active(), nd = nDays();
+    final res = nnOrder(a, start!);
+    if (nd < 2) {
+      for (final o in res) {
+        o.day = 0;
+      }
+      order = res;
+      return;
+    }
+    final auto = partition(res.map((o) => dwell(o.p) + o.leg * 1.4 / 30 * 60).toList(), nd);
+    final man = dest!.days;
+    final g = List.generate(nd, (_) => <Place>[]);
+    for (var i = 0; i < res.length; i++) {
+      final m = man[res[i].p.key];
+      g[(m != null && m < nd) ? m : auto[i]].add(res[i].p);
+    }
+    final out = <Ord>[];
+    var cur = start!;
+    for (var d = 0; d < nd; d++) {
+      final r = nnOrder(g[d], cur);
+      for (final o in r) {
+        o.day = d;
+        out.add(o);
+      }
+      if (r.isNotEmpty) cur = r.last.p;
+    }
+    order = out;
+  }
+
+  ({int n, int v, double min, double drive}) dayStats(int d) {
+    var n = 0, v = 0;
+    double mn = 0, dr = 0;
+    for (var i = 0; i < order.length; i++) {
+      final o = order[i];
+      if (o.day != d) continue;
+      n++;
+      if (isV(o.p)) v++;
+      final l = tour != null && i < tour!.legs.length ? tour!.legs[i] : null;
+      final t = l != null && !l.straight ? l.min : o.leg * 1.4 / 30 * 60;
+      dr += t;
+      mn += t + dwell(o.p);
+    }
+    return (n: n, v: v, min: mn, drive: dr);
+  }
+
+  void setDay(Place p, int d) {
+    final k = p.key, prev = dest!.days[k];
+    dest!.days[k] = d;
+    saveTrip(dest!);
+    selected = -1;
+    closeDetail();
+    render();
+    toast('Moved “${p.n}” to Day ${d + 1}', btn: 'Undo', ms: 6000, fn: () {
+      if (prev == null) {
+        dest!.days.remove(k);
+      } else {
+        dest!.days[k] = prev;
+      }
+      saveTrip(dest!);
+      render();
+    });
+  }
+
+  void autoPlan() {
+    final keep = Map.of(dest!.days);
+    dest!.days = {};
+    saveTrip(dest!);
+    render();
+    toast('Days planned automatically', btn: 'Undo', ms: 6000, fn: () {
+      dest!.days = keep;
+      saveTrip(dest!);
+      render();
+    });
+  }
+
+  void showDay(int d) {
+    dayF = d;
+    selected = -1;
+    closeDetail();
+    if (d < 0) {
+      fit();
+    } else {
+      fitPts(order.where((o) => o.day == d).map((o) => o.p.ll).toList());
+    }
+    notifyListeners();
+  }
+
+  void fitPts(List<LL> p) {
+    if (p.isEmpty) return;
+    cam(CamReq(fit: p));
+  }
+
+  void fit() {
+    final p = [...active().map((x) => x.ll), if (start != null) start!.ll];
+    if (p.isEmpty) return;
+    cam(CamReq(fit: p));
+  }
+
+  void fitSegs() {
+    final p = [for (final g in legs) ...g.pts];
+    if (p.isNotEmpty) cam(CamReq(fit: p));
+  }
+
+  void fitRoute() {
+    if (route != null && route!.pts.isNotEmpty) cam(CamReq(fit: route!.pts));
+  }
+
+  List<LL> tourPts() => [start!.ll, ...order.map((o) => o.p.ll)];
+
+  Future<void> buildTour() async {
+    final seq = ++tourSeq;
+    if (start == null || order.isEmpty) {
+      tour = null;
+      return;
+    }
+    final pts = tourPts();
+    busyOn();
+    try {
+      final l = await Routing.routeLegs('car', pts);
+      if (seq != tourSeq) return;
+      tour = Tour([
+        for (var i = 0; i < l.length; i++)
+          l[i] ?? Leg([pts[i], pts[i + 1]], havLL(pts[i], pts[i + 1]), 0, [], straight: true)
+      ]);
+      notifyListeners();
+      if (trk.on) navUpdate();
+    } catch (_) {
+    } finally {
+      busyOff();
+    }
+  }
+
+  void render() {
+    compute();
+    updDist();
+    final sig = start != null && order.isNotEmpty
+        ? tourPts().map((p) => '${p.a.toStringAsFixed(5)},${p.o.toStringAsFixed(5)}').join(';')
+        : '';
+    if (sig != tourSig) {
+      tourSig = sig;
+      tour = null;
+      buildTour();
+    }
+    notifyListeners();
+  }
+
+  /// Text under the search bar (same as the web app's message line).
+  String listMsg() {
+    if (dest == null) return msg;
+    var road = 0.0, rmin = 0.0, mixed = 0.0, todo = 0, done = 0;
+    var allRoad = tour != null;
+    for (var i = 0; i < order.length; i++) {
+      final o = order[i];
+      final l = tour != null && i < tour!.legs.length ? tour!.legs[i] : null;
+      if (l != null && !l.straight) {
+        road += l.km;
+        rmin += l.min;
+        mixed += l.km;
+      } else {
+        allRoad = false;
+        mixed += o.leg;
+      }
+      if (isV(o.p)) {
+        done++;
+      } else {
+        todo++;
+      }
+    }
+    final head = (note.isNotEmpty ? '$note ' : '') +
+        (route != null && dest!.from != null
+            ? '${dest!.from!.name} → ${dest!.name}: ${route!.km.toStringAsFixed(0)} km by road, about ${fmt(route!.min)}. '
+            : '');
+    if (order.isEmpty) return '$head${dest!.name} · no places found.';
+    return '$head${dest!.name} · $todo of ${order.length} places to visit'
+        '${dest!.sel != null ? ' (your selection of ${order.length} from ${places.length})' : ''}'
+        '${done > 0 ? ' (grey = visited)' : ''} · distances from ${dm.live ? 'your live location' : 'the entry point'} · '
+        '${tour == null ? 'finding the road route through the places…' : allRoad ? 'tour ${road.toStringAsFixed(1)} km by road (~${fmt(rmin)} driving)' : 'tour ≈ ${mixed.toStringAsFixed(1)} km (dashed legs are straight-line: road route ${Net.online ? 'unavailable' : 'not saved offline'})'}';
+  }
+
+  void closeDetail() {
+    detailOpen = false;
+    legs = [];
+    curRes = null;
+    curTo = null;
+    notifyListeners();
+  }
+
+  // ================= route panel: car / train / bus / bike =================
+  String trafficTxt(RouteAlt a, [String which = '']) {
+    return trafficInfo(a).$2;
+  }
+
+  (String, String) trafficInfo(RouteAlt a) {
+    if (a.src != 'tomtom') return ('', 'No live traffic (add TomTom)');
+    if (a.delay < 1) return ('ok', 'No traffic delays');
+    return (a.delay >= 15 ? 'bad' : (a.delay >= 5 ? 'mid' : 'ok'), '+${fmt(a.delay)} traffic');
+  }
+
+  void pickAlt(int k) {
+    if (dest == null || route == null || route!.alts.isEmpty) return;
+    final alts = [
+      for (var i = 0; i < route!.alts.length; i++)
+        i == route!.sel && route!.steps.isNotEmpty ? (route!.alts[i]..steps = route!.steps) : route!.alts[i]
+    ];
+    dest!.route = TripRoute.make(alts, k);
+    route = dest!.route;
+    saveTrip(dest!);
+    notifyListeners();
+    toast('Route via ${route!.via.isNotEmpty ? route!.via : 'the selected roads'} · ${fmt(route!.min)}');
+  }
+
+  Future<void> refreshRoutes() async {
+    if (dest == null || dest!.from == null) return;
+    busyOn();
+    try {
+      final l = await Routing.altRoutes(dest!.from!, Pt(dest!.name, dest!.lat, dest!.lng), dest!.stops);
+      if (l.isEmpty) return;
+      final old = route?.min;
+      dest!.route = TripRoute.make(l, 0);
+      route = dest!.route;
+      saveTrip(dest!);
+      notifyListeners();
+      final r = route!;
+      toast('Updated with live traffic — fastest is ${fmt(r.min)}${r.via.isNotEmpty ? ' via ${r.via}' : ''}'
+          '${old != null && (old - r.min).abs() >= 1 ? ' (${r.min < old ? '-' : '+'}${fmt((old - r.min).abs())})' : ''}');
+    } catch (_) {
+      toast('Could not refresh the route right now');
+    } finally {
+      busyOff();
+    }
+  }
+
+  String mKey(String m) =>
+      '$m:${dest!.from!.lat},${dest!.from!.lng}>${dest!.lat},${dest!.lng}${m == 'bike' && dest!.stops.isNotEmpty ? '|${dest!.stops.map((q) => '${q.lat},${q.lng}').join(';')}' : ''}';
+
+  List<RouteAlt> bikeList = [];
+
+  Future<Journey> modeFetch(String m) {
+    final key = mKey(m);
+    if (rcTr.containsKey(key)) return Future.value(rcTr[key]);
+    if (rcPend.containsKey(key)) return rcPend[key]!;
+    final o = dest!.from!, p = Pt(dest!.name, dest!.lat, dest!.lng);
+    Future<Journey> pr;
+    if (m == 'bike') {
+      pr = Routing.altRoutes(o, p, dest!.stops, tm: 'motorcycle').then((a) {
+        if (a.isEmpty) throw 'none';
+        bikeList = a;
+        bikeSel = 0;
+        return Journey()
+          ..dur = a.first.min
+          ..dist = a.first.km;
+      }).catchError((_) => Journey()..err = 'No motorbike route found.');
+    } else {
+      pr = (m == 'train' ? Transit.trainRes(o, p, Places.overpass) : Transit.busRes(o, p))
+          .catchError((e) => Journey()..err = e is String ? e : 'Not available for this trip.');
+    }
+    pr = pr.then((r) {
+      rcTr[key] = r;
+      rcPend.remove(key);
+      return r;
+    });
+    rcPend[key] = pr;
+    return pr;
+  }
+
+  String modeTime(String m) {
+    if (dest == null || dest!.from == null) return '';
+    if (m == 'car') return route != null ? fmt(route!.min) : '';
+    final c = rcTr[mKey(m)];
+    if (c == null) return '…';
+    if (c.err != null) return '—';
+    return fmt(c.dur);
+  }
+
+  void prefetchModes() {
+    if (dest == null || dest!.from == null || route == null || !Net.online) return;
+    final sig = mKey('bike');
+    if (rcPre == sig) return;
+    rcPre = sig;
+    final d = dest;
+    Timer(const Duration(milliseconds: 700), () async {
+      for (final m in ['train', 'bus', 'bike']) {
+        if (dest != d || !Net.online) return;
+        try {
+          await modeFetch(m);
+        } catch (_) {}
+        if (dest == d) notifyListeners();
+      }
+    });
+  }
+
+  void setMode(String m) {
+    rcMode = m;
+    if (m == 'car') legs = [];
+    notifyListeners();
+  }
+
+  void showModeOnMap(String m) {
+    final c = rcTr[mKey(m)];
+    if (c == null) return;
+    if (m == 'bike') {
+      if (bikeSel < bikeList.length) legs = [Seg(bikeList[bikeSel].pts, '#6d4c41')];
+    } else {
+      legs = c.segs;
+    }
+    fitSegs();
+    notifyListeners();
+  }
+
+  // ================= Google Maps links (start → stops → chosen places, by day, up to 10 stops) =================
+  List<({String url, String label, String sub, int n})> gmLinks() {
+    if (dest == null || order.isEmpty) return [];
+    final nd = nDays();
+    final mode = rcMode == 'bike' ? 'two-wheeler' : 'driving';
+    final ctx = (dest!.label.isNotEmpty ? dest!.label : dest!.name)
+        .split(',')
+        .map((x) => x.trim())
+        .where((x) => x.isNotEmpty && !RegExp(r'^\d').hasMatch(x) && !RegExp(r'^india$', caseSensitive: false).hasMatch(x))
+        .take(2)
+        .toList();
+    String nm(String n, [List<String>? c]) {
+      n = n.replaceAll(RegExp(r'\s*\(.*?\)\s*'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+      final low = n.toLowerCase();
+      var cc = (c ?? ctx).where((x) => !low.contains(x.toLowerCase())).toList();
+      if (n.contains(',') && cc.length > 1) cc = cc.sublist(cc.length - 1);
+      return [n, ...cc].join(', ');
+    }
+
+    final g = List.generate(math.max(1, nd), (_) => <({String ll, String n})>[]);
+    for (final x in order) {
+      final gi = nd < 2 ? 0 : math.min(x.day, g.length - 1);
+      final v = nm(x.p.n);
+      if (g[gi].isNotEmpty && g[gi].last.ll == v) continue;
+      g[gi].add((ll: v, n: x.p.n));
+    }
+    g[0] = [...dest!.stops.map((q) => (ll: nm(q.name, const []), n: q.name)), ...g[0]];
+    var o = dest!.from != null
+        ? (dest!.from!.name == 'My location'
+            ? ''
+            : nm(dest!.from!.label.isNotEmpty ? dest!.from!.label : dest!.from!.name, const []))
+        : '';
+    final out = <({String url, String label, String sub, int n})>[];
+    for (var d = 0; d < g.length; d++) {
+      final list = [...g[d]];
+      final parts = (list.length / 10).ceil();
+      var k = 0;
+      while (list.isNotEmpty) {
+        final c = list.sublist(0, math.min(10, list.length));
+        list.removeRange(0, c.length);
+        final t = c.last, w = c.sublist(0, c.length - 1);
+        k++;
+        final u = 'https://www.google.com/maps/dir/?api=1${o.isNotEmpty ? '&origin=${Uri.encodeComponent(o)}' : ''}'
+            '&destination=${Uri.encodeComponent(t.ll)}${w.isNotEmpty ? '&waypoints=${Uri.encodeComponent(w.map((x) => x.ll).join('|'))}' : ''}&travelmode=$mode';
+        out.add((
+          url: u,
+          label: '${nd > 1 ? 'Day ${d + 1} · ${dayDate(d)}' : 'Whole trip'}${parts > 1 ? ' · part $k of $parts' : ''}',
+          sub: c.map((x) => x.n).join(' → '),
+          n: c.length
+        ));
+        o = t.ll;
+      }
+    }
+    return out;
+  }
+
+  // ================= location =================
+  static Future<bool> locOk() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return false;
+      var p = await Geolocator.checkPermission();
+      if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
+      return p == LocationPermission.always || p == LocationPermission.whileInUse;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Pt?> getGps({bool high = true}) async {
+    if (!await locOk()) return null;
+    try {
+      final p = await Geolocator.getCurrentPosition(
+          locationSettings: LocationSettings(
+              accuracy: high ? LocationAccuracy.high : LocationAccuracy.medium,
+              timeLimit: const Duration(seconds: 15)));
+      gpsPos = Pt('My location', p.latitude, p.longitude);
+      return gpsPos;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// First screen: India, then your location when available.
+  void initRegion() {
+    cam(CamReq(center: const LL(22.5, 79), zoom: 3.8));
+    () async {
+      try {
+        if (!await Geolocator.isLocationServiceEnabled()) return;
+        final p = await Geolocator.checkPermission();
+        if (p == LocationPermission.denied || p == LocationPermission.deniedForever) return;
+        final pos = await Geolocator.getLastKnownPosition() ??
+            await Geolocator.getCurrentPosition(
+                locationSettings: const LocationSettings(timeLimit: Duration(seconds: 8)));
+        if (dest != null || trk.got) return;
+        gpsPos = Pt('My location', pos.latitude, pos.longitude);
+        if (q0Ctrl.text.isEmpty) q0Ctrl.text = 'My location';
+        cam(CamReq(center: LL(pos.latitude, pos.longitude), zoom: 10));
+        notifyListeners();
+      } catch (_) {}
+    }();
+  }
+
+  // ================= offline-saved destinations =================
+  List<Map<String, dynamic>> savedList() =>
+      Store.all('d').map(asMap).where((d) => d['name'] != null).toList()
+        ..sort((a, b) => toS(a['name']).compareTo(toS(b['name'])));
+
+  Trip? findSaved(String q) {
+    q = q.toLowerCase();
+    if (q.isEmpty) return null;
+    for (final d in Store.all('d').map(asMap)) {
+      final n = toS(d['name']).toLowerCase();
+      if (n == q || n.contains(q) || q.contains(n)) return Trip.fromJson(d);
+    }
+    return null;
+  }
+
+  void notify() => notifyListeners();
+
+  String jsonOf(Object o) => jsonEncode(o);
+
+  // ================= trips, account, backup =================
+  Map<String, Trip> tr = {};
+  String uid = 'guest';
+  bool syBusy = false, syAgain = false;
+  String syTxt = '';
+  int syT = 0;
+  String? syFid;
+  Timer? syTimer;
+  bool qBusy = false, supBusy = false;
+  List<Map<String, dynamic>>? supMine;
+
+  // implemented in the mixins (trips.dart, nav.dart, search.dart)
+  void saveTrip(Trip t);
+  Future<void> storeTrip(Trip t);
+  void navUpdate();
+  void stopTrk();
+  void loadFeesFor(Trip d);
+  void stopsFromTrip(Trip? d);
+}

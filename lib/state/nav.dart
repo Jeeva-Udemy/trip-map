@@ -1,0 +1,315 @@
+part of 'app_state.dart';
+
+/// Place details (photos, ways to get there) + GPS tracking & turn-by-turn.
+mixin NavM on AppBase, TripsM {
+  // ---------- place details ----------
+  int detIdx = -1;
+  final Map<String, Journey> detRes = {};
+  String? detChosen;
+  Det? detInfo;
+  int detFails = 0;
+
+  Pt _org(int i) {
+    final from = i > 0 ? order[i - 1].p : start!;
+    return dest?.from != null ? dest!.from! : Pt(from.n, from.a, from.o);
+  }
+
+  void showDetail(int i) {
+    if (i < 0 || i >= order.length) return;
+    final p = order[i].p;
+    final from = i > 0 ? order[i - 1].p : start!;
+    final org = _org(i);
+    final tl = tour != null && i < tour!.legs.length ? tour!.legs[i] : null;
+    selected = i;
+    detIdx = i;
+    detailOpen = true;
+    curTo = p;
+    curRes = null;
+    trk.follow = false;
+    detRes.clear();
+    detChosen = null;
+    detInfo = null;
+    detFails = 0;
+    sheet('half');
+    barMinReq.value = true;
+    notifyListeners();
+    Details.placeInfo(p, dest?.name ?? '', det).then((o) {
+      if (detIdx != i || !detailOpen) return;
+      detInfo = o;
+      notifyListeners();
+    });
+    for (final m in modes.keys) {
+      Future<Journey> job;
+      if (m == 'train') {
+        job = Transit.trainRes(org, Pt(p.n, p.a, p.o), Places.overpass);
+      } else if (m == 'bus') {
+        job = Transit.busRes(org, Pt(p.n, p.a, p.o));
+      } else {
+        final Future<Leg> lf = (m == 'car' && tl != null && !tl.straight) ? Future.value(tl) : Routing.legRoute(from.ll, p.ll, m);
+        job = lf.then((l) => Transit.mk(l, from.ll, p.ll, modes[m]![2]));
+      }
+      job.then((r) {
+        if (detIdx != i || !detailOpen) return;
+        detRes[m] = r;
+        if (detChosen == null || (m == 'car' && detChosen != 'car' && !Net.online)) pickMode(m);
+        notifyListeners();
+      }).catchError((e) {
+        if (detIdx != i || !detailOpen) return;
+        detRes[m] = Journey()..err = e is String ? e : '${modes[m]![1]} directions are not available for this place.';
+        detFails++;
+        notifyListeners();
+      });
+    }
+  }
+
+  void pickMode(String m) {
+    final r = detRes[m];
+    if (r == null) return;
+    detChosen = m;
+    if (r.err != null) {
+      notifyListeners();
+      return;
+    }
+    final tr = m == 'train' || m == 'bus';
+    curRes = tr ? null : r;
+    legs = r.segs;
+    fitSegs();
+    notifyListeners();
+  }
+
+  void backFromDetail() {
+    selected = -1;
+    detIdx = -1;
+    closeDetail();
+    render();
+  }
+
+  void startNavigation() {
+    if (!trk.on) startTrk();
+    trk.follow = true;
+    sheet('peek');
+    notifyListeners();
+  }
+
+  // ---------- GPS tracking & turn-by-turn ----------
+  Future<void> startTrk() async {
+    if (!await AppBase.locOk()) {
+      say('Location is not available. Allow location access for Tour Guide.');
+      return;
+    }
+    trk.on = true;
+    trk.follow = true;
+    trk.got = false;
+    trk.arr.clear();
+    trk.banner1 = 'Waiting for GPS…';
+    trk.banner2 = '';
+    notifyListeners();
+    try {
+      WakelockPlus.enable();
+    } catch (_) {}
+    trk.sub?.cancel();
+    trk.sub = Geolocator.getPositionStream(
+            locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 0))
+        .listen(onPos, onError: (e) {
+      trk.banner1 = 'Location unavailable: allow location access';
+      notifyListeners();
+    });
+  }
+
+  @override
+  void stopTrk() {
+    trk.on = false;
+    trk.sub?.cancel();
+    trk.sub = null;
+    try {
+      WakelockPlus.disable();
+    } catch (_) {}
+    trk.disp = null;
+    trk.rr = null;
+    updDist();
+    notifyListeners();
+  }
+
+  /// The 🧭 button: start tracking → stop tracking; re-centre when the map was moved.
+  void trkButton() {
+    if (!trk.on) {
+      startTrk();
+    } else if (!trk.follow) {
+      trk.follow = true;
+      final d = trk.disp;
+      if (d != null) cam(CamReq(center: LL(d.a, d.o)));
+    } else {
+      stopTrk();
+    }
+    notifyListeners();
+  }
+
+  void mapMovedByUser() {
+    if (trk.on && trk.follow) {
+      trk.follow = false;
+      notifyListeners();
+    }
+  }
+
+  void prep(Leg p) {
+    if (p.cum != null && p.cum!.length == p.pts.length) return;
+    final c = <double>[0];
+    for (var i = 1; i < p.pts.length; i++) {
+      c.add(c[i - 1] + havLL(p.pts[i - 1], p.pts[i]) * 1000);
+    }
+    p.cum = c;
+    p.len = c.last;
+  }
+
+  ({double d, double s, double a, double o}) proj(Leg p, double a, double o) {
+    prep(p);
+    final k = math.cos(a * math.pi / 180) * 111320;
+    const kk = 110540.0;
+    var best = (d: 1e9, s: 0.0, a: a, o: o);
+    for (var i = 0; i < p.pts.length - 1; i++) {
+      final aa = p.pts[i], bb = p.pts[i + 1];
+      final ax = (aa.o - o) * k, ay = (aa.a - a) * kk, dx = (bb.o - aa.o) * k, dy = (bb.a - aa.a) * kk;
+      final l2 = dx * dx + dy * dy;
+      final t = l2 > 0 ? (-(ax * dx + ay * dy) / l2).clamp(0.0, 1.0).toDouble() : 0.0;
+      final px = ax + t * dx, py = ay + t * dy, d = math.sqrt(px * px + py * py);
+      if (d < best.d) best = (d: d, s: p.cum![i] + t * (p.cum![i + 1] - p.cum![i]), a: a + py / kk, o: o + px / k);
+    }
+    return best;
+  }
+
+  static const _arw = {
+    'left': '↰',
+    'right': '↱',
+    'slight left': '↖',
+    'slight right': '↗',
+    'sharp left': '↰',
+    'sharp right': '↱',
+    'uturn': '⤸',
+    'straight': '↑'
+  };
+  String arrow(RStep t) => t.y == 'arrive'
+      ? '🏁'
+      : (t.y == 'roundabout' || t.y == 'rotary')
+          ? '⟳'
+          : (_arw[t.m] ?? '↑');
+
+  Place? navTarget() {
+    final n = nextIdx();
+    return curTo ?? (n >= 0 ? order[n].p : null);
+  }
+
+  List<({Leg p, Place to, List<RStep> steps, double min})> cands() {
+    final c = <({Leg p, Place to, List<RStep> steps, double min})>[];
+    final tg = navTarget();
+    if (trk.rr != null && trk.rr!.to == tg) c.add(trk.rr!);
+    if (curTo != null) {
+      final r = curRes;
+      if (r != null && r.leg != null) c.add((p: r.leg!, to: curTo!, steps: r.steps, min: r.dur));
+      return c;
+    }
+    final ni = nextIdx();
+    final tl = tour != null && ni >= 0 && ni < tour!.legs.length ? tour!.legs[ni] : null;
+    if (tl != null && !tl.straight) c.add((p: tl, to: order[ni].p, steps: tl.steps, min: tl.min));
+    if (route != null && dest != null && route!.pts.length > 1) {
+      c.add((
+        p: route!,
+        to: Place(n: start != null ? start!.n : dest!.name, a: dest!.lat, o: dest!.lng),
+        steps: route!.steps,
+        min: route!.min
+      ));
+    }
+    return c;
+  }
+
+  void rerouteNav(Place t) {
+    final now = nowMs(), pos = trk.pos;
+    if (pos == null || trk.rrBusy || now - trk.rrT < 20000) return;
+    trk.rrT = now;
+    trk.rrBusy = true;
+    Routing.routeLegs('car', [LL(pos.a, pos.o), t.ll], nocache: true).then((l) {
+      trk.rrBusy = false;
+      if (l.first != null) {
+        trk.rr = (p: l.first!, to: t, steps: l.first!.steps, min: l.first!.min);
+        navUpdate();
+      }
+    }).catchError((_) {
+      trk.rrBusy = false;
+    });
+  }
+
+  @override
+  void navUpdate() {
+    final pos = trk.pos;
+    if (pos == null) return;
+    ({({Leg p, Place to, List<RStep> steps, double min}) c, ({double d, double s, double a, double o}) r})? best;
+    for (final c in cands()) {
+      if (c.p.pts.length < 2) continue;
+      final r = proj(c.p, pos.a, pos.o);
+      if (best == null || r.d < best.r.d) best = (c: c, r: r);
+    }
+    trk.disp = (a: pos.a, o: pos.o, acc: pos.acc, h: pos.h);
+    final tgt = navTarget();
+    if (best != null && best.r.d <= math.max(40, pos.acc * .8 + 15)) {
+      final c = best.c, r = best.r, p = c.p;
+      if (r.d < 30) trk.disp = (a: r.a, o: r.o, acc: pos.acc, h: pos.h);
+      final rem = math.max(0.0, p.len - r.s);
+      var sum = 0.0;
+      final ds = <double>[];
+      for (final t in c.steps) {
+        ds.add(sum);
+        sum += t.d;
+      }
+      final sc = sum > 0 ? p.len / sum : 1.0;
+      RStep? nx;
+      var nd = 0.0;
+      for (var j = 1; j < c.steps.length; j++) {
+        final sj = ds[j] * sc;
+        if (sj > r.s + 8) {
+          nx = c.steps[j];
+          nd = sj - r.s;
+          break;
+        }
+      }
+      trk.banner1 = nx != null ? '${arrow(nx)} ${nx.x} · in ${dist(nd)}' : '↑ Follow the blue route';
+      trk.banner2 = '${dist(rem)} · ~${fmt(c.min * (p.len > 0 ? rem / p.len : 0))} to ${c.to.n} · GPS ±${pos.acc.round()} m';
+    } else if (tgt != null) {
+      final dd = hav(pos.a, pos.o, tgt.a, tgt.o) * 1000;
+      trk.banner1 = '${best != null ? 'Off route · ' : ''}Head ${compass(bearing(LL(pos.a, pos.o), tgt.ll))} to ${tgt.n}';
+      trk.banner2 = '${dist(dd)} straight-line${Net.online ? ' · finding a route from here…' : ' · offline: re-routing needs internet, follow the saved blue route'}';
+      if (Net.online) rerouteNav(tgt);
+    } else {
+      trk.banner1 = '📍 GPS ±${pos.acc.round()} m';
+      trk.banner2 = '';
+    }
+    final n0 = nextIdx();
+    if (n0 >= 0) {
+      final p0 = order[n0].p, k = p0.key;
+      if (hav(pos.a, pos.o, p0.a, p0.o) * 1000 < math.max(60, pos.acc) && !trk.arr.contains(k)) {
+        trk.arr.add(k);
+        toast('📍 You reached ${p0.n}', btn: 'Mark as viewed', ms: 12000, fn: () => markViewed(p0));
+      }
+    }
+    notifyListeners();
+  }
+
+  void onPos(Position c) {
+    final pv = trk.pos;
+    double? h;
+    if (!c.heading.isNaN && c.speed > 0.7) {
+      h = c.heading;
+    } else if (pv != null) {
+      final mv = hav(pv.a, pv.o, c.latitude, c.longitude) * 1000;
+      h = (mv > 8 && mv > c.accuracy / 2) ? bearing(LL(pv.a, pv.o), LL(c.latitude, c.longitude)) : pv.h;
+    }
+    trk.pos = (a: c.latitude, o: c.longitude, acc: c.accuracy > 0 ? c.accuracy : 30.0, h: h);
+    gpsPos = Pt('My location', c.latitude, c.longitude);
+    navUpdate();
+    updDist();
+    if (trk.follow) {
+      final d = trk.disp ?? trk.pos!;
+      cam(CamReq(center: LL(d.a, d.o), zoom: trk.got ? null : 15.5));
+    }
+    trk.got = true;
+    notifyListeners();
+  }
+}

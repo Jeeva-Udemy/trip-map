@@ -1,0 +1,464 @@
+part of 'app_state.dart';
+
+/// Search (start → stops → destination), stops, offline save and the trip planner.
+mixin SearchM on AppBase, TripsM {
+  // ---- stops between start and destination (like Google Maps) ----
+  String stopSig() => stp.map((x) => x.q.trim()).where((s) => s.isNotEmpty).join('|');
+
+  @override
+  void stopsFromTrip(Trip? d) {
+    stp = (d?.stops ?? []).map((p) => StopEdit(p.name, p)).toList();
+    notifyListeners();
+  }
+
+  void addStop() {
+    if (stp.length >= 5) return;
+    stp.add(StopEdit('', null));
+    notifyListeners();
+  }
+
+  void removeStop(int i) {
+    final had = stp[i].q.trim().isNotEmpty;
+    stp.removeAt(i);
+    notifyListeners();
+    if (had) stopsChanged();
+  }
+
+  void moveStop(int i, int to) {
+    final x = stp.removeAt(i);
+    stp.insert(to, x);
+    notifyListeners();
+    stopsChanged();
+  }
+
+  void stopText(int i, String v) {
+    stp[i].q = v;
+    stp[i].p = null;
+  }
+
+  void stopsChanged() {
+    if (dest != null && dest!.from != null && !busy && stp.every((x) => x.q.trim().isNotEmpty)) reroute();
+  }
+
+  void swap() {
+    final a = q0Ctrl.text, b = qCtrl.text;
+    q0Ctrl.text = b;
+    qCtrl.text = a;
+    stp = stp.reversed.toList();
+    notifyListeners();
+    toast('Start and destination swapped — tap Go');
+  }
+
+  Future<List<Pt>> geoStops(Pt bias) async {
+    final l = stp.where((x) => x.q.trim().isNotEmpty).toList();
+    return Future.wait(l.map((x) async {
+      if (x.p != null && x.p!.name == x.q.trim()) return x.p!;
+      try {
+        final r = await Geo.geocode(x.q.trim(), bias, gpsPos);
+        x.p = Pt(x.q.trim(), r.lat, r.lng);
+        return x.p!;
+      } catch (_) {
+        throw 'Could not find the stop “${x.q.trim()}”. Check the spelling.';
+      }
+    }));
+  }
+
+  Future<void> reroute() async {
+    final d = dest;
+    if (d == null || d.from == null) return;
+    if (!Net.online) {
+      toast('Connect to the internet to change the stops');
+      return;
+    }
+    final n = stp.where((x) => x.q.trim().isNotEmpty).length;
+    busy = true;
+    busyOn();
+    loader(true, n > 0 ? 'Adding your stop${n > 1 ? 's' : ''}' : 'Updating the route',
+        '${d.from!.name} → ${n > 0 ? '$n stop${n > 1 ? 's' : ''} → ' : ''}${d.name}');
+    try {
+      final s = await geoStops(Pt('', (d.from!.lat + d.lat) / 2, (d.from!.lng + d.lng) / 2));
+      d.stops = s;
+      d.stopSig = stopSig();
+      final l = await Routing.altRoutes(d.from!, Pt(d.name, d.lat, d.lng), d.stops);
+      if (l.isEmpty) throw 'No road route found through these stops.';
+      d.route = TripRoute.make(l, 0);
+      route = d.route;
+      rcTr.clear();
+      rcPend.clear();
+      rcPre = null;
+      if (rcMode != 'car') {
+        rcMode = 'car';
+        legs = [];
+      }
+      saveTrip(d);
+      fitRoute();
+      toast('${n > 0 ? 'Route via $n stop${n > 1 ? 's' : ''} · ' : 'Stops removed · '}${fmt(route!.min)} · ${route!.km.toStringAsFixed(0)} km');
+    } catch (e) {
+      toast(e is String ? e : 'Could not update the route. Try again.');
+    } finally {
+      busy = false;
+      loader(false);
+      busyOff();
+    }
+  }
+
+  // ---- search ----
+  Future<void> search() async {
+    if (busy) return;
+    final fx = <String>[];
+    final fq = AC.fix(qCtrl.text.trim(), gpsPos), f0 = AC.fix(q0Ctrl.text.trim(), gpsPos);
+    if (fq != null) {
+      AC.use(fq);
+      qCtrl.text = fq.n;
+      fx.add(fq.n);
+    }
+    if (f0 != null) {
+      AC.use(f0);
+      q0Ctrl.text = f0.n;
+      fx.add(f0.n);
+    }
+    if (fx.isNotEmpty) toast('Showing results for ${fx.join(' and ')}');
+    final q = qCtrl.text.trim(), q0 = q0Ctrl.text.trim();
+    if (dest != null && dest!.from != null && Net.online && dest!.q == q && dest!.q0 == q0 && stopSig() != dest!.stopSig) {
+      await reroute();
+      return;
+    }
+    if (q.isEmpty && gpsPos == null) {
+      say('Enter a destination.');
+      return;
+    }
+    note = '';
+    if (!Net.online) {
+      final d = findSaved(q);
+      if (d != null) {
+        note = 'Offline: opened your saved copy.';
+        openSaved(d);
+      } else {
+        say('You are offline. Only saved destinations open without internet — pick one from ⋯ → Saved offline.');
+      }
+      return;
+    }
+    busy = true;
+    busyOn();
+    loader(true, 'Finding ${q.isNotEmpty ? q : 'places near you'}', 'Getting the location…');
+    say('Searching…');
+    try {
+      Trip d;
+      GeoResult dr;
+      if (q.isNotEmpty && !(q == 'My location' && gpsPos != null)) {
+        dr = await Geo.geocode(q, null, gpsPos);
+      } else {
+        dr = GeoResult(q.isNotEmpty ? 'My location' : 'Near me', gpsPos!.lat, gpsPos!.lng, '');
+      }
+      d = Trip()
+        ..name = dr.name
+        ..label = dr.label
+        ..lat = dr.lat
+        ..lng = dr.lng
+        ..alts = dr.alts;
+      Pt? s;
+      if (q0.isNotEmpty && q0 != 'My location') {
+        final r = await Geo.geocode(q0, Pt(d.name, d.lat, d.lng), gpsPos);
+        s = Pt(r.name, r.lat, r.lng, r.label);
+      } else {
+        s = gpsPos;
+      }
+      say('Finding tourist places in ${d.name}…');
+      loader(true, 'Finding tourist places in ${d.name}', 'Checking our database first…');
+      final p = await Places.fetchPlaces(d.lat, d.lng, radius, (st, l) {
+        loaderSrc(st, l);
+        msg = 'Finding tourist places in ${d.name}…';
+        msgSrc = Map.of(st);
+        msgCount = l.length;
+        notifyListeners();
+      }, q: q, signedIn: Auth.signedIn && Auth.tokValid(), myPlaces: myPlaces());
+      d.places = p;
+      d.route = null;
+      d.from = s == null ? null : Pt(s.name, s.lat, s.lng, s.label);
+      if (s != null && hav(s.lat, s.lng, d.lat, d.lng) >= 3) {
+        final ns = stp.where((x) => x.q.trim().isNotEmpty).length;
+        say('Finding the road route…');
+        loader(true, 'Planning the road route',
+            '${s.name.isNotEmpty ? s.name : 'Start'} → ${ns > 0 ? '$ns stop${ns > 1 ? 's' : ''} → ' : ''}${d.name}');
+        final stops = await geoStops(Pt('', (s.lat + d.lat) / 2, (s.lng + d.lng) / 2));
+        if (stops.isNotEmpty) {
+          d.stops = stops;
+          d.stopSig = stopSig();
+        }
+        try {
+          final l = await Routing.altRoutes(s, Pt(d.name, d.lat, d.lng), d.stops);
+          if (l.isNotEmpty) d.route = TripRoute.make(l, 0);
+        } catch (_) {}
+      }
+      d.sel = null;
+      d.q = q;
+      d.q0 = q0;
+      AC.remember(d.name, d.lat, d.lng, d.label != d.name ? d.label : '');
+      if (d.from != null && d.from!.name != 'My location') {
+        AC.remember(d.from!.name, d.from!.lat, d.from!.lng, d.from!.label);
+      }
+      final fn = Geo.farNote(d.from, Pt(d.name, d.lat, d.lng));
+      d = mkTrip(d, draft: true);
+      note = fn;
+      if (Places.partial) {
+        note += 'OpenStreetMap was busy, so this list may miss some places — tap Go again later for the full list.';
+      }
+      load(d);
+      sheet('half');
+      barMinReq.value = true;
+      if (d.places.isEmpty) say('No tourist places found here. Try a bigger radius (⋯).');
+    } catch (e) {
+      final m = e is String ? e : 'Search failed. Check your internet connection and tap Go again.';
+      final sd = findSaved(q);
+      if (sd != null) {
+        note = '$m Showing your saved copy.';
+        openSaved(sd);
+      } else {
+        say('$m${dest != null ? ' (Still showing your previous trip: ${dest!.name}.)' : ''}');
+      }
+    } finally {
+      busy = false;
+      loader(false);
+      busyOff();
+    }
+  }
+
+  /// 📍 next to Start: use my location.
+  Future<void> gpsStart() async {
+    say('Getting your location…');
+    busyOn();
+    final p = await getGps();
+    busyOff();
+    if (p == null) {
+      say('Could not get location. Allow location access, or type a start place.');
+      return;
+    }
+    q0Ctrl.text = 'My location';
+    if (qCtrl.text.trim().isEmpty) {
+      search();
+    } else {
+      say('Start set to your location. Tap Go.');
+    }
+  }
+
+  /// "Set start on map": the next tap on the map becomes the start.
+  void setStartAt(LL p) {
+    start = Place(n: 'Chosen point', a: p.a, o: p.o);
+    picking = false;
+    selected = -1;
+    render();
+  }
+
+  @override
+  void loadFeesFor(Trip d) {
+    Places.loadFees(d.lat, d.lng).then((f) {
+      if (f == null || dest != d) return;
+      if (Places.applyFees(d.places, f)) notifyListeners();
+    });
+  }
+
+  void reset() {
+    Store.lsSet('cur:$uid', null);
+    Store.lsSet('gc', null);
+    if (trk.on) stopTrk();
+    q0Ctrl.text = '';
+    qCtrl.text = '';
+    stp = [];
+    unloadMap();
+    initRegion();
+  }
+
+  // ---- offline save: route + tour + photos + places + map tiles ----
+  Future<void> saveOffline(Future<int> Function(List<LL> pts, List<List<LL>> paths, void Function(String) prog) tiles) async {
+    final d = dest;
+    if (d == null || places.isEmpty) {
+      say('Search a destination first.');
+      return;
+    }
+    if (!Net.online) {
+      say('You are offline. Connect to the internet to save this area.');
+      return;
+    }
+    busyOn();
+    note = '';
+    say('Saving the road route through all places…');
+    loader(true, 'Saving “${d.name}” for offline', 'Saving the road route through all places…');
+    try {
+      await buildTour();
+      say('Saving photos and details…');
+      loader(true, null, 'Saving photos and details…');
+      await Future.wait(active().take(25).map((p) async {
+        try {
+          final o = await Details.wiki(p.n, d.name, det);
+          await Future.wait(o.photos.take(3).map(precacheUrl));
+        } catch (_) {}
+      }));
+      final rec = d.copy()
+        ..det = Map.of(det)
+        ..draft = false;
+      final m = rec.toJson()..['saved'] = nowMs();
+      await Store.put('d', d.name, m);
+      say('Saving map tiles…');
+      loader(true, null, 'Saving map tiles…');
+      final pts = [...active().map((p) => p.ll), if (start != null) start!.ll, LL(d.lat, d.lng)];
+      final paths = <List<LL>>[
+        if (route != null && route!.pts.isNotEmpty) route!.pts,
+        if (tour != null) ...tour!.legs.where((l) => !l.straight).map((l) => l.pts),
+      ];
+      final n = await tiles(pts, paths, (t) {
+        say(t);
+        loader(true, null, t);
+      });
+      final straight = tour?.legs.where((l) => l.straight).length ?? 0;
+      say('Saved “${d.name}” for offline: ${places.length} places, road route through all of them'
+          '${straight > 0 ? ' (except $straight leg${straight > 1 ? 's' : ''})' : ''}'
+          '${n >= 0 ? ', and the map for $n area${n == 1 ? '' : 's'}' : ' (map tiles are saved only in the phone app)'}. Tap 🧭 on the trip to navigate with GPS, even without internet.');
+    } catch (e) {
+      say('Saving did not finish: $e');
+    } finally {
+      busyOff();
+      loader(false);
+    }
+  }
+
+  /// Set by the UI: downloads a photo into the image cache.
+  Future<void> Function(String url) precacheUrl = (u) async {};
+
+  // ================= Trip page planner =================
+  Trip? tpD;
+  Map<String, int> tpSel = {};
+  Future<void>? tpRp;
+  bool tpPart = false, tpLive = false, tpFromDb = false;
+  int tpR = 10000;
+  String tpQ = '', tpFar = '', tpMsg = '', tpHead = '';
+  Map<String, String>? tpSrc;
+  bool tpShown = false;
+
+  Future<void> tFind(String s, String dq, String f, String t, int r) async {
+    if (f.isEmpty || t.isEmpty) {
+      tpMsg = 'Choose the From and To dates.';
+      notifyListeners();
+      return;
+    }
+    if (t.compareTo(f) < 0) {
+      tpMsg = '“To date” must be on or after “From date”.';
+      notifyListeners();
+      return;
+    }
+    if (dq.isEmpty) {
+      tpMsg = 'Enter a destination.';
+      notifyListeners();
+      return;
+    }
+    if (!Net.online) {
+      tpMsg = 'Finding places needs internet. Trips you already planned are below and work offline.';
+      notifyListeners();
+      return;
+    }
+    busyOn();
+    loader(true, 'Finding $dq', 'Getting the location…');
+    tpMsg = '';
+    tpRp = null;
+    tpD = null;
+    tpSel = {};
+    tpLive = true;
+    tpShown = true;
+    tpHead = 'Finding $dq…';
+    tpSrc = null;
+    notifyListeners();
+    try {
+      final dr = await Geo.geocode(dq, null, gpsPos);
+      final d = Trip()
+        ..name = dr.name
+        ..label = dr.label
+        ..lat = dr.lat
+        ..lng = dr.lng
+        ..alts = dr.alts;
+      Pt? sp;
+      if (s.isNotEmpty && s != 'My location') {
+        final r2 = await Geo.geocode(s, Pt(d.name, d.lat, d.lng), gpsPos);
+        sp = Pt(r2.name, r2.lat, r2.lng, r2.label);
+      } else {
+        sp = gpsPos;
+      }
+      tpFar = Geo.farNote(sp, Pt(d.name, d.lat, d.lng));
+      d.from = sp == null ? null : Pt(sp.name, sp.lat, sp.lng, sp.label);
+      tpQ = dq;
+      tpHead = 'Finding tourist places in ${d.name}…';
+      loader(true, 'Finding tourist places in ${d.name}', 'Checking our database first…');
+      final p = await Places.fetchPlaces(d.lat, d.lng, r, (st, l) {
+        loaderSrc(st, l);
+        tpSrc = Map.of(st);
+        if (l.isNotEmpty) {
+          loader(false);
+          d.places = l;
+          tpD = d;
+        }
+        notifyListeners();
+      }, q: dq, signedIn: Auth.signedIn && Auth.tokValid(), myPlaces: myPlaces());
+      d.places = p;
+      tpD = d;
+      tpPart = Places.partial;
+      tpLive = false;
+      tpFromDb = Places.lastFromDb;
+      tpR = r;
+      if (sp != null && hav(sp.lat, sp.lng, d.lat, d.lng) >= 3) {
+        final from = sp;
+        tpRp = Routing.altRoutes(from, Pt(d.name, d.lat, d.lng), const []).then((l) {
+          if (l.isNotEmpty) d.route = TripRoute.make(l, 0);
+        }).catchError((_) {});
+      }
+    } catch (e) {
+      tpLive = false;
+      tpShown = tpD != null;
+      tpMsg = e is String ? e : 'Search failed. Check your connection and try again.';
+    } finally {
+      loader(false);
+      busyOff();
+      notifyListeners();
+    }
+  }
+
+  Future<void> moreSources() async {
+    final d = tpD;
+    if (d == null) return;
+    tpLive = true;
+    tpFromDb = false;
+    busyOn();
+    final keep = [...d.places];
+    try {
+      final p = await Places.fetchPlaces(d.lat, d.lng, tpR, (st, l) {
+        tpSrc = Map.of(st);
+        if (l.isNotEmpty) d.places = Places.mergeP([keep, l]);
+        notifyListeners();
+      }, live: true);
+      d.places = Places.mergeP([keep, p]);
+      tpPart = Places.partial;
+    } catch (_) {}
+    tpLive = false;
+    busyOff();
+    notifyListeners();
+  }
+
+  Future<void> tShow(String f, String t) async {
+    final d = tpD;
+    final n = tpSel.length;
+    if (d == null || n == 0) return;
+    final nd = (Trip()
+          ..dFrom = f
+          ..dTo = t)
+        .nDays;
+    loader(true, 'Planning your trip', '$n places${nd > 1 ? ' over $nd days' : ''}');
+    Timer(const Duration(seconds: 12), () => loader(false));
+    if (tpRp != null) await tpRp;
+    final tt = mkTrip(d, dFrom: f, dTo: t, sel: n == d.places.length ? null : Map.of(tpSel), useSel: true, draft: true);
+    note = tpPart ? 'OpenStreetMap was slow, so the place list may be incomplete.' : '';
+    tpD = null;
+    tpShown = false;
+    openTrip(tt);
+    for (var i = 0; i < 50 && tour == null && dest != null; i++) {
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
+    loader(false);
+  }
+}
