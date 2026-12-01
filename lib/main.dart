@@ -99,7 +99,7 @@ class Shell extends StatelessWidget {
             // The map is a native (platform) view. Hiding it inside an IndexedStack makes Android
             // show a stale frame (Trip tab showed the map, History showed Trip). So the map stays on
             // screen underneath, and the other tabs are drawn as an opaque page on top of it.
-            body: Stack(children: [
+            body: Stack(fit: StackFit.expand, children: [
               Positioned.fill(
                 child: IgnorePointer(
                   ignoring: idx != 0,
