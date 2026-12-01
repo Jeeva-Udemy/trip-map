@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../core/models.dart';
 import '../core/util.dart';
 import '../services/autocomplete.dart';
 import '../services/net.dart';
@@ -15,7 +16,11 @@ class AcField extends StatefulWidget {
   final VoidCallback? onSubmit;
   final ValueChanged<String>? onChanged;
   final Widget? prefix;
-  const AcField({super.key, required this.ctrl, required this.hint, this.onPick, this.onSubmit, this.onChanged, this.prefix});
+
+  /// Show "📍 Your live location" at the top of the suggestions.
+  final bool myLoc;
+  const AcField(
+      {super.key, required this.ctrl, required this.hint, this.onPick, this.onSubmit, this.onChanged, this.prefix, this.myLoc = true});
   @override
   State<AcField> createState() => _AcFieldState();
 }
@@ -52,6 +57,34 @@ class _AcFieldState extends State<AcField> {
   void _close() {
     _ov?.remove();
     _ov = null;
+  }
+
+  /// The "Your live location" row: when the box is empty, or you start typing "my", "current", "live"…
+  bool get _showMe {
+    if (!widget.myLoc) return false;
+    final q = widget.ctrl.text.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return ['my location', 'current location', 'live location', 'your location', 'here', 'gps']
+        .any((w) => w.startsWith(q) || q.startsWith(w));
+  }
+
+  Future<void> _pickMe() async {
+    _close();
+    _focus.unfocus();
+    final old = widget.ctrl.text;
+    widget.ctrl.text = 'My location';
+    widget.onChanged?.call('My location');
+    // use the live GPS position while tracking, otherwise get a fresh fix
+    final t = app.trk.pos;
+    final g = t != null ? (app.gpsPos = Pt('My location', t.a, t.o)) : await app.getGps();
+    if (!mounted) return;
+    if (g == null) {
+      widget.ctrl.text = old == 'My location' ? '' : old;
+      widget.onChanged?.call(widget.ctrl.text);
+      return; // getGps already told the user why
+    }
+    app.notify();
+    widget.onPick?.call(AcE('My location', const [], 'Your live location', g.lat, g.lng, 'me'));
   }
 
   void _update() {
@@ -95,7 +128,7 @@ class _AcFieldState extends State<AcField> {
   }
 
   void _show() {
-    if (!_focus.hasFocus || (_items.isEmpty && !_loading)) {
+    if (!_focus.hasFocus || (_items.isEmpty && !_loading && !_showMe)) {
       _close();
       return;
     }
@@ -118,7 +151,24 @@ class _AcFieldState extends State<AcField> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 340),
               child: ListView(padding: const EdgeInsets.symmetric(vertical: 6), shrinkWrap: true, children: [
-                if (q.isEmpty) Padding(padding: const EdgeInsets.fromLTRB(14, 4, 14, 4), child: mu('Recent', size: 12)),
+                if (_showMe)
+                  InkWell(
+                    onTap: _pickMe,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      child: Row(children: [
+                        const Icon(Icons.my_location, size: 18, color: TG.rt),
+                        gap(10),
+                        Expanded(
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          const Text('Your live location', style: TextStyle(fontWeight: FontWeight.w700, color: TG.rt)),
+                          mu('Uses GPS', size: 12),
+                        ])),
+                      ]),
+                    ),
+                  ),
+                if (q.isEmpty && _items.isNotEmpty)
+                  Padding(padding: const EdgeInsets.fromLTRB(14, 4, 14, 4), child: mu('Recent', size: 12)),
                 for (final x in _items)
                   InkWell(
                     onTap: () => _pick(x),

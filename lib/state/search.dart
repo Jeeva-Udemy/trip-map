@@ -106,7 +106,9 @@ mixin SearchM on AppBase, TripsM {
   Future<void> search() async {
     if (busy) return;
     final fx = <String>[];
-    final fq = AC.fix(qCtrl.text.trim(), gpsPos), f0 = AC.fix(q0Ctrl.text.trim(), gpsPos);
+    bool me(String t) => t.trim().toLowerCase() == 'my location';
+    final fq = me(qCtrl.text) ? null : AC.fix(qCtrl.text.trim(), gpsPos),
+        f0 = me(q0Ctrl.text) ? null : AC.fix(q0Ctrl.text.trim(), gpsPos);
     if (fq != null) {
       AC.use(fq);
       qCtrl.text = fq.n;
@@ -138,6 +140,13 @@ mixin SearchM on AppBase, TripsM {
       }
       return;
     }
+    // "My location" as start or destination: make sure we have a GPS fix first
+    if ((me(q) || me(q0) || q.isEmpty) && await liveFix() == null) {
+      if (me(q) || q.isEmpty) {
+        say('Could not get your live location. Allow location access, or type a place.');
+        return;
+      }
+    }
     busy = true;
     busyOn();
     loader(true, 'Finding ${q.isNotEmpty ? q : 'places near you'}', 'Getting the location…');
@@ -145,7 +154,7 @@ mixin SearchM on AppBase, TripsM {
     try {
       Trip d;
       GeoResult dr;
-      if (q.isNotEmpty && !(q == 'My location' && gpsPos != null)) {
+      if (q.isNotEmpty && !(me(q) && gpsPos != null)) {
         dr = await Geo.geocode(q, null, gpsPos);
       } else {
         dr = GeoResult(q.isNotEmpty ? 'My location' : 'Near me', gpsPos!.lat, gpsPos!.lng, '');
@@ -157,11 +166,11 @@ mixin SearchM on AppBase, TripsM {
         ..lng = dr.lng
         ..alts = dr.alts;
       Pt? s;
-      if (q0.isNotEmpty && q0 != 'My location') {
+      if (q0.isNotEmpty && !me(q0)) {
         final r = await Geo.geocode(q0, Pt(d.name, d.lat, d.lng), gpsPos);
         s = Pt(r.name, r.lat, r.lng, r.label);
       } else {
-        s = gpsPos;
+        s = gpsPos == null ? null : Pt('My location', gpsPos!.lat, gpsPos!.lng);
       }
       say('Finding tourist places in ${d.name}…');
       loader(true, 'Finding tourist places in ${d.name}', 'Searching our database…');
@@ -219,6 +228,19 @@ mixin SearchM on AppBase, TripsM {
     } finally {
       busy = false;
       loader(false);
+      busyOff();
+    }
+  }
+
+  /// Your current position: the live GPS dot while tracking, the last fix if it is recent, or a new fix.
+  Future<Pt?> liveFix() async {
+    final t = trk.pos;
+    if (trk.on && t != null) return gpsPos = Pt('My location', t.a, t.o);
+    if (gpsPos != null && nowMs() - gpsT < 120000) return gpsPos;
+    busyOn();
+    try {
+      return await getGps();
+    } finally {
       busyOff();
     }
   }
@@ -363,8 +385,18 @@ mixin SearchM on AppBase, TripsM {
     tpHead = 'Finding $dq…';
     tpSrc = null;
     notifyListeners();
+    final dMe = dq.toLowerCase() == 'my location', sMe = s.isEmpty || s.toLowerCase() == 'my location';
+    if (dMe || sMe) await liveFix();
+    if (dMe && gpsPos == null) {
+      loader(false);
+      busyOff();
+      tpMsg = 'Could not get your live location. Allow location access, or type a destination.';
+      tpShown = false;
+      notifyListeners();
+      return;
+    }
     try {
-      final dr = await Geo.geocode(dq, null, gpsPos);
+      final dr = dMe ? GeoResult('My location', gpsPos!.lat, gpsPos!.lng, '') : await Geo.geocode(dq, null, gpsPos);
       final d = Trip()
         ..name = dr.name
         ..label = dr.label
@@ -372,11 +404,11 @@ mixin SearchM on AppBase, TripsM {
         ..lng = dr.lng
         ..alts = dr.alts;
       Pt? sp;
-      if (s.isNotEmpty && s != 'My location') {
+      if (!sMe) {
         final r2 = await Geo.geocode(s, Pt(d.name, d.lat, d.lng), gpsPos);
         sp = Pt(r2.name, r2.lat, r2.lng, r2.label);
       } else {
-        sp = gpsPos;
+        sp = gpsPos == null ? null : Pt('My location', gpsPos!.lat, gpsPos!.lng);
       }
       tpFar = Geo.farNote(sp, Pt(d.name, d.lat, d.lng));
       d.from = sp == null ? null : Pt(sp.name, sp.lat, sp.lng, sp.label);

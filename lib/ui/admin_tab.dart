@@ -6,6 +6,7 @@ import '../services/backend.dart';
 import '../services/geocode.dart';
 import '../services/net.dart';
 import '../services/places.dart';
+import '../services/video_access.dart';
 import '../state/app_state.dart';
 import 'common.dart';
 import 'help_sheet.dart';
@@ -31,7 +32,7 @@ class _AdminTabState extends State<AdminTab> {
   }
 
   void _load() {
-    if (st == 'db') {
+    if (st == 'db' || st == 'video') {
       setState(() => fut = null);
       return;
     }
@@ -56,7 +57,8 @@ class _AdminTabState extends State<AdminTab> {
       ('rejected', 'Rejected'),
       ('places', 'Live places'),
       ('db', 'Database'),
-      ('support', 'Support')
+      ('support', 'Support'),
+      ('video', '🎬 Free videos')
     ];
     return RefreshIndicator(
       onRefresh: () async => _load(),
@@ -99,6 +101,7 @@ class _AdminTabState extends State<AdminTab> {
       ];
     }
     if (st == 'db') return [const DbAdmin()];
+    if (st == 'video') return [const VideoFreeAdmin()];
     return [
       if (st == 'support')
         Padding(
@@ -605,6 +608,124 @@ class _DbAdminState extends State<DbAdmin> {
             },
           ),
         ]),
+      ),
+    ]);
+  }
+}
+
+/// Admin: people who can make trip videos for free (no subscription needed).
+class VideoFreeAdmin extends StatefulWidget {
+  const VideoFreeAdmin({super.key});
+  @override
+  State<VideoFreeAdmin> createState() => _VideoFreeAdminState();
+}
+
+class _VideoFreeAdminState extends State<VideoFreeAdmin> {
+  final em = TextEditingController(), note = TextEditingController();
+  Future<List<Map<String, dynamic>>>? list;
+  bool busy = false;
+  String stt = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _list();
+  }
+
+  @override
+  void dispose() {
+    em.dispose();
+    note.dispose();
+    super.dispose();
+  }
+
+  void _list() => setState(() => list = VideoAccess.freeList());
+
+  Future<void> _set(String email, bool on) async {
+    setState(() {
+      busy = true;
+      stt = '';
+    });
+    try {
+      await VideoAccess.setFree(email, on, note: on ? note.text.trim() : '');
+      if (on) {
+        em.clear();
+        note.clear();
+      }
+      stt = on ? '$email can now make trip videos for free.' : '$email no longer has free video access.';
+      _list();
+    } catch (e) {
+      stt = '$e';
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      TgCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Give free trip videos', style: TextStyle(fontWeight: FontWeight.w700)),
+          mu('These Google accounts can make unlimited trip videos without a subscription. Admins always can.', size: 12.5),
+          gap(8),
+          TextField(
+              controller: em,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(hintText: 'Gmail address, e.g. friend@gmail.com')),
+          gap(6),
+          TextField(controller: note, decoration: const InputDecoration(hintText: 'Note (optional), e.g. travel blogger')),
+          gap(8),
+          FilledButton(
+              onPressed: busy
+                  ? null
+                  : () {
+                      final e = em.text.trim();
+                      if (e.isEmpty) {
+                        setState(() => stt = 'Type a Gmail address.');
+                        return;
+                      }
+                      _set(e, true);
+                    },
+              child: busy ? spin(16) : const Text('Give free access')),
+          if (stt.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: mu(stt)),
+        ]),
+      ),
+      gap(10),
+      FutureBuilder<List<Map<String, dynamic>>>(
+        future: list,
+        builder: (context, snap) {
+          if (snap.connectionState != ConnectionState.done) return const Skel(2);
+          if (snap.hasError) return mu('${snap.error}');
+          final l = snap.data ?? [];
+          if (l.isEmpty) return mu('Nobody has free video access yet.');
+          return Column(children: [
+            for (final r in l)
+              TgCard(
+                child: Row(children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(toS(r['email']), style: const TextStyle(fontWeight: FontWeight.w600)),
+                      if (toS(r['note']).isNotEmpty) mu(toS(r['note']), size: 12.5),
+                      mu('${toI(r['videos'])} video${toI(r['videos']) == 1 ? '' : 's'} made'
+                          '${toS(r['compBy']).isNotEmpty ? ' · added by ${toS(r['compBy'])}' : ''}',
+                          size: 12),
+                    ]),
+                  ),
+                  TextButton(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              if (await uiConfirm(context, 'Remove free access?',
+                                  '${toS(r['email'])} will need the free video or a subscription to make trip videos.', 'Remove',
+                                  danger: true)) {
+                                _set(toS(r['email']), false);
+                              }
+                            },
+                      child: const Text('Remove')),
+                ]),
+              ),
+          ]);
+        },
       ),
     ]);
   }

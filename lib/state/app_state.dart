@@ -54,6 +54,11 @@ class Trk {
   bool rrBusy = false;
   int rrT = 0;
   String banner1 = '', banner2 = '';
+  // full-screen navigation (Google Maps style): next turn, distance to it, what is left
+  String navArrow = '', navText = '', navIn = '', navTo = '';
+  bool navOff = false; // off the route, finding a new one
+  double remKm = 0;
+  double spd = 0; // m/s from the GPS
   int offN = 0; // GPS fixes in a row that were off the route (re-route after 2, so GPS jumps don't trigger it)
   int fastT = 0; // last "is there a faster route?" check
   double remMin = 0; // minutes left on the route being followed
@@ -113,6 +118,12 @@ abstract class AppBase extends ChangeNotifier {
   String curTab = Store.ls('tab')?.toString() ?? 'map';
   bool loginShown = true;
 
+  /// Full-screen live navigation is showing.
+  bool navOn = false;
+
+  /// Open the trip video screen after signing in (asked for it as a guest).
+  bool pendVideo = false;
+
   void sheet(String m) {
     sheetReq.value = m;
   }
@@ -130,7 +141,13 @@ abstract class AppBase extends ChangeNotifier {
   List<Place> places = [];
   TripRoute? route;
   Pt? gpsPos;
+  int gpsT = 0; // when gpsPos was last read from the GPS
   Place? start;
+
+  /// Where the tour line begins: the point on the road where you leave it for the first
+  /// "on the way" place, or the entry point when nothing is on the way.
+  Place? tourFrom;
+  Place get tour0 => tourFrom ?? start!;
   List<Ord> order = [];
   int selected = -1;
   bool detailOpen = false;
@@ -460,13 +477,73 @@ abstract class AppBase extends ChangeNotifier {
     return day;
   }
 
+  /// Places that lie along the road to the destination (before you reach the entry point),
+  /// in the order you pass them. Everything else is visited from the entry point afterwards.
+  ({List<Ord> way, List<Place> rest, LL? leave}) onTheWay(List<Place> a) {
+    final r = route, d = dest, st = start;
+    if (r == null || d == null || d.from == null || st == null || r.pts.length < 2 || a.isEmpty) {
+      return (way: <Ord>[], rest: a, leave: null);
+    }
+    final pts = r.pts;
+    // where the route reaches the entry point (the start marker)
+    var ei = pts.length - 1;
+    var be = 1e9;
+    for (var i = 0; i < pts.length; i++) {
+      final x = hav(pts[i].a, pts[i].o, st.a, st.o);
+      if (x < be) {
+        be = x;
+        ei = i;
+      }
+    }
+    if (ei < 1) return (way: <Ord>[], rest: a, leave: null);
+    final cum = List<double>.filled(ei + 1, 0);
+    for (var i = 1; i <= ei; i++) {
+      cum[i] = cum[i - 1] + hav(pts[i - 1].a, pts[i - 1].o, pts[i].a, pts[i].o);
+    }
+    const near = 2.5; // km off the road still counts as "on the way"
+    final hit = <({Place p, double at, int j})>[];
+    final rest = <Place>[];
+    for (final p in a) {
+      var bj = -1;
+      var bd = 1e9;
+      for (var j = 0; j <= ei; j++) {
+        final x = hav(pts[j].a, pts[j].o, p.a, p.o);
+        if (x < bd) {
+          bd = x;
+          bj = j;
+        }
+      }
+      // on the road before the entry point (and not just at the entry point itself)
+      if (bj >= 0 && bd <= near && cum[ei] - cum[bj] > 1.0 && hav(p.a, p.o, st.a, st.o) > 1.0) {
+        hit.add((p: p, at: cum[bj], j: bj));
+      } else {
+        rest.add(p);
+      }
+    }
+    if (hit.isEmpty) return (way: <Ord>[], rest: a, leave: null);
+    hit.sort((x, y) => x.at.compareTo(y.at));
+    final leave = pts[hit.first.j];
+    final way = <Ord>[];
+    var prev = Place(n: 'On the way', a: leave.a, o: leave.o);
+    for (final h in hit) {
+      way.add(Ord(h.p, hav(prev.a, prev.o, h.p.a, h.p.o)));
+      prev = h.p;
+    }
+    return (way: way, rest: rest, leave: leave);
+  }
+
   void compute() {
+    tourFrom = null;
     if (start == null) {
       order = [];
       return;
     }
     final a = active(), nd = nDays();
-    final res = nnOrder(a, start!);
+    // 1) places on the road to the destination, in the order you pass them
+    // 2) then the rest, nearest-first from the entry point
+    final ow = onTheWay(a);
+    if (ow.leave != null) tourFrom = Place(n: 'On the way', a: ow.leave!.a, o: ow.leave!.o);
+    final res = [...ow.way, ...nnOrder(ow.rest, start!)];
     if (nd < 2) {
       for (final o in res) {
         o.day = 0;
@@ -476,15 +553,22 @@ abstract class AppBase extends ChangeNotifier {
     }
     final auto = partition(res.map((o) => dwell(o.p) + o.leg * 1.4 / 30 * 60).toList(), nd);
     final man = dest!.days;
+    final wayKeys = {for (final o in ow.way) o.p.key};
     final g = List.generate(nd, (_) => <Place>[]);
     for (var i = 0; i < res.length; i++) {
       final m = man[res[i].p.key];
-      g[(m != null && m < nd) ? m : auto[i]].add(res[i].p);
+      // on-the-way places belong to day 1 unless you moved them yourself
+      g[(m != null && m < nd) ? m : (wayKeys.contains(res[i].p.key) ? 0 : auto[i])].add(res[i].p);
     }
     final out = <Ord>[];
     var cur = start!;
     for (var d = 0; d < nd; d++) {
-      final r = nnOrder(g[d], cur);
+      final way = d == 0 ? ow.way.where((o) => g[0].contains(o.p)).toList() : <Ord>[];
+      for (final o in way) {
+        o.day = 0;
+        out.add(o);
+      }
+      final r = nnOrder(g[d].where((p) => !way.any((o) => o.p == p)).toList(), cur);
       for (final o in r) {
         o.day = d;
         out.add(o);
@@ -572,7 +656,7 @@ abstract class AppBase extends ChangeNotifier {
     if (route != null && route!.pts.isNotEmpty) cam(CamReq(fit: route!.pts));
   }
 
-  List<LL> tourPts() => [start!.ll, ...order.map((o) => o.p.ll)];
+  List<LL> tourPts() => [tour0.ll, ...order.map((o) => o.p.ll)];
 
   Future<void> buildTour() async {
     final seq = ++tourSeq;
@@ -672,7 +756,7 @@ abstract class AppBase extends ChangeNotifier {
     dest!.route = TripRoute.make(alts, k);
     route = dest!.route;
     saveTrip(dest!);
-    notifyListeners();
+    render(); // the "on the way" places depend on which road you take
     toast('Route via ${route!.via.isNotEmpty ? route!.via : 'the selected roads'} · ${fmt(route!.min)}');
   }
 
@@ -686,7 +770,7 @@ abstract class AppBase extends ChangeNotifier {
       dest!.route = TripRoute.make(l, 0);
       route = dest!.route;
       saveTrip(dest!);
-      notifyListeners();
+      render();
       final r = route!;
       toast('Updated with live traffic — fastest is ${fmt(r.min)}${r.via.isNotEmpty ? ' via ${r.via}' : ''}'
           '${old != null && (old - r.min).abs() >= 1 ? ' (${r.min < old ? '-' : '+'}${fmt((old - r.min).abs())})' : ''}');
@@ -877,6 +961,7 @@ abstract class AppBase extends ChangeNotifier {
               accuracy: high ? LocationAccuracy.high : LocationAccuracy.medium,
               timeLimit: const Duration(seconds: 20)));
       gpsPos = Pt('My location', p.latitude, p.longitude);
+      gpsT = nowMs();
       return gpsPos;
     } catch (_) {
       toast('Could not get your location. Move to an open area or try again.', ms: 6000);

@@ -301,7 +301,7 @@ class TgMapState extends State<TgMap> {
           }
         }
       } else if (a.order.isNotEmpty) {
-        lines.add(_line([a.start!.ll, ...a.order.map((o) => o.p.ll)], '#${TG.mk.toARGB32().toRadixString(16).substring(2)}', 2.5, .6,
+        lines.add(_line([a.tour0.ll, ...a.order.map((o) => o.p.ll)], '#${TG.mk.toARGB32().toRadixString(16).substring(2)}', 2.5, .6,
             dash: true, z: 4));
       }
       for (final g in a.legs) {

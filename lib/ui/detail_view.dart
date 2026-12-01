@@ -151,7 +151,7 @@ class DetailView extends StatelessWidget {
     final tr = m == 'train' || m == 'bus';
     final org = a.dest?.from?.name ?? 'your start';
     return [
-      Text('${modes[m]![1]}: about ${fmt(r.dur)} · from ${tr ? org : (i > 0 ? a.order[i - 1].p.n : a.start!.n)}',
+      Text('${modes[m]![1]}: about ${fmt(r.dur)} · from ${tr ? org : (i > 0 ? a.order[i - 1].p.n : a.tour0.n)}',
           style: const TextStyle(fontWeight: FontWeight.w600)),
       if (r.flow.isNotEmpty) FlowList(r.flow),
       if (!tr)

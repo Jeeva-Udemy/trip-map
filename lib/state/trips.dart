@@ -267,6 +267,9 @@ mixin TripsM on AppBase {
   Future<void> enterApp({bool adopt = false}) async {
     loginShown = false;
     final s = Auth.sess;
+    // came here from the 🎬 button: keep the trip on the map (the video screen opens with it after signing in)
+    final keepMap = pendVideo;
+    if (s == null || s.guest) pendVideo = false;
     uid = s == null || s.guest ? 'guest' : s.uid;
     syFid = null;
     if (adopt && s != null && !s.guest) await adoptGuest();
@@ -274,12 +277,12 @@ mixin TripsM on AppBase {
     autoClose();
     final c = toS(Store.ls('cur:$uid'));
     final t = tr[c];
-    if (t != null && !t.deleted) {
+    if (t != null && !t.deleted && !keepMap) {
       if (dest == null || dest!.id != t.id) openTrip(t, stay: true);
-    } else if (dest != null) {
+    } else if (dest != null && !keepMap) {
       unloadMap();
     }
-    curTab = Store.ls('tab')?.toString() ?? 'map';
+    curTab = keepMap ? 'map' : (Store.ls('tab')?.toString() ?? 'map');
     if (curTab == 'admin' && !(Auth.sess?.admin ?? false)) curTab = 'map';
     notifyListeners();
     if (s != null && !s.guest) {

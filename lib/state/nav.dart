@@ -10,14 +10,14 @@ mixin NavM on AppBase, TripsM {
   int detFails = 0;
 
   Pt _org(int i) {
-    final from = i > 0 ? order[i - 1].p : start!;
+    final from = i > 0 ? order[i - 1].p : tour0;
     return dest?.from != null ? dest!.from! : Pt(from.n, from.a, from.o);
   }
 
   void showDetail(int i) {
     if (i < 0 || i >= order.length) return;
     final p = order[i].p;
-    final from = i > 0 ? order[i - 1].p : start!;
+    final from = i > 0 ? order[i - 1].p : tour0;
     final org = _org(i);
     final tl = tour != null && i < tour!.legs.length ? tour!.legs[i] : null;
     selected = i;
@@ -84,10 +84,43 @@ mixin NavM on AppBase, TripsM {
     render();
   }
 
-  void startNavigation() {
-    if (!trk.on) startTrk();
+  /// Full-screen live navigation to the next place (or the place open in the details).
+  Future<void> startNavigation() async {
+    if (!trk.on) {
+      await startTrk();
+      if (!trk.on) return; // location not allowed / off — startTrk already said why
+    }
     trk.follow = true;
-    sheet('peek');
+    navOn = true;
+    barMinReq.value = true;
+    final d = trk.disp ?? trk.pos;
+    if (d != null) cam(CamReq(center: LL(d.a, d.o), zoom: 17, tilt: 45, bearing: d.h));
+    notifyListeners();
+  }
+
+  /// ✕ on the navigation screen: back to the map as it was (same trip, places and selection).
+  void exitNavigation() {
+    navOn = false;
+    stopTrk();
+    if (detailOpen && legs.isNotEmpty) {
+      fitSegs();
+    } else {
+      fit();
+    }
+    sheet(detailOpen ? 'half' : 'peek');
+    notifyListeners();
+  }
+
+  /// Show the whole route while navigating; the 🎯 button goes back to following you.
+  void navOverview() {
+    trk.follow = false;
+    final c = cands();
+    final pos = trk.pos;
+    if (c.isNotEmpty && c.first.p.pts.length > 1) {
+      cam(CamReq(fit: [...c.first.p.pts, if (pos != null) LL(pos.a, pos.o)], bearing: 0, tilt: 0));
+    } else {
+      fit();
+    }
     notifyListeners();
   }
 
@@ -120,6 +153,7 @@ mixin NavM on AppBase, TripsM {
   @override
   void stopTrk() {
     trk.on = false;
+    navOn = false;
     trk.sub?.cancel();
     trk.sub = null;
     try {
@@ -145,7 +179,7 @@ mixin NavM on AppBase, TripsM {
       final d = trk.disp;
       if (d != null) cam(CamReq(center: LL(d.a, d.o)));
     } else {
-      stopTrk();
+      navOn ? exitNavigation() : stopTrk();
     }
     notifyListeners();
   }
@@ -319,6 +353,13 @@ mixin NavM on AppBase, TripsM {
       trk.banner1 = nx != null ? '${arrow(nx)} ${nx.x} · in ${dist(nd)}' : '↑ Follow the blue route';
       trk.remMin = c.min * (p.len > 0 ? rem / p.len : 0);
       trk.banner2 = '${dist(rem)} · ~${fmt(trk.remMin)} to ${c.to.n} · GPS ±${pos.acc.round()} m';
+      trk
+        ..navOff = false
+        ..navArrow = nx != null ? arrow(nx) : '↑'
+        ..navText = nx != null ? nx.x : 'Follow the route'
+        ..navIn = nx != null ? dist(nd) : ''
+        ..navTo = c.to.n
+        ..remKm = rem / 1000;
       // every 5 minutes: is there a faster way now (traffic changed)?
       if (Net.online && trk.remMin > 10 && nowMs() - trk.fastT > 300000) {
         trk.fastT = nowMs();
@@ -330,11 +371,25 @@ mixin NavM on AppBase, TripsM {
           ? '🔄 Off route · finding the fastest way to ${tgt.n}…'
           : 'Head ${compass(bearing(LL(pos.a, pos.o), tgt.ll))} to ${tgt.n}';
       trk.banner2 = '${dist(dd)} straight-line${Net.online ? '' : ' · offline: re-routing needs internet, follow the saved blue route'}';
+      final finding = best != null && Net.online;
+      trk
+        ..navOff = finding
+        ..navArrow = finding ? '⟲' : '↑'
+        ..navText = finding ? 'Finding the fastest way to ${tgt.n}…' : 'Head ${compass(bearing(LL(pos.a, pos.o), tgt.ll))} to ${tgt.n}'
+        ..navIn = dist(dd)
+        ..navTo = tgt.n
+        ..remKm = dd / 1000;
       if (Net.online) rerouteNav(tgt);
     } else {
       // only your location (no place to navigate to): no banner, the blue dot is enough
       trk.banner1 = '';
       trk.banner2 = '';
+      trk
+        ..navArrow = ''
+        ..navText = ''
+        ..navIn = ''
+        ..navTo = ''
+        ..navOff = false;
     }
     final n0 = nextIdx();
     if (n0 >= 0) {
@@ -357,6 +412,7 @@ mixin NavM on AppBase, TripsM {
       h = (mv > 8 && mv > c.accuracy / 2) ? bearing(LL(pv.a, pv.o), LL(c.latitude, c.longitude)) : pv.h;
     }
     trk.pos = (a: c.latitude, o: c.longitude, acc: c.accuracy > 0 ? c.accuracy : 30.0, h: h);
+    trk.spd = c.speed.isNaN || c.speed < 0 ? 0.0 : c.speed;
     gpsPos = Pt('My location', c.latitude, c.longitude);
     navUpdate();
     updDist();

@@ -13,6 +13,11 @@ export default defineConfig({
         GOOGLE_CLIENT_IDS: { value: process.env.GOOGLE_CLIENT_IDS, required: true },
         TOMTOM_KEY: { value: process.env.TOMTOM_KEY, required: false, onUndefined: 'skip' },
         ALLOWED_ORIGINS: { value: process.env.ALLOWED_ORIGINS, required: false, onUndefined: 'skip' },
+        // trip video subscriptions (Razorpay payment links) — optional until you want to take payments
+        RAZORPAY_KEY_ID: { value: process.env.RAZORPAY_KEY_ID, required: false, onUndefined: 'skip' },
+        RAZORPAY_KEY_SECRET: { value: process.env.RAZORPAY_KEY_SECRET, required: false, onUndefined: 'skip' },
+        VIDEO_PRICE_INR: { value: process.env.VIDEO_PRICE_INR, required: false, onUndefined: 'skip' },
+        VIDEO_DAYS: { value: process.env.VIDEO_DAYS, required: false, onUndefined: 'skip' },
       },
     },
   },

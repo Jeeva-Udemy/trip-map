@@ -11,6 +11,8 @@ import 'trip_video_sheet.dart';
 import 'common.dart';
 import 'help_sheet.dart';
 import 'map_view.dart';
+import 'nav_view.dart';
+import '../services/auth.dart';
 import 'sheet_content.dart';
 import 'suggest_page.dart';
 
@@ -32,6 +34,13 @@ class _MapTabState extends State<MapTab> {
     super.initState();
     app.sheetReq.addListener(_sheet);
     app.barMinReq.addListener(_bar);
+    // signed in to make a trip video → open the video screen right away
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && app.pendVideo && Auth.signedIn) {
+        app.pendVideo = false;
+        openTripVideo(context);
+      }
+    });
   }
 
   @override
@@ -64,15 +73,22 @@ class _MapTabState extends State<MapTab> {
       listenable: app,
       builder: (context, _) {
         final a = app;
-        return Stack(children: [
-          Positioned.fill(child: TgMap(key: mapKey, bottomPad: h * .46)),
-          // attribution
+        return PopScope(
+          // the phone's Back button leaves navigation instead of the app
+          canPop: !a.navOn,
+          onPopInvokedWithResult: (did, _) {
+            if (!did && app.navOn) app.exitNavigation();
+          },
+          child: Stack(children: [
+          Positioned.fill(child: TgMap(key: mapKey, bottomPad: a.navOn ? h * .2 : h * .46)),
+          // attribution (map data credit — kept while navigating too)
           Positioned(
             left: 8,
-            bottom: h * .16 + 4,
+            bottom: a.navOn ? 128 : h * .16 + 4,
             child: Text(MapStyle.attribution(MapStyle.lyr()),
                 style: const TextStyle(fontSize: 9.5, color: Colors.white70, shadows: [Shadow(blurRadius: 3)])),
           ),
+          if (a.navOn) const NavOverlay() else ...[
           // right-hand buttons
           Positioned(
             right: 10,
@@ -85,11 +101,6 @@ class _MapTabState extends State<MapTab> {
               _round(Icons.add, 'Zoom in', () => mapKey.currentState?.zoomBy(1)),
               gap(8),
               _round(Icons.remove, 'Zoom out', () => mapKey.currentState?.zoomBy(-1)),
-              gap(8),
-              _round(Icons.zoom_out_map, 'Show all places', () {
-                a.trk.follow = false;
-                a.fit();
-              }),
               if (a.start != null || a.route != null) ...[
                 gap(8),
                 _round(Icons.movie_creation_outlined, 'Trip video for social media', () => openTripVideo(context)),
@@ -113,9 +124,8 @@ class _MapTabState extends State<MapTab> {
               label: const Text('Add place'),
             ),
           ),
-          // navigation banner
-          // turn-by-turn banner: only while navigating to a place (hidden when just showing your location)
-          if (a.trk.on && a.trk.banner1.isNotEmpty)
+          // tracking with a place to go to: offer the full-screen navigation (like Google Maps' Start)
+          if (a.trk.on && a.trk.navTo.isNotEmpty)
             Positioned(
               left: 10,
               right: 60,
@@ -124,13 +134,25 @@ class _MapTabState extends State<MapTab> {
                 color: TG.rt,
                 borderRadius: BorderRadius.circular(14),
                 elevation: 6,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(a.trk.banner1, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 15)),
-                    if (a.trk.banner2.isNotEmpty)
-                      Text(a.trk.banner2, style: const TextStyle(color: Colors.white70, fontSize: 12.5)),
-                  ]),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: a.startNavigation,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+                    child: Row(children: [
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text('🧭 ${a.trk.navTo}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 15)),
+                          Text('${dist(a.trk.remKm * 1000)} · ~${fmt(a.trk.remMin)}',
+                              style: const TextStyle(color: Colors.white70, fontSize: 12.5)),
+                        ]),
+                      ),
+                      const Text('Start ›', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15)),
+                    ]),
+                  ),
                 ),
               ),
             ),
@@ -158,13 +180,14 @@ class _MapTabState extends State<MapTab> {
           ),
           // search bar
           Positioned(left: 0, right: 0, top: 0, child: SafeArea(bottom: false, child: _searchBar(context))),
+          ],
           if (a.busyN > 0)
             Positioned(
                 left: 0,
                 right: 0,
                 top: MediaQuery.of(context).padding.top,
                 child: const LinearProgressIndicator(minHeight: 2.5)),
-        ]);
+        ]));
       },
     );
   }
@@ -227,12 +250,15 @@ class _MapTabState extends State<MapTab> {
               Expanded(
                   child: AcField(
                       ctrl: a.q0Ctrl,
-                      hint: 'Start (e.g. Dharmapuri)',
+                      hint: 'Start (e.g. Dharmapuri or My location)',
                       onPick: (_) {
                         if (a.qCtrl.text.trim().isNotEmpty && !a.busy) a.search();
                       },
                       onSubmit: a.search)),
-              // (the "use my location" icon was removed here — use the 🧭 button above the zoom buttons)
+              IconButton(
+                  tooltip: 'Start from my live location',
+                  onPressed: a.gpsStart,
+                  icon: const Icon(Icons.my_location, size: 20)),
               TextButton.icon(
                   onPressed: () async {
                     if (await uiConfirm(context, 'Reset the map?',
@@ -257,6 +283,7 @@ class _MapTabState extends State<MapTab> {
                       child: AcField(
                           ctrl: a.stp[i].ctrl,
                           hint: 'Stop ${i + 1} (e.g. Erode)',
+                          myLoc: false,
                           onChanged: (v) => a.stopText(i, v),
                           onPick: (_) {
                             if (a.dest != null && !a.busy) a.search();

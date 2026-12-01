@@ -14,6 +14,8 @@
  *   GOOGLE_CLIENT_IDS     your OAuth client IDs (web, Android, iOS), comma separated
  *   TOMTOM_KEY            optional, TomTom API key used by the proxy
  *   ALLOWED_ORIGINS       optional, e.g. https://jeeva-udemy.github.io (web app origin); empty = any
+ *   RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET   optional, trip video subscriptions (Razorpay payment links)
+ *   VIDEO_PRICE_INR / VIDEO_DAYS            optional, subscription price (₹, default 99) and length (default 30 days)
  */
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
@@ -234,6 +236,78 @@ async function upsertInfo(db: { query: Pool['query'] }, n: string, lat: number, 
        approved_by=excluded.approved_by, updated=now()${cols.map((c) => `, ${c}=excluded.${c}`).join('')}`, params);
 }
 
+
+// ---------------------------------------------------------------- trip video: 1 free video, subscriptions, admin-given free access
+// Payments use Razorpay Payment Links (UPI / cards / net banking). Set in GitHub:
+//   Secrets:   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET   (Razorpay Dashboard → Account & Settings → API keys)
+//   Variables: VIDEO_PRICE_INR (default 99), VIDEO_DAYS (default 30)
+const PRICE = () => Math.max(1, Math.round(num(process.env.VIDEO_PRICE_INR)) || 99);
+const DAYS = () => Math.max(1, Math.round(num(process.env.VIDEO_DAYS)) || 30);
+const payOn = () => !!(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+async function rzp(path: string, body?: unknown) {
+  if (!payOn()) throw 'Payments are not set up yet. Please try again later.';
+  const auth = Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString('base64');
+  const r = await fetch('https://api.razorpay.com/v1/' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: 'Basic ' + auth, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = (await r.json().catch(() => ({}))) as Record<string, any>;
+  if (!r.ok) throw j?.error?.description || 'The payment service did not answer. Please try again.';
+  return j;
+}
+
+/** Checks the user's unpaid payment links with Razorpay and extends the subscription for any that are now paid. */
+async function settlePayments(email: string) {
+  if (!payOn()) return;
+  const { rows } = await q(`select id, days from video_payments where email=$1 and status='created'
+    and created > now() - interval '7 days' order by created limit 5`, [email]);
+  for (const p of rows) {
+    let j: Record<string, any>;
+    try { j = await rzp('payment_links/' + encodeURIComponent(p.id)); } catch { continue; }
+    const st = String(j.status || '');
+    if (st === 'paid') {
+      const pay = Array.isArray(j.payments) && j.payments.length ? String(j.payments[0].payment_id || '') : '';
+      const c = await pool.connect();
+      try {
+        await c.query('begin');
+        // only once per payment, even if two checks run at the same time
+        const u = await c.query(`update video_payments set status='paid', paid_at=now(), payment_id=$2 where id=$1 and status='created'`, [p.id, pay]);
+        if (u.rowCount) {
+          await c.query(`insert into video_access (email, paid_until, updated) values ($1, now() + make_interval(days => $2), now())
+            on conflict (email) do update set paid_until = greatest(coalesce(video_access.paid_until, now()), now()) + make_interval(days => $2),
+            updated = now()`, [email, +p.days]);
+        }
+        await c.query('commit');
+      } catch (e) {
+        await c.query('rollback');
+        throw e;
+      } finally {
+        c.release();
+      }
+    } else if (st === 'expired' || st === 'cancelled') {
+      await q(`update video_payments set status=$2 where id=$1`, [p.id, st]);
+    }
+  }
+}
+
+async function videoStatus(u: User) {
+  await settlePayments(u.email);
+  const r = (await q('select free_used_at, paid_until, comp, videos from video_access where email=$1', [u.email])).rows[0];
+  const paidUntil = r?.paid_until ? new Date(r.paid_until).getTime() : 0;
+  const paid = paidUntil > Date.now(), comp = !!r?.comp || u.admin, free = !r?.free_used_at;
+  return {
+    ok: true,
+    // why this user may make a video now: admin/comp > subscription > the 1 free video
+    kind: comp ? 'comp' : paid ? 'paid' : free ? 'free' : 'none',
+    paidUntil: paidUntil || null,
+    videos: r?.videos || 0,
+    price: PRICE(),
+    days: DAYS(),
+    payOn: payOn(),
+  };
+}
+
 // ---------------------------------------------------------------- POST actions
 async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
   const u = await who(b.token);
@@ -437,6 +511,61 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       const r = await q('update places set active=$2 where id=$1', [str(b.id, 40), !!b.active]);
       if (!r.rowCount) throw 'Place not found.';
       dbChanged();
+      return { ok: true };
+    }
+
+    // ---- trip video access ----
+    case 'videoStatus':
+      return await videoStatus(u);
+
+    case 'videoUse': { // a video was made: count it, and use up the free one when that was the reason
+      const s = await videoStatus(u);
+      if (s.kind === 'none') throw 'Your free video is used. Subscribe to make more videos.';
+      await q(`insert into video_access (email, free_used_at, videos, updated) values ($1, case when $2 then now() end, 1, now())
+        on conflict (email) do update set videos = video_access.videos + 1, updated = now(),
+        free_used_at = case when $2 then coalesce(video_access.free_used_at, now()) else video_access.free_used_at end`,
+        [u.email, s.kind === 'free']);
+      return await videoStatus(u);
+    }
+
+    case 'videoPay': { // a Razorpay payment link for one subscription period
+      const price = PRICE(), days = DAYS();
+      // reuse a fresh unpaid link instead of making a new one every tap
+      const old = (await q(`select id, url from video_payments where email=$1 and status='created' and amount=$2 and days=$3
+        and created > now() - interval '30 minutes' order by created desc limit 1`, [u.email, price, days])).rows[0];
+      if (old?.url) return { ok: true, id: old.id, url: old.url };
+      const j = await rzp('payment_links', {
+        amount: price * 100, // paise
+        currency: 'INR',
+        accept_partial: false,
+        description: `Tour Guide trip videos · ${days} days`,
+        customer: { email: u.email },
+        notify: { email: true, sms: false },
+        reminder_enable: false,
+        expire_by: Math.floor(Date.now() / 1000) + 24 * 3600,
+        notes: { email: u.email, days: String(days), app: 'tour-guide-video' },
+      });
+      await q(`insert into video_payments (id, email, amount, days, url) values ($1,$2,$3,$4,$5)`,
+        [str(j.id, 60), u.email, price, days, str(j.short_url, 300)]);
+      return { ok: true, id: j.id, url: j.short_url };
+    }
+
+    case 'videoFreeList': { // admin: people with free video access
+      needAdmin(u);
+      const { rows } = await q(`select email, note, comp_by, comp_at, videos, paid_until from video_access
+        where comp order by comp_at desc nulls last limit 500`);
+      return { ok: true, users: rows.map(camel) };
+    }
+
+    case 'videoFreeSet': { // admin: give / take away free video access
+      needAdmin(u);
+      const email = str(b.email, 200).trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw 'Enter a valid email address.';
+      const on = !!b.on;
+      await q(`insert into video_access (email, comp, comp_by, comp_at, note, updated) values ($1, $2, $3, case when $2 then now() end, $4, now())
+        on conflict (email) do update set comp=$2, comp_by=case when $2 then $3 else video_access.comp_by end,
+        comp_at=case when $2 then now() else video_access.comp_at end, note=coalesce(nullif($4,''), video_access.note), updated=now()`,
+        [email, on, u.email, str(b.note, 200)]);
       return { ok: true };
     }
   }

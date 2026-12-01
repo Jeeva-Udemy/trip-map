@@ -257,17 +257,16 @@ class RoutesPanel extends StatelessWidget {
         ? '${d.stops.isNotEmpty ? '${d.stops.length} stop${d.stops.length > 1 ? 's' : ''} · ' : ''}${r.via.isNotEmpty ? 'via ${r.via} · ' : ''}${tt.$2}${al.length > 1 ? ' · ${al.length} routes' : ''}'
         : a.rcMode == 'bike'
             ? 'Two-wheeler routes'
-            : 'RStep-by-step directions';
+            : 'Step-by-step directions';
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: TG.bd)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        InkWell(
-          onTap: () {
-            a.rcOpen = !a.rcOpen;
-            a.notify();
-          },
+        // header: tap anywhere (or the arrow) to show/hide car · train · bus · bike
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _toggle(a),
           child: Row(children: [
             Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -278,7 +277,15 @@ class RoutesPanel extends StatelessWidget {
               mu(sub, size: 12),
             ])),
             IconButton(tooltip: 'Refresh with live traffic', onPressed: a.refreshRoutes, icon: const Icon(Icons.refresh)),
-            Icon(a.rcOpen ? Icons.expand_less : Icons.expand_more),
+            IconButton(
+              tooltip: a.rcOpen ? 'Hide route options' : 'Show car, train, bus and bike routes',
+              onPressed: () => _toggle(a),
+              icon: AnimatedRotation(
+                turns: a.rcOpen ? .5 : 0,
+                duration: const Duration(milliseconds: 200),
+                child: const Icon(Icons.expand_more, size: 28),
+              ),
+            ),
           ]),
         ),
         if (a.rcOpen) ...[
@@ -299,6 +306,13 @@ class RoutesPanel extends StatelessWidget {
     );
   }
 
+  void _toggle(AppState a) {
+    a.rcOpen = !a.rcOpen;
+    // open the panel far enough to actually see the route options
+    if (a.rcOpen) a.sheet('full');
+    a.notify();
+  }
+
   List<Widget> _modeBody(BuildContext context) {
     final a = app;
     final r = a.route!, d = a.dest!;
@@ -308,6 +322,14 @@ class RoutesPanel extends StatelessWidget {
         for (var k = 0; k < al.length; k++) _alt(al[k], k, k == r.sel, k == 0 && al.length > 1, () {
           if (k != r.sel) a.pickAlt(k);
         }),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: FilledButton.icon(
+              onPressed: a.startNavigation,
+              icon: const Icon(Icons.navigation),
+              label: Text(a.nextIdx() >= 0 ? 'Start navigation · ${a.order[a.nextIdx()].p.n}' : 'Start navigation',
+                  maxLines: 1, overflow: TextOverflow.ellipsis)),
+        ),
         if (d.stops.isNotEmpty && r.legs.length == d.stops.length + 1)
           Column(children: [
             for (var i = 0; i < r.legs.length; i++)

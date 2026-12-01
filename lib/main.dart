@@ -96,16 +96,36 @@ class Shell extends StatelessWidget {
           var idx = tabs.indexOf(app.curTab);
           if (idx < 0) idx = 0;
           return Scaffold(
+            // The map is a native (platform) view. Hiding it inside an IndexedStack makes Android
+            // show a stale frame (Trip tab showed the map, History showed Trip). So the map stays on
+            // screen underneath, and the other tabs are drawn as an opaque page on top of it.
             body: Stack(children: [
-              IndexedStack(index: idx, children: [
-                const MapTab(),
-                const SafeArea(child: TripTab()),
-                const SafeArea(child: HistoryTab()),
-                if (admin) const SafeArea(child: AdminTab()),
-              ]),
+              Positioned.fill(
+                child: IgnorePointer(
+                  ignoring: idx != 0,
+                  child: ExcludeSemantics(excluding: idx != 0, child: TickerMode(enabled: idx == 0, child: const MapTab())),
+                ),
+              ),
+              Positioned.fill(
+                child: Offstage(
+                  offstage: idx == 0,
+                  child: TickerMode(
+                    enabled: idx != 0,
+                    child: Material(
+                      color: TG.bg,
+                      child: IndexedStack(index: idx == 0 ? 0 : idx - 1, children: [
+                        const SafeArea(child: TripTab()),
+                        const SafeArea(child: HistoryTab()),
+                        if (admin) const SafeArea(child: AdminTab()),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
               const LoaderOverlay(),
             ]),
-            bottomNavigationBar: NavigationBar(
+            // full-screen navigation hides the tabs, like Google Maps
+            bottomNavigationBar: app.navOn && idx == 0 ? null : NavigationBar(
               selectedIndex: idx,
               backgroundColor: TG.card,
               height: 64,

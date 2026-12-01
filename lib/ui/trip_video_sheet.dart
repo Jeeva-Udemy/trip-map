@@ -4,7 +4,10 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../core/util.dart';
+import '../services/auth.dart';
+import '../services/net.dart';
 import '../services/trip_video.dart';
+import '../services/video_access.dart';
 import '../services/video_sink.dart';
 import '../state/app_state.dart';
 import 'common.dart';
@@ -64,17 +67,192 @@ VTrip? videoTrip(AppState a) {
   return VTrip(title, sub, legs, stops, km, min);
 }
 
-void openTripVideo(BuildContext context) {
+/// 🎬 button. Guests go to the sign-in page first (then the video screen opens by itself);
+/// signed-in users get 1 free video, then need a subscription (or free access from the admin).
+Future<void> openTripVideo(BuildContext context) async {
   final t = videoTrip(app);
   if (t == null) {
     app.toast('Plan a trip first (a destination, or a few places to visit), then make its video.');
     return;
   }
+  if (!Auth.signedIn) {
+    app.pendVideo = true;
+    app.loginShown = true;
+    app.notify();
+    app.toast('Sign in with Google to make trip videos — your first video is free.', ms: 6000);
+    return;
+  }
+  if (!Net.online) {
+    app.toast('Making a trip video needs internet.');
+    return;
+  }
+  VideoStatus st;
+  app.busyOn();
+  try {
+    st = await VideoAccess.status();
+  } catch (e) {
+    app.toast(e is String ? e : 'Could not check your video access. Try again.');
+    return;
+  } finally {
+    app.busyOff();
+  }
+  if (!context.mounted) return;
+  if (!st.canMake && !await showVideoPaywall(context, st)) return;
+  if (!context.mounted) return;
   showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
       builder: (_) => FractionallySizedBox(heightFactor: .92, child: TripVideoSheet(trip: t)));
+}
+
+/// "Subscribe" dialog. Returns true once the subscription is active.
+Future<bool> showVideoPaywall(BuildContext context, VideoStatus st) async =>
+    await showDialog<bool>(context: context, builder: (_) => _Paywall(st)) ?? false;
+
+class _Paywall extends StatefulWidget {
+  final VideoStatus st;
+  const _Paywall(this.st);
+  @override
+  State<_Paywall> createState() => _PaywallState();
+}
+
+class _PaywallState extends State<_Paywall> {
+  bool busy = false, opened = false;
+  String err = '';
+  late final AppLifecycleListener _life;
+
+  @override
+  void initState() {
+    super.initState();
+    // back from the payment page → check straight away
+    _life = AppLifecycleListener(onResume: () {
+      if (opened && !busy) _check(quiet: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _life.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pay() async {
+    if (!kPaymentsLive || !widget.st.payOn) {
+      // payments not live yet: show the placeholder page
+      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => _PayComingSoon(widget.st)));
+      return;
+    }
+    setState(() {
+      busy = true;
+      err = '';
+    });
+    try {
+      final u = await VideoAccess.payUrl();
+      await openUrl(u);
+      opened = true;
+    } catch (e) {
+      err = e is String ? e : 'Could not open the payment page.';
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  Future<void> _check({bool quiet = false}) async {
+    setState(() {
+      busy = true;
+      err = '';
+    });
+    try {
+      final s = await VideoAccess.status();
+      if (s.canMake) {
+        app.toast('🎉 Subscription active — enjoy making trip videos!');
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+      if (!quiet) err = 'We have not received the payment yet. If you paid, wait a minute and tap “I have paid” again.';
+    } catch (e) {
+      err = e is String ? e : 'Could not check the payment.';
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.st;
+    return AlertDialog(
+      backgroundColor: TG.card,
+      title: const Text('🎬 Make more trip videos'),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        mu('You have used your free trip video.'),
+        gap(12),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(14), border: Border.all(color: TG.bd)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('₹${s.price}', style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800)),
+            mu('for ${s.days} days of unlimited trip videos'),
+            gap(6),
+            mu('Pay with UPI, card or net banking (Razorpay). It does not renew by itself.', size: 12),
+          ]),
+        ),
+        if (opened) ...[gap(10), mu('Finish the payment on the page that opened, then come back here.', size: 12.5)],
+        if (err.isNotEmpty) ...[gap(10), Text(err, style: TextStyle(color: TG.coral, fontSize: 13))],
+      ]),
+      actions: [
+        TextButton(onPressed: busy ? null : () => Navigator.pop(context, false), child: const Text('Not now')),
+        if (opened) OutlinedButton(onPressed: busy ? null : _check, child: const Text('I have paid')),
+        FilledButton(
+            onPressed: busy ? null : _pay,
+            child: busy ? spin(16) : Text(opened ? 'Open payment again' : 'Subscribe ₹${s.price}')),
+      ],
+    );
+  }
+}
+
+/// Placeholder shown by "Subscribe" until real payments are switched on (kPaymentsLive).
+class _PayComingSoon extends StatelessWidget {
+  final VideoStatus st;
+  const _PayComingSoon(this.st);
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        backgroundColor: TG.bg,
+        appBar: AppBar(backgroundColor: TG.card, title: const Text('Subscribe')),
+        body: SafeArea(
+          child: ListView(padding: const EdgeInsets.all(20), children: [
+            const Center(child: Text('🎬', style: TextStyle(fontSize: 64))),
+            gap(12),
+            const Center(
+                child: Text('Trip video subscription', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
+            gap(16),
+            TgCard(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('₹${st.price}', style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
+                mu('for ${st.days} days of unlimited trip videos'),
+                gap(10),
+                mu('✓ Any length, any shape (Reels, Post, YouTube)'),
+                mu('✓ Full HD videos'),
+                mu('✓ Share straight to Instagram, WhatsApp and YouTube'),
+              ]),
+            ),
+            gap(16),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(14), border: Border.all(color: TG.bd)),
+              child: Row(children: [
+                Icon(Icons.schedule, color: TG.rt),
+                gap(10),
+                const Expanded(
+                    child: Text('Online payment is coming soon. You will be able to subscribe here with UPI, card or net banking.',
+                        style: TextStyle(fontWeight: FontWeight.w600))),
+              ]),
+            ),
+            gap(20),
+            FilledButton(onPressed: () => Navigator.pop(context), child: const Text('OK, go back')),
+          ]),
+        ),
+      );
 }
 
 class TripVideoSheet extends StatefulWidget {
@@ -138,7 +316,24 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
   /// Each TripVideo writes positions into the stops, so give it its own copy.
   VTrip _copy(VTrip t) => VTrip(t.title, t.sub, t.legs, [for (final s in t.stops) VStop(s.name, s.p, s.kind)], t.km, t.min);
 
+  /// May this user make a video now? Shows the subscribe dialog when the free video is used.
+  Future<bool> _allowed() async {
+    var st = VideoAccess.last;
+    try {
+      if (st == null || !st.canMake) st = await VideoAccess.status();
+    } catch (e) {
+      setState(() => err = e is String ? e : 'Could not check your video access.');
+      return false;
+    }
+    if (st.canMake) return true;
+    if (!mounted) return false;
+    final ok = await showVideoPaywall(context, st);
+    if (mounted) setState(() {});
+    return ok;
+  }
+
   Future<void> _make() async {
+    if (!await _allowed() || !mounted) return;
     setState(() {
       busy = true;
       cancel = false;
@@ -160,6 +355,10 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
         },
         cancelled: () => cancel,
       );
+      // count it on the server (this uses up the free video)
+      try {
+        await VideoAccess.used();
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         busy = false;
@@ -210,6 +409,10 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
         ]),
         mu('An animated map of your trip to post on Instagram, WhatsApp Status, YouTube Shorts or Facebook: '
             'the route draws itself as your vehicle travels, each place pops up when you reach it, then the whole trip.'),
+        if (VideoAccess.last != null) ...[
+          gap(8),
+          Text(VideoAccess.last!.label, style: TextStyle(color: TG.ok, fontWeight: FontWeight.w600, fontSize: 13)),
+        ],
         gap(12),
         Center(
           child: ConstrainedBox(
@@ -283,7 +486,9 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
                   label: const Text('Save to gallery')),
             ]),
           gap(8),
-          TextButton(onPressed: _make, child: const Text('Make it again')),
+          TextButton(
+              onPressed: _make,
+              child: Text(VideoAccess.last?.canMake == false ? 'Make another (subscription)' : 'Make it again')),
         ] else ...[
           if (err != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(err!, style: TextStyle(color: TG.coral))),
           FilledButton.icon(
