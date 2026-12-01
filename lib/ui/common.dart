@@ -12,6 +12,33 @@ import '../state/app_state.dart';
 /// The one app state shared by all screens.
 final app = AppState();
 
+/// Lets the app show pop-ups from anywhere (e.g. access requests).
+final navKey = GlobalKey<NavigatorState>();
+
+/// The pop-up used before every access request in the app.
+Future<bool> permPopup(String icon, String title, String msg, String ok, String? cancel) async {
+  final c = navKey.currentContext;
+  if (c == null) return true;
+  return await showDialog<bool>(
+        context: c,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: TG.card,
+          title: Row(children: [
+            Text(icon, style: const TextStyle(fontSize: 24)),
+            gap(10),
+            Expanded(child: Text(title)),
+          ]),
+          content: Text(msg),
+          actions: [
+            if (cancel != null) TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(cancel)),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ok)),
+          ],
+        ),
+      ) ??
+      false;
+}
+
 // ---------------- colours (same as the web app's day / night themes) ----------------
 class TG {
   static bool get light => Store.ls('theme') == 'light';

@@ -26,7 +26,7 @@ class HistoryTab extends StatelessWidget {
             a.toast('Updated');
           },
           child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 100), children: [
-            const ProfileCard(),
+            ProfileCard(),
             const Text('History', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
             if (l.isNotEmpty) mu('${l.length} trip${l.length > 1 ? 's' : ''} completed · $tp place${tp == 1 ? '' : 's'} covered'),
             gap(10),

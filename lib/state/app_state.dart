@@ -110,6 +110,11 @@ abstract class AppBase extends ChangeNotifier {
   }
 
   // ---- UI hooks (set by the widgets) ----
+  /// Pop-up shown before asking for any access (location, photos…). Returns true for the main button.
+  Future<bool> Function(String icon, String title, String msg, String ok, String? cancel) askFn =
+      (i, t, m, o, c) async => true;
+  Future<bool> ask(String icon, String title, String msg, {String ok = 'Allow', String? cancel = 'Not now'}) =>
+      askFn(icon, title, msg, ok, cancel);
   ToastFn toastFn = (m, {btn, fn, ms = 4000}) {};
   void toast(String m, {String? btn, VoidCallback? fn, int ms = 4000}) => toastFn(m, btn: btn, fn: fn, ms: ms);
   final camReq = ValueNotifier<CamReq?>(null);
@@ -363,6 +368,10 @@ abstract class AppBase extends ChangeNotifier {
       ..key = key
       ..d = {for (final p in places) p.key: (km: hav(src.a, src.o, p.a, p.o), road: false)};
     dmT = nowMs();
+    if (!live && ekKey != _ekSig()) {
+      ek.clear();
+      ekKey = _ekSig();
+    }
     final tok = key, ck = 'tb:$key', P = [...places];
     () async {
       List<dynamic>? t = live ? null : asList(Store.get('r', ck));
@@ -378,11 +387,23 @@ abstract class AppBase extends ChangeNotifier {
         }
       }
       if (dm.key != tok) return;
+      var got = false;
       for (var j = 0; j < P.length && j < t.length; j++) {
         final v = asList(t[j]);
-        if (v.isNotEmpty && v[0] != null) dm.d[P[j].key] = (km: toD(v[0]) / 1000, road: true);
+        if (v.isNotEmpty && v[0] != null) {
+          dm.d[P[j].key] = (km: toD(v[0]) / 1000, road: true);
+          if (!live && ekKey == _ekSig()) {
+            ek[P[j].key] = toD(v[0]) / 1000;
+            got = true;
+          }
+        }
       }
-      notifyListeners();
+      // road distances from the entry point arrived: rank the places by them
+      if (got) {
+        render();
+      } else {
+        notifyListeners();
+      }
     }();
     return true;
   }
@@ -477,6 +498,33 @@ abstract class AppBase extends ChangeNotifier {
     return day;
   }
 
+  /// Distances from the entry point used to rank the places after you arrive
+  /// (road km when known, else straight-line). Filled by [updDist]; [ekKey] says which entry point.
+  final Map<String, double> ek = {};
+  String ekKey = '';
+
+  String _ekSig() => start == null ? '' : '${start!.a.toStringAsFixed(5)},${start!.o.toStringAsFixed(5)}';
+
+  double entryKm(Place p) {
+    if (ekKey == _ekSig()) {
+      final v = ek[p.key];
+      if (v != null) return v;
+    }
+    return start == null ? 0 : hav(start!.a, start!.o, p.a, p.o);
+  }
+
+  /// Rank by distance from the entry point (closest first). leg = straight km from the previous place.
+  List<Ord> rankFromEntry(List<Place> list, Place prev) {
+    final l = [...list]..sort((x, y) => entryKm(x).compareTo(entryKm(y)));
+    final res = <Ord>[];
+    var cur = prev;
+    for (final p in l) {
+      res.add(Ord(p, hav(cur.a, cur.o, p.a, p.o)));
+      cur = p;
+    }
+    return res;
+  }
+
   /// Places that lie along the road to the destination (before you reach the entry point),
   /// in the order you pass them. Everything else is visited from the entry point afterwards.
   ({List<Ord> way, List<Place> rest, LL? leave}) onTheWay(List<Place> a) {
@@ -501,28 +549,37 @@ abstract class AppBase extends ChangeNotifier {
       cum[i] = cum[i - 1] + hav(pts[i - 1].a, pts[i - 1].o, pts[i].a, pts[i].o);
     }
     const near = 2.5; // km off the road still counts as "on the way"
-    final hit = <({Place p, double at, int j})>[];
+    final hit = <({Place p, double at, LL on})>[];
     final rest = <Place>[];
     for (final p in a) {
-      var bj = -1;
-      var bd = 1e9;
-      for (var j = 0; j <= ei; j++) {
-        final x = hav(pts[j].a, pts[j].o, p.a, p.o);
-        if (x < bd) {
-          bd = x;
-          bj = j;
+      // closest point on the road (on the segments, not just the corners) before the entry point
+      final k = math.cos(p.a * math.pi / 180) * 111.32;
+      const kk = 110.54;
+      var bd = 1e9, bat = 0.0;
+      LL bon = pts.first;
+      for (var j = 0; j < ei; j++) {
+        final aa = pts[j], bb = pts[j + 1];
+        final ax = (aa.o - p.o) * k, ay = (aa.a - p.a) * kk, dx = (bb.o - aa.o) * k, dy = (bb.a - aa.a) * kk;
+        final l2 = dx * dx + dy * dy;
+        final t = l2 > 0 ? (-(ax * dx + ay * dy) / l2).clamp(0.0, 1.0).toDouble() : 0.0;
+        final px = ax + t * dx, py = ay + t * dy;
+        final dd = math.sqrt(px * px + py * py);
+        if (dd < bd) {
+          bd = dd;
+          bat = cum[j] + t * (cum[j + 1] - cum[j]);
+          bon = LL(aa.a + t * (bb.a - aa.a), aa.o + t * (bb.o - aa.o));
         }
       }
       // on the road before the entry point (and not just at the entry point itself)
-      if (bj >= 0 && bd <= near && cum[ei] - cum[bj] > 1.0 && hav(p.a, p.o, st.a, st.o) > 1.0) {
-        hit.add((p: p, at: cum[bj], j: bj));
+      if (bd <= near && cum[ei] - bat > 1.0 && hav(p.a, p.o, st.a, st.o) > 1.0) {
+        hit.add((p: p, at: bat, on: bon));
       } else {
         rest.add(p);
       }
     }
     if (hit.isEmpty) return (way: <Ord>[], rest: a, leave: null);
     hit.sort((x, y) => x.at.compareTo(y.at));
-    final leave = pts[hit.first.j];
+    final leave = hit.first.on;
     final way = <Ord>[];
     var prev = Place(n: 'On the way', a: leave.a, o: leave.o);
     for (final h in hit) {
@@ -532,6 +589,9 @@ abstract class AppBase extends ChangeNotifier {
     return (way: way, rest: rest, leave: leave);
   }
 
+  /// Visiting order:
+  ///  1) the places on the road to the destination, in the order you pass them;
+  ///  2) once you reach the entry point, the rest ranked by distance from the entry point (closest first).
   void compute() {
     tourFrom = null;
     if (start == null) {
@@ -539,11 +599,10 @@ abstract class AppBase extends ChangeNotifier {
       return;
     }
     final a = active(), nd = nDays();
-    // 1) places on the road to the destination, in the order you pass them
-    // 2) then the rest, nearest-first from the entry point
     final ow = onTheWay(a);
     if (ow.leave != null) tourFrom = Place(n: 'On the way', a: ow.leave!.a, o: ow.leave!.o);
-    final res = [...ow.way, ...nnOrder(ow.rest, start!)];
+    final lastWay = ow.way.isNotEmpty ? ow.way.last.p : start!;
+    final res = [...ow.way, ...rankFromEntry(ow.rest, lastWay)];
     if (nd < 2) {
       for (final o in res) {
         o.day = 0;
@@ -561,14 +620,15 @@ abstract class AppBase extends ChangeNotifier {
       g[(m != null && m < nd) ? m : (wayKeys.contains(res[i].p.key) ? 0 : auto[i])].add(res[i].p);
     }
     final out = <Ord>[];
-    var cur = start!;
+    Place cur = start!;
     for (var d = 0; d < nd; d++) {
       final way = d == 0 ? ow.way.where((o) => g[0].contains(o.p)).toList() : <Ord>[];
       for (final o in way) {
         o.day = 0;
         out.add(o);
+        cur = o.p;
       }
-      final r = nnOrder(g[d].where((p) => !way.any((o) => o.p == p)).toList(), cur);
+      final r = rankFromEntry(g[d].where((p) => !way.any((o) => o.p == p)).toList(), cur);
       for (final o in r) {
         o.day = d;
         out.add(o);
@@ -921,29 +981,41 @@ abstract class AppBase extends ChangeNotifier {
   Future<bool> ensureLocation({bool quiet = false}) async {
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
-        if (!quiet) {
-          toast('Location (GPS) is turned off. Turn it on to use your live location.', btn: 'Turn on', ms: 9000, fn: () {
-            Geolocator.openLocationSettings();
-          });
+        if (!quiet &&
+            await ask('📍', 'Turn on Location',
+                'Location (GPS) is turned off on your phone. Turn it on to see where you are, start trips from your location and use live navigation.',
+                ok: 'Turn on')) {
+          await Geolocator.openLocationSettings();
         }
         return false;
       }
       var p = await Geolocator.checkPermission();
       if (p == LocationPermission.denied) {
+        if (quiet) return false;
+        // our own pop-up first, then the system one
+        if (!await ask('📍', 'Allow location access',
+            'Tour Guide uses your location to show where you are, plan trips from where you start, '
+            'give live navigation and record the road you travel for your trip video.')) {
+          return false;
+        }
         p = await Geolocator.requestPermission(); // the system pop-up
         Store.lsSet('locAsked', 1);
       }
       if (p == LocationPermission.deniedForever) {
-        if (!quiet) {
-          toast('Location access is blocked for Tour Guide. Allow it in Settings → Permissions → Location.',
-              btn: 'Open settings', ms: 10000, fn: () {
-            Geolocator.openAppSettings();
-          });
+        if (!quiet &&
+            await ask('🔒', 'Location access is blocked',
+                'Location is blocked for Tour Guide. Open Settings → Permissions → Location and choose “Allow while using the app”.',
+                ok: 'Open settings')) {
+          await Geolocator.openAppSettings();
         }
         return false;
       }
       if (p == LocationPermission.denied) {
-        if (!quiet) toast('Location access was not allowed. Tap the location button again to allow it.', ms: 6000);
+        if (!quiet) {
+          await ask('📍', 'Location not allowed',
+              'Location access was not allowed, so your live location can\'t be used. Tap a location button again whenever you want to allow it.',
+              ok: 'OK', cancel: null);
+        }
         return false;
       }
       return true; // whileInUse or always
@@ -969,8 +1041,14 @@ abstract class AppBase extends ChangeNotifier {
     }
   }
 
+  bool regionDone = false;
+
   /// First screen: India, then your location when available.
+  /// Not while the sign-in page is showing (its pop-ups would cover “Continue with Google”) —
+  /// it runs once the app opens.
   void initRegion() {
+    if (loginShown) return;
+    regionDone = true;
     cam(CamReq(center: const LL(22.5, 79), zoom: 3.8));
     () async {
       try {

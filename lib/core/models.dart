@@ -115,6 +115,18 @@ class RStep {
 List<LL> ptsFrom(dynamic v) => asList(v).map(LL.fromJson).toList();
 List<List<double>> ptsTo(List<LL> p) => p.map((q) => q.toJson()).toList();
 
+/// Every n-th point so that at most [max] are kept (first and last always kept).
+List<LL> thinPts(List<LL> p, int max) {
+  if (p.length <= max) return p;
+  final step = p.length / max;
+  final out = <LL>[];
+  for (var i = 0.0; i < p.length - 1; i += step) {
+    out.add(p[i.floor()]);
+  }
+  out.add(p.last);
+  return out;
+}
+
 /// A road leg between two points.
 class Leg {
   List<LL> pts;
@@ -286,6 +298,12 @@ class Trip {
   List<dynamic> list = []; // private places (kind = myplaces)
   String uid = '';
 
+  /// The road you actually travelled (GPS, recorded while live navigation / tracking is on).
+  List<LL> track = [];
+
+  /// How you came back home, for the trip video: {'same': true} or {'via': {name,lat,lng}, 'pts': [[lat,lng],…]}.
+  Map<String, dynamic>? ret;
+
   Trip();
 
   bool get done => status == 'done';
@@ -332,6 +350,8 @@ class Trip {
       if (!slim && det.isNotEmpty) 'det': det.map((k, v) => MapEntry(k, v.toJson())),
       if (alts.isNotEmpty) 'alts': alts.map((a) => a.toJson()).toList(),
       if (!slim && uid.isNotEmpty) 'uid': uid,
+      if (track.isNotEmpty) 'track': ptsTo(slim ? thinPts(track, 800) : track),
+      if (ret != null) 'ret': slim ? ({...ret!}..remove('pts')) : ret,
     };
   }
 
@@ -369,7 +389,9 @@ class Trip {
       ..draft = j['draft'] == true
       ..det = asMap(j['det']).map((k, v) => MapEntry(k, Det.fromJson(v)))
       ..alts = asList(j['alts']).map(Pt.fromJson).whereType<Pt>().toList()
-      ..uid = toS(j['uid']);
+      ..uid = toS(j['uid'])
+      ..track = ptsFrom(j['track'])
+      ..ret = j['ret'] is Map ? asMap(j['ret']) : null;
     return t;
   }
 

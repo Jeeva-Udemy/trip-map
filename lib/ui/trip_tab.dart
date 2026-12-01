@@ -94,7 +94,7 @@ class _TripTabState extends State<TripTab> {
             a.toast('Updated');
           },
           child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 100), children: [
-            const ProfileCard(),
+            ProfileCard(),
             Row(children: [
               const Expanded(child: Text('Plan a trip', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
               IconButton(tooltip: 'Seasonal trip ideas', onPressed: () => openSeasonal(context), icon: const Text('🌦️', style: TextStyle(fontSize: 20))),
@@ -125,20 +125,8 @@ class _TripTabState extends State<TripTab> {
                   Expanded(child: DateField(label: 'To date', value: dT, min: dF, onChanged: (v) => setState(() => dT = v))),
                 ]),
                 gap(10),
-                Row(children: [
-                  Expanded(child: AcField(ctrl: sC, hint: 'Start place, e.g. Salem (empty = your location)')),
-                  IconButton(
-                      tooltip: 'Use my location',
-                      onPressed: () async {
-                        a.tpMsg = 'Getting your location…';
-                        a.notify();
-                        final g = await a.getGps();
-                        a.tpMsg = g == null ? 'Could not get your location. Type a start place, or try the 📍 button again.' : '';
-                        if (g != null) sC.text = 'My location';
-                        a.notify();
-                      },
-                      icon: const Icon(Icons.location_on_outlined)),
-                ]),
+                // "My location" is offered in the suggestions under the field
+                AcField(ctrl: sC, hint: 'Start place, e.g. Salem (empty = your location)'),
                 gap(10),
                 AcField(ctrl: dC, hint: 'Destination, e.g. Ooty'),
                 gap(10),

@@ -125,8 +125,9 @@ mixin SearchM on AppBase, TripsM {
       await reroute();
       return;
     }
-    if (q.isEmpty && gpsPos == null) {
-      say('Enter a destination.');
+    // a start on its own (e.g. "My location") does not list the places around you — a destination is needed
+    if (q.isEmpty) {
+      say(q0.isNotEmpty ? 'Start set to ${me(q0) ? 'your location' : q0}. Now enter a destination and tap Go.' : 'Enter a destination.');
       return;
     }
     note = '';
@@ -141,8 +142,8 @@ mixin SearchM on AppBase, TripsM {
       return;
     }
     // "My location" as start or destination: make sure we have a GPS fix first
-    if ((me(q) || me(q0) || q.isEmpty) && await liveFix() == null) {
-      if (me(q) || q.isEmpty) {
+    if ((me(q) || me(q0)) && await liveFix() == null) {
+      if (me(q)) {
         say('Could not get your live location. Allow location access, or type a place.');
         return;
       }
@@ -253,11 +254,10 @@ mixin SearchM on AppBase, TripsM {
     busyOff();
     if (p == null) return; // getGps already told the user why
     q0Ctrl.text = 'My location';
-    if (qCtrl.text.trim().isEmpty) {
-      search();
-    } else {
-      say('Start set to your location. Tap Go.');
-    }
+    // don't list the places near you — wait for a destination
+    say(qCtrl.text.trim().isEmpty
+        ? 'Start set to your location. Now enter a destination and tap Go.'
+        : 'Start set to your location. Tap Go.');
   }
 
   /// "Set start on map": the next tap on the map becomes the start.

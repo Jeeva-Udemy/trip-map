@@ -152,6 +152,7 @@ mixin NavM on AppBase, TripsM {
 
   @override
   void stopTrk() {
+    if (trk.on && dest != null && dest!.track.isNotEmpty) storeTrip(dest!);
     trk.on = false;
     navOn = false;
     trk.sub?.cancel();
@@ -170,9 +171,14 @@ mixin NavM on AppBase, TripsM {
     notifyListeners();
   }
 
-  /// The 🧭 button: start tracking → stop tracking; re-centre when the map was moved.
+  /// The 🧭 button: live navigation (or just your location when no trip is open) → stop; re-centre when the map was moved.
   void trkButton() {
     if (!trk.on) {
+      // with a trip open, go straight to the full-screen live navigation (no extra "Start" step)
+      if (dest != null && (navTarget() != null || route != null)) {
+        startNavigation();
+        return;
+      }
       startTrk();
     } else if (!trk.follow) {
       trk.follow = true;
@@ -182,6 +188,17 @@ mixin NavM on AppBase, TripsM {
       navOn ? exitNavigation() : stopTrk();
     }
     notifyListeners();
+  }
+
+  /// Remember the road actually travelled on the open trip (used for the trip video).
+  void recTrack(Position c) {
+    final d = dest;
+    if (d == null || d.done || c.accuracy > 60) return;
+    if (d.dFrom.isNotEmpty && today().compareTo(d.dFrom) < 0) return; // trip hasn't started yet
+    final p = LL(c.latitude, c.longitude);
+    if (d.track.isNotEmpty && havLL(d.track.last, p) < .04) return; // a point every ~40 m
+    d.track.add(p);
+    if (d.track.length % 20 == 0) storeTrip(d); // keep it safe on the phone (drafts are kept when saved)
   }
 
   void mapMovedByUser() {
@@ -414,6 +431,7 @@ mixin NavM on AppBase, TripsM {
     trk.pos = (a: c.latitude, o: c.longitude, acc: c.accuracy > 0 ? c.accuracy : 30.0, h: h);
     trk.spd = c.speed.isNaN || c.speed < 0 ? 0.0 : c.speed;
     gpsPos = Pt('My location', c.latitude, c.longitude);
+    recTrack(c);
     navUpdate();
     updDist();
     if (trk.follow) {

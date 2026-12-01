@@ -63,7 +63,7 @@ class _AdminTabState extends State<AdminTab> {
     return RefreshIndicator(
       onRefresh: () async => _load(),
       child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 100), children: [
-        const ProfileCard(),
+        ProfileCard(),
         const Text('Admin', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
         gap(8),
         Wrap(spacing: 6, runSpacing: 6, children: [

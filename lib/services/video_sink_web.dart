@@ -52,4 +52,10 @@ class _WebSink implements VideoSink {
 
   @override
   Future<void> saveToGallery(String path) async {}
+
+  @override
+  Future<bool> hasGalleryAccess() async => true;
+
+  @override
+  Future<bool> requestGalleryAccess() async => true;
 }

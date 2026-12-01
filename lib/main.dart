@@ -40,6 +40,7 @@ class _TourGuideAppState extends State<TourGuideApp> {
   void initState() {
     super.initState();
     app.toastFn = (m, {btn, fn, ms = 4000}) => toastKey.currentState?.show(m, btn: btn, fn: fn, ms: ms);
+    app.askFn = permPopup;
     Net.onToast = (m) => app.toast(m, ms: 6000);
     Net.onlineChanges.addListener(() {
       if (Net.online) {
@@ -75,6 +76,7 @@ class _TourGuideAppState extends State<TourGuideApp> {
         builder: (_, __, ___) => MaterialApp(
           title: 'Tour Guide',
           debugShowCheckedModeBanner: false,
+          navigatorKey: navKey,
           theme: buildTheme(),
           builder: (context, child) => ToastHost(key: toastKey, child: child ?? const SizedBox.shrink()),
           home: const Shell(),

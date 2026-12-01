@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../core/models.dart';
 import '../core/util.dart';
 import '../services/auth.dart';
+import '../services/geocode.dart';
 import '../services/net.dart';
+import '../services/routing.dart';
 import '../services/trip_video.dart';
 import '../services/video_access.dart';
 import '../services/video_sink.dart';
@@ -14,65 +18,269 @@ import 'common.dart';
 
 String _short(String s) => s.length > 42 ? '${s.substring(0, 41)}…' : s;
 
-/// The trip as the video shows it: journey to the destination (if any), then the places in visiting order.
-VTrip? videoTrip(AppState a) {
+int _nearest(List<LL> pts, LL p, [int from = 0, int? to]) {
+  var bi = from;
+  var bd = 1e9;
+  for (var i = from; i < (to ?? pts.length); i++) {
+    final d = havLL(pts[i], p);
+    if (d < bd) {
+      bd = d;
+      bi = i;
+    }
+  }
+  return bi;
+}
+
+double _len(List<LL> p) {
+  var k = 0.0;
+  for (var i = 1; i < p.length; i++) {
+    k += havLL(p[i - 1], p[i]);
+  }
+  return k;
+}
+
+/// Where the trip "arrives": the entry point of the destination.
+LL _entry(AppState a) => a.start?.ll ?? LL(a.dest!.lat, a.dest!.lng);
+
+/// The road from home to the entry point that was used on the way there.
+List<LL> _outbound(AppState a) {
+  final d = a.dest!;
+  final e = _entry(a);
+  if (d.track.length >= 2) {
+    // first time the GPS track came close to the entry point (else the closest point)
+    for (var i = 0; i < d.track.length; i++) {
+      if (havLL(d.track[i], e) < .8) return d.track.sublist(0, i + 1);
+    }
+    return d.track.sublist(0, _nearest(d.track, e) + 1);
+  }
+  final r = a.route;
+  if (r == null || r.pts.length < 2) return [];
+  return r.pts.sublist(0, _nearest(r.pts, e) + 1);
+}
+
+/// The trip as the video shows it.
+///  - Completed trip with a GPS track: the road you actually travelled, the places you visited on it.
+///  - Without a track: the planned road and the visited places (all places when none were marked).
+///  - [back]: the road home (null = no way back shown).
+VTrip? videoTrip(AppState a, {List<LL>? back}) {
+  final d = a.dest;
+  if (d == null) return null;
   final stops = <VStop>[];
   final legs = <List<LL>>[];
   double km = 0, min = 0;
-  final d = a.dest, r = a.route;
-  final touring = a.start != null && a.order.isNotEmpty;
-  if (d != null && r != null && r.pts.length > 1) {
-    final from = d.from != null && d.from!.name.isNotEmpty ? d.from!.name : 'Start';
-    stops.add(VStop(_short(from), r.pts.first, 0));
+  final home = d.from != null && d.from!.name.isNotEmpty ? d.from!.name : 'Start';
+  if (d.track.length >= 2) {
+    final t = d.track;
+    stops.add(VStop(_short(home), t.first, 0));
+    // the places you visited, where the track passed them, in the order you passed them
+    final hits = <({String n, LL p, int i, int tm})>[];
+    for (final e in d.visitedList) {
+      final v = e.value, p = LL(v.a, v.o);
+      final i = _nearest(t, p);
+      if (havLL(t[i], p) <= 2) hits.add((n: v.n, p: p, i: i, tm: v.t));
+    }
+    hits.sort((x, y) => x.i != y.i ? x.i.compareTo(y.i) : x.tm.compareTo(y.tm));
+    var last = 0;
+    for (final h in hits) {
+      if (h.i <= last) continue;
+      legs.add(t.sublist(last, h.i + 1));
+      stops.add(VStop(_short(h.n), h.p, 1));
+      last = h.i;
+    }
+    if (t.length - 1 > last && havLL(t[last], t.last) > .3) {
+      legs.add(t.sublist(last));
+      stops.add(VStop(_short(d.name), t.last, 1));
+    }
+    km = _len(t);
+  } else {
+    final r = a.route;
+    final vis = {for (final e in d.visitedList) e.key};
+    final ord = a.order.where((o) => vis.isEmpty || vis.contains(o.p.key)).toList();
+    final touring = a.start != null && ord.isNotEmpty;
+    if (r != null && r.pts.length > 1) {
+      stops.add(VStop(_short(home), r.pts.first, 0));
+      if (touring) {
+        legs.add(_outbound(a));
+        stops.add(VStop(_short(d.name), _entry(a), 1));
+      } else {
+        legs.add(r.pts);
+        stops.add(VStop(_short(d.name), r.pts.last, 1));
+      }
+      km += touring ? _len(legs.last) : r.km;
+      min += r.min;
+    }
     if (touring) {
-      // follow the road only until the point where the sightseeing starts
-      final s = a.start!.ll;
-      var bi = r.pts.length - 1;
-      var bd = 1e9;
-      for (var i = 0; i < r.pts.length; i++) {
-        final dd = havLL(r.pts[i], s);
-        if (dd < bd) {
-          bd = dd;
-          bi = i;
-        }
+      if (stops.isEmpty) stops.add(VStop(_short(a.start!.n), a.start!.ll, 0));
+      var prev = stops.last.p;
+      for (final o in ord) {
+        final i = a.order.indexOf(o);
+        final l = a.tour != null && i >= 0 && i < a.tour!.legs.length && ord.length == a.order.length ? a.tour!.legs[i] : null;
+        legs.add(l != null && !l.straight ? l.pts : [prev, o.p.ll]);
+        stops.add(VStop(_short(o.p.n), o.p.ll, 1));
+        km += l != null && !l.straight ? l.km : havLL(prev, o.p.ll);
+        if (l != null) min += l.min;
+        prev = o.p.ll;
       }
-      legs.add(r.pts.sublist(0, bi + 1));
-      stops.add(VStop(_short(d.name), s, 1));
-    } else {
-      legs.add(r.pts);
-      stops.add(VStop(_short(d.name), r.pts.last, 2));
     }
-    km += r.km;
-    min += r.min;
   }
-  if (touring) {
-    if (stops.isEmpty) stops.add(VStop(_short(a.start!.n), a.start!.ll, 0));
-    for (var i = 0; i < a.order.length; i++) {
-      final p = a.order[i].p;
-      final l = a.tour != null && i < a.tour!.legs.length ? a.tour!.legs[i] : null;
-      legs.add(l != null && !l.straight ? l.pts : [i > 0 ? a.order[i - 1].p.ll : a.start!.ll, p.ll]);
-      stops.add(VStop(_short(p.n), p.ll, i == a.order.length - 1 ? 2 : 1));
-      if (l != null) {
-        km += l.straight ? havLL(l.pts.first, l.pts.last) : l.km;
-        min += l.min;
-      }
-    }
+  if (back != null && back.length >= 2 && stops.isNotEmpty) {
+    legs.add(back);
+    stops.add(VStop('🏠 ${_short(home)}', back.last, 2));
+    km += _len(back);
   }
   if (stops.length < 2) return null;
-  final title = d != null && d.name.isNotEmpty ? 'Trip to ${_short(d.name)}' : 'My trip';
-  final places = stops.length - 1;
-  final sub = d != null && d.dFrom.isNotEmpty
+  // the last stop gets the "finish" look
+  final ls = stops.removeLast();
+  stops.add(VStop(ls.name, ls.p, 2));
+  final title = d.name.isNotEmpty ? 'Trip to ${_short(d.name)}' : 'My trip';
+  final places = math.max(0, stops.length - 1 - (back != null ? 1 : 0));
+  final sub = d.dFrom.isNotEmpty
       ? '${d.dFrom}${d.dTo.isNotEmpty && d.dTo != d.dFrom ? ' – ${d.dTo}' : ''} · $places place${places == 1 ? '' : 's'}'
       : '${stops.first.name} → ${stops.last.name}';
-  return VTrip(title, sub, legs, stops, km, min);
+  return VTrip(title, sub, legs, stops, km, d.track.length >= 2 ? 0 : min);
 }
 
-/// 🎬 button. Guests go to the sign-in page first (then the video screen opens by itself);
-/// signed-in users get 1 free video, then need a subscription (or free access from the admin).
+/// Road from [a] to [b] (straight line when no road route can be found).
+Future<List<LL>> _road(LL a, LL b) async {
+  if (havLL(a, b) < .2) return [a, b];
+  try {
+    final l = await Routing.routeLegs('car', [a, b]);
+    if (l.isNotEmpty && l.first != null && l.first!.pts.length > 1) return l.first!.pts;
+  } catch (_) {}
+  return [a, b];
+}
+
+/// Where the trip ends before going home: the last GPS point, else the last visited / planned place.
+LL _tripEnd(VTrip t) => t.stops.last.p;
+
+/// Pop-up before making the video: did you come back on the same road or a different one?
+/// Returns the road home (from the end of the trip to home), or null when cancelled.
+Future<List<LL>?> askReturn(BuildContext context, AppState a, VTrip out) async {
+  final d = a.dest!, home = d.from!;
+  final end = _tripEnd(out), homeLL = home.ll;
+  final prev = d.ret ?? const {};
+  var same = prev['same'] != false && prev['via'] == null && prev['alt'] == null;
+  final r = a.route;
+  final alts = <(int, RouteAlt)>[
+    if (r != null)
+      for (var k = 0; k < r.alts.length; k++)
+        if (k != r.sel) (k, r.alts[k])
+  ];
+  int? alt = prev['alt'] is int ? prev['alt'] as int : null;
+  final viaCtrl = TextEditingController(text: prev['via'] is Map ? toS(asMap(prev['via'])['name']) : '');
+  List<LL>? back;
+
+  Future<String?> build() async {
+    final out0 = _outbound(a);
+    // same road: from the end of the trip to the entry point, then the way you came, backwards
+    Future<List<LL>> sameRoad() async {
+      if (out0.length < 2) return _road(end, homeLL);
+      final e = out0.last;
+      final p = await _road(end, e);
+      return [...p, ...out0.reversed.skip(1)];
+    }
+
+    if (same) {
+      d.ret = {'same': true};
+      back = await sameRoad();
+      return null;
+    }
+    final q = viaCtrl.text.trim();
+    if (q.isNotEmpty) {
+      final old = prev['via'] is Map ? asMap(prev['via']) : null;
+      if (old != null && toS(old['name']) == q && prev['pts'] is List) {
+        back = ptsFrom(prev['pts']);
+        d.ret = Map.of(prev);
+        return null;
+      }
+      if (!Net.online) return 'Finding a different road needs internet.';
+      try {
+        final g = await Geo.geocode(q, Pt('', (end.a + homeLL.a) / 2, (end.o + homeLL.o) / 2), a.gpsPos);
+        final via = Pt(q, g.lat, g.lng);
+        final l = await Routing.altRoutes(Pt('End', end.a, end.o), home, [via]);
+        if (l.isEmpty || l.first.pts.length < 2) return 'No road found through “$q”. Try a nearby town.';
+        back = l.first.pts;
+        d.ret = {'via': via.toJson(), 'pts': ptsTo(back!)};
+        return null;
+      } catch (e) {
+        return e is String ? e : 'Could not find “$q”. Check the spelling or leave it empty.';
+      }
+    }
+    if (alt != null && r != null && alt! < r.alts.length) {
+      // one of the other routes shown when planning, driven backwards from the entry point
+      final ap = r.alts[alt!].pts;
+      final e = _entry(a);
+      final part = ap.sublist(0, _nearest(ap, e) + 1);
+      final p = await _road(end, part.last);
+      back = [...p, ...part.reversed.skip(1)];
+      d.ret = {'alt': alt};
+      return null;
+    }
+    // "different road" but nothing given: the same road (the return road is optional)
+    d.ret = {'same': true};
+    back = await sameRoad();
+    return null;
+  }
+
+  final ok = await uiModal(context,
+      title: 'How did you come back?',
+      msg: 'The video ends with your way back home to ${home.name}. Did you return on the same road?',
+      ok: 'Continue',
+      busy: 'Finding the road home…',
+      body: StatefulBuilder(
+          builder: (ctx, set) => Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Wrap(spacing: 8, runSpacing: 6, children: [
+                  ChoiceChip(label: const Text('↩ Same road back'), selected: same, onSelected: (_) => set(() => same = true)),
+                  ChoiceChip(label: const Text('🔀 A different road'), selected: !same, onSelected: (_) => set(() => same = false)),
+                ]),
+                gap(10),
+                if (!same) ...[
+                  if (alts.isNotEmpty) ...[
+                    mu('Pick the road you came back on:', size: 12.5),
+                    gap(6),
+                    Wrap(spacing: 6, runSpacing: 6, children: [
+                      for (final x in alts)
+                        ChoiceChip(
+                          label: Text('${x.$2.via.isNotEmpty ? 'via ${x.$2.via}' : 'Other route'} · ${fmt(x.$2.min)}',
+                              style: const TextStyle(fontSize: 12.5)),
+                          selected: alt == x.$1 && viaCtrl.text.trim().isEmpty,
+                          onSelected: (_) => set(() {
+                            alt = x.$1;
+                            viaCtrl.clear();
+                          }),
+                        ),
+                    ]),
+                    gap(8),
+                  ],
+                  TextField(
+                    controller: viaCtrl,
+                    onChanged: (_) => set(() => alt = null),
+                    decoration: InputDecoration(
+                        labelText: 'Return via (optional)',
+                        hintText: 'A town you came back through, e.g. ${alts.isNotEmpty && alts.first.$2.via.isNotEmpty ? alts.first.$2.via.split(',').first : 'Salem'}'),
+                  ),
+                  gap(6),
+                  mu('Optional — leave it empty and the video uses the same road back.', size: 12),
+                ],
+              ])),
+      action: build);
+  viaCtrl.dispose();
+  if (!ok) return null;
+  if (d.ret != null) a.saveTrip(d);
+  return back;
+}
+
+/// 🎬 button (shown once the trip is completed). Guests go to the sign-in page first (then the
+/// video screen opens by itself); signed-in users get 1 free video, then need a subscription.
 Future<void> openTripVideo(BuildContext context) async {
-  final t = videoTrip(app);
-  if (t == null) {
-    app.toast('Plan a trip first (a destination, or a few places to visit), then make its video.');
+  final d = app.dest;
+  if (d == null || !d.done) {
+    app.toast('Finish the trip first (🏁 Finish trip) — then make its video from the road you travelled.');
+    return;
+  }
+  final out = videoTrip(app);
+  if (out == null) {
+    app.toast('Nothing to show yet — visit a few places with live navigation on, then finish the trip.');
     return;
   }
   if (!Auth.signedIn) {
@@ -99,6 +307,15 @@ Future<void> openTripVideo(BuildContext context) async {
   if (!context.mounted) return;
   if (!st.canMake && !await showVideoPaywall(context, st)) return;
   if (!context.mounted) return;
+  // the way back home: ask first (skipped when the GPS track already came back home)
+  List<LL>? back;
+  final homeLL = d.from?.ll;
+  final cameBack = homeLL != null && d.track.length >= 2 && havLL(d.track.last, homeLL) < 3 && _len(d.track) > 6;
+  if (homeLL != null && !cameBack && havLL(out.stops.last.p, homeLL) > 1) {
+    back = await askReturn(context, app, out);
+    if (back == null || !context.mounted) return;
+  }
+  final t = videoTrip(app, back: back) ?? out;
   showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -476,6 +693,18 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
               OutlinedButton.icon(
                   onPressed: () async {
                     try {
+                      if (!await sink.hasGalleryAccess()) {
+                        if (!await app.ask('🖼️', 'Allow access to your gallery',
+                            'Tour Guide needs access to your photos and videos to save the trip video in the album “Tour Guide”.')) {
+                          return;
+                        }
+                        if (!await sink.requestGalleryAccess()) {
+                          await app.ask('🔒', 'Gallery access not allowed',
+                              'The video was not saved. Allow Tour Guide to add photos and videos in Settings, or use Share / Post instead.',
+                              ok: 'OK', cancel: null);
+                          return;
+                        }
+                      }
                       await sink.saveToGallery(out!);
                       app.toast('Saved to your gallery (album "Tour Guide")');
                     } catch (_) {

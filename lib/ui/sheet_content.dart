@@ -29,10 +29,10 @@ class SheetContent extends StatelessWidget {
             if (a.dest != null) TripBar(a.dest!),
             if (a.dest != null && a.dest!.alts.isNotEmpty && a.dest!.q.isNotEmpty && !a.detailOpen) DidYou(a.dest!),
             if (a.detailOpen && a.detIdx >= 0 && a.detIdx < a.order.length)
-              const DetailView()
+              DetailView()
             else ...[
-              if (a.dest?.from != null && a.route != null && a.route!.pts.isNotEmpty) const RoutesPanel(),
-              const DayBar(),
+              if (a.dest?.from != null && a.route != null && a.route!.pts.isNotEmpty) RoutesPanel(),
+              DayBar(),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -45,11 +45,11 @@ class SheetContent extends StatelessWidget {
                   ],
                 ]),
               ),
-              const ListTabs(),
+              ListTabs(),
               if (a.busy && a.dest == null) const Skel(4),
-              if (a.tab == 'todo') const TodoList(),
-              if (a.tab == 'done') const VisitedList(),
-              if (a.tab == 'pick') const PickList(),
+              if (a.tab == 'todo') TodoList(),
+              if (a.tab == 'done') VisitedList(),
+              if (a.tab == 'pick') PickList(),
             ],
           ]);
         },
@@ -79,11 +79,7 @@ class TripBar extends StatelessWidget {
               : '📅 ${t.range}${nd > 1 ? ' · $nd days' : ''}${done ? ' · ✅ Completed' : ''}',
               size: 12),
         ])),
-        IconButton(
-          tooltip: t.draft ? 'Save the trip first to open it in Google Maps' : 'Open this trip route in Google Maps',
-          onPressed: t.draft ? null : () => openGM(context),
-          icon: const Icon(Icons.open_in_new, size: 20),
-        ),
+        gap(8),
         if (t.draft)
           FilledButton(onPressed: () => saveDraftDialog(context, t), child: const Text('💾 Save trip'))
         else

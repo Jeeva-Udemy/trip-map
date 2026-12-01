@@ -88,20 +88,21 @@ class _MapTabState extends State<MapTab> {
             child: Text(MapStyle.attribution(MapStyle.lyr()),
                 style: const TextStyle(fontSize: 9.5, color: Colors.white70, shadows: [Shadow(blurRadius: 3)])),
           ),
-          if (a.navOn) const NavOverlay() else ...[
+          if (a.navOn) NavOverlay() else ...[
           // right-hand buttons
           Positioned(
             right: 10,
             top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200),
             child: Column(children: [
               _round(a.trk.on ? (a.trk.follow ? Icons.navigation : Icons.my_location) : Icons.navigation_outlined,
-                  a.trk.on ? (!a.trk.follow ? 'Re-center on me' : 'Stop tracking') : 'Track my location', a.trkButton,
+                  a.trk.on ? (!a.trk.follow ? 'Re-center on me' : 'Stop tracking') : (a.dest != null ? 'Start live navigation' : 'Track my location'), a.trkButton,
                   on: a.trk.on),
               gap(8),
               _round(Icons.add, 'Zoom in', () => mapKey.currentState?.zoomBy(1)),
               gap(8),
               _round(Icons.remove, 'Zoom out', () => mapKey.currentState?.zoomBy(-1)),
-              if (a.start != null || a.route != null) ...[
+              // the trip video is made from the road you travelled, so it appears once the trip is completed
+              if (a.dest != null && a.dest!.done) ...[
                 gap(8),
                 _round(Icons.movie_creation_outlined, 'Trip video for social media', () => openTripVideo(context)),
               ],
@@ -162,7 +163,7 @@ class _MapTabState extends State<MapTab> {
                 left: 10,
                 right: 10,
                 top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200) + 48,
-                child: const PinBar()),
+                child: PinBar()),
           // the panel
           DraggableScrollableSheet(
             controller: sheetCtl,

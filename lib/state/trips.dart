@@ -285,6 +285,10 @@ mixin TripsM on AppBase {
     curTab = keepMap ? 'map' : (Store.ls('tab')?.toString() ?? 'map');
     if (curTab == 'admin' && !(Auth.sess?.admin ?? false)) curTab = 'map';
     notifyListeners();
+    // the location request was held back while the sign-in page was showing
+    Future.delayed(const Duration(milliseconds: 300), () {
+      if (!regionDone) initRegion();
+    });
     if (s != null && !s.guest) {
       if (!Auth.tokValid()) await Auth.refreshSilently();
       if (Auth.tokValid()) {
@@ -350,6 +354,11 @@ mixin TripsM on AppBase {
       if (l != null && !l.deleted && !m.deleted) {
         if (l.det.isNotEmpty) m.det = l.det;
         if (l.route != null && l.route!.pts.isNotEmpty && (m.route == null || m.route!.pts.isEmpty)) m.route = l.route;
+        // the backup keeps a thinned GPS track and no return-road points: keep the full ones from this phone
+        if (l.track.length > m.track.length) m.track = l.track;
+        if (l.ret != null && l.ret!['pts'] != null && m.ret != null && m.ret!['pts'] == null && toS(jsonEncode(l.ret!['via'])) == toS(jsonEncode(m.ret!['via']))) {
+          m.ret!['pts'] = l.ret!['pts'];
+        }
       }
       storeTrip(m);
       ch.add(m.id);
