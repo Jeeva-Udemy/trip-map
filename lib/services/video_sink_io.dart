@@ -67,10 +67,4 @@ class _IoSink implements VideoSink {
   Future<void> saveToGallery(String path) async {
     await Gal.putVideo(path, album: 'Tour Guide');
   }
-
-  @override
-  Future<bool> hasGalleryAccess() => Gal.hasAccess(toAlbum: true);
-
-  @override
-  Future<bool> requestGalleryAccess() => Gal.requestAccess(toAlbum: true);
 }

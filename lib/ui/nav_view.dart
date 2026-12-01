@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../core/util.dart';
-import '../state/app_state.dart';
 import 'common.dart';
 
 /// Full-screen live navigation drawn over the map (like Google Maps):

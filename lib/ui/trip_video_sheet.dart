@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../core/models.dart';
+import '../core/store.dart';
 import '../core/util.dart';
 import '../services/auth.dart';
 import '../services/geocode.dart';
@@ -693,22 +694,20 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
               OutlinedButton.icon(
                   onPressed: () async {
                     try {
-                      if (!await sink.hasGalleryAccess()) {
+                      // our pop-up before the phone asks for gallery access (the first time)
+                      if (Store.ls('galAsked') == null) {
                         if (!await app.ask('🖼️', 'Allow access to your gallery',
                             'Tour Guide needs access to your photos and videos to save the trip video in the album “Tour Guide”.')) {
                           return;
                         }
-                        if (!await sink.requestGalleryAccess()) {
-                          await app.ask('🔒', 'Gallery access not allowed',
-                              'The video was not saved. Allow Tour Guide to add photos and videos in Settings, or use Share / Post instead.',
-                              ok: 'OK', cancel: null);
-                          return;
-                        }
+                        Store.lsSet('galAsked', 1);
                       }
                       await sink.saveToGallery(out!);
                       app.toast('Saved to your gallery (album "Tour Guide")');
                     } catch (_) {
-                      app.toast('Could not save to the gallery — allow Tour Guide to add photos and videos.');
+                      await app.ask('🔒', 'Could not save the video',
+                          'Tour Guide is not allowed to add photos and videos. Allow it in Settings → Permissions → Photos and videos, or use Share / Post instead.',
+                          ok: 'OK', cancel: null);
                     }
                   },
                   icon: const Icon(Icons.download),

@@ -16,10 +16,6 @@ abstract class VideoSink {
   bool get isWeb;
   Future<void> share(String path, String text);
   Future<void> saveToGallery(String path);
-
-  /// Photos / gallery access (always true on the web).
-  Future<bool> hasGalleryAccess();
-  Future<bool> requestGalleryAccess();
 }
 
 VideoSink createSink() => impl.createSink();
