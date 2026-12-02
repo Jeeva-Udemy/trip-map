@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -64,6 +65,7 @@ class TgMapState extends State<TgMap> {
     if (k == styleKey) return;
     styleKey = k;
     ready = false;
+    _sent.clear();
     setState(() => style = MapStyle.build(light: TG.light));
   }
 
@@ -81,6 +83,7 @@ class TgMapState extends State<TgMap> {
   Future<void> _onStyle() async {
     final m = c;
     if (m == null) return;
+    _sent.clear();
     final empty = {'type': 'FeatureCollection', 'features': <dynamic>[]};
     try {
       await m.addGeoJsonSource('lines', empty);
@@ -280,7 +283,9 @@ class TgMapState extends State<TgMap> {
             final p = _bubbleAt(al, k);
             if (p == null) continue;
             final sel = k == r.sel;
-            bub.add(_pt(p, {'t': fmt(al[k].min), 'tc': sel ? '#ffffff' : '#1967d2', 'hc': sel ? _rt : '#ffffff', 'k': k, 'kind': 'bub'}));
+            // ⭐ = the best road to travel (main roads), not just the fastest
+            final star = k == 0 && al.every((x) => x.major >= 0) ? '⭐ ' : '';
+            bub.add(_pt(p, {'t': '$star${fmt(al[k].min)}', 'tc': sel ? '#ffffff' : '#1967d2', 'hc': sel ? _rt : '#ffffff', 'k': k, 'kind': 'bub'}));
           }
         }
       }
@@ -362,14 +367,22 @@ class TgMapState extends State<TgMap> {
         pts.add(_pt(LL(g.a, g.o), {'r': 9, 'c': _rt, 'sw': 3, 'z': 41}));
       }
     }
-    try {
-      await m.setGeoJsonSource('lines', {'type': 'FeatureCollection', 'features': lines});
-      await m.setGeoJsonSource('pts', {'type': 'FeatureCollection', 'features': pts});
-      await m.setGeoJsonSource('bub', {'type': 'FeatureCollection', 'features': bub});
-      await m.setGeoJsonSource('cone', {'type': 'FeatureCollection', 'features': cone});
-      await m.setGeoJsonSource('me', {'type': 'FeatureCollection', 'features': me});
-    } catch (_) {}
+    // Only send what changed: typing in the search box (and other UI updates) notifies the app on every
+    // key press, and re-sending unchanged lines / markers made the map flicker.
+    final src = {'lines': lines, 'pts': pts, 'bub': bub, 'cone': cone, 'me': me};
+    for (final e in src.entries) {
+      final fc = {'type': 'FeatureCollection', 'features': e.value};
+      final sig = jsonEncode(fc);
+      if (_sent[e.key] == sig) continue;
+      try {
+        await m.setGeoJsonSource(e.key, fc);
+        _sent[e.key] = sig;
+      } catch (_) {}
+    }
   }
+
+  /// What each map source currently shows (cleared when the style reloads).
+  final Map<String, String> _sent = {};
 
   /// Where to put a route's time bubble: the point furthest from the other routes.
   LL? _bubbleAt(List<RouteAlt> al, int k) {
@@ -415,7 +428,7 @@ class TgMapState extends State<TgMap> {
         m.animateCamera(CameraUpdate.newLatLngZoom(LatLng((a0 + a1) / 2, (o0 + o1) / 2), 14));
         return;
       }
-      final h = MediaQuery.of(context).size.height;
+      final h = MediaQuery.sizeOf(context).height;
       m.animateCamera(CameraUpdate.newLatLngBounds(
           LatLngBounds(southwest: LatLng(a0, o0), northeast: LatLng(a1, o1)),
           left: 50,

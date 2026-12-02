@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import '../core/models.dart';
@@ -235,6 +236,7 @@ class Routing {
             delay: toD(sm['trafficDelayInSeconds']) / 60,
             free: toD(sm['noTrafficTravelTimeInSeconds'] ?? sm['travelTimeInSeconds']) / 60,
             via: _viaOf(ins, len),
+            major: _majorTt(ins, len),
             src: 'tomtom',
             traffic: asList(r['sections'])
                 .map(asMap)
@@ -278,6 +280,7 @@ class Routing {
           final o = joinLegs(asList(r['legs']).map((l) => legObj(asMap(l))).toList());
           o.via = asList(r['legs']).map((l) => toS(asMap(l)['summary'])).where((s) => s.isNotEmpty).join(', ');
           o.src = 'osrm';
+          o.major = _majorOsrm(r);
           return o;
         }).toList();
       } catch (e) {
@@ -287,22 +290,210 @@ class Routing {
     throw last ?? 'none';
   }
 
-  /// start → destination (through its stops): up to 3 routes, fastest first.
+  // ---------------- road quality ----------------
+  /// National / state / Asian highways, expressways and bypasses count as "main roads".
+  static final _majorRe = RegExp(
+      r'\b(NH|SH|AH|MDR|NE)\s*-?\s*\d|national\s+highway|state\s+highway|expressway|bypass|\bhighway\b',
+      caseSensitive: false);
+  static bool isMajor(String s) => _majorRe.hasMatch(s);
+
+  static double _majorOsrm(Map r) {
+    double tot = 0, maj = 0;
+    for (final l in asList(r['legs'])) {
+      for (final sv in asList(asMap(l)['steps'])) {
+        final m = asMap(sv);
+        final d = toD(m['distance']);
+        tot += d;
+        final motorway = asList(m['intersections']).any((i) => asList(asMap(i)['classes']).map(toS).contains('motorway'));
+        if (motorway || isMajor('${toS(m['ref'])} ${toS(m['name'])}')) maj += d;
+      }
+    }
+    return tot > 0 ? (maj / tot).clamp(0.0, 1.0).toDouble() : -1;
+  }
+
+  static double _majorTt(List ins, double total) {
+    if (total <= 0 || ins.isEmpty) return -1;
+    double maj = 0;
+    for (var k = 0; k < ins.length; k++) {
+      final t = asMap(ins[k]);
+      final nx = k + 1 < ins.length ? toD(asMap(ins[k + 1])['routeOffsetInMeters']) : total;
+      final seg = math.max(0.0, nx - toD(t['routeOffsetInMeters']));
+      if (isMajor('${asList(t['roadNumbers']).map(toS).join(' ')} ${toS(t['street'])}')) maj += seg;
+    }
+    return (maj / total).clamp(0.0, 1.0).toDouble();
+  }
+
+  /// How good a route is to drive on: travel time, made longer for every stretch off the main roads
+  /// (village roads are narrow / broken even when a router calls them fast). Lower is better.
+  static double roadScore(RouteAlt r) {
+    final m = r.major < 0 ? .5 : r.major;
+    return r.min * (1 + .45 * (1 - m));
+  }
+
+  /// Best road to travel first, then the others fastest first. The best road is never one that is
+  /// much slower than the fastest (35% + 10 min at most).
+  static List<RouteAlt> rank(List<RouteAlt> L) {
+    if (L.length < 2) return L;
+    final fast = L.map((r) => r.min).reduce(math.min);
+    final ok = L.where((r) => r.min <= fast * 1.35 + 10).toList()
+      ..sort((x, y) => roadScore(x).compareTo(roadScore(y)));
+    final best = ok.first;
+    final rest = L.where((r) => !identical(r, best)).toList()..sort((x, y) => x.min.compareTo(y.min));
+    return [best, ...rest];
+  }
+
+  /// Index of the fastest route in a list.
+  static int fastestIdx(List<RouteAlt> l) {
+    var bi = 0;
+    for (var i = 1; i < l.length; i++) {
+      if (l[i].min < l[bi].min) bi = i;
+    }
+    return bi;
+  }
+
+  /// The routes were ranked by road quality (best first). Old saved trips were not.
+  static bool ranked(List<RouteAlt> l) => l.length > 1 && l.every((r) => r.major >= 0);
+
+  /// Two routes that are really the same road.
+  static bool _same(RouteAlt a, RouteAlt b) {
+    if (a.pts.length < 2 || b.pts.length < 2) return false;
+    if ((a.km - b.km).abs() > math.max(1.0, a.km * .06)) return false;
+    final st = math.max(1, a.pts.length ~/ 400);
+    var far = 0;
+    for (var f = .05; f < .96; f += .05) {
+      final q = b.pts[((b.pts.length - 1) * f).floor()];
+      var dmin = 1e9;
+      for (var i = 0; i < a.pts.length; i += st) {
+        final d = havLL(a.pts[i], q);
+        if (d < dmin) dmin = d;
+      }
+      if (dmin > .35) far++;
+    }
+    return far <= 1;
+  }
+
+  // ---------------- Valhalla (FOSSGIS, free) ----------------
+  // A second free router. It snaps to the closest road (small village roads and lanes included) and may use
+  // minor / track roads, so it finds the short local roads people really use when OSRM only knows the long way round.
+  static const vh = 'https://valhalla1.openstreetmap.de';
+
+  static List<LL> _poly6(String s) {
+    final out = <LL>[];
+    var i = 0, lat = 0, lng = 0;
+    while (i < s.length) {
+      for (var k = 0; k < 2; k++) {
+        var sh = 0, res = 0, b = 0;
+        do {
+          b = s.codeUnitAt(i++) - 63;
+          res |= (b & 0x1f) << sh;
+          sh += 5;
+        } while (b >= 0x20 && i < s.length);
+        final d = (res & 1) != 0 ? ~(res >> 1) : (res >> 1);
+        if (k == 0) {
+          lat += d;
+        } else {
+          lng += d;
+        }
+      }
+      out.add(LL(lat / 1e6, lng / 1e6));
+    }
+    return out;
+  }
+
+  static String _vhType(int t) {
+    if (t >= 1 && t <= 3) return 'depart';
+    if (t >= 4 && t <= 6) return 'arrive';
+    if (t == 26 || t == 27) return 'roundabout';
+    if (t == 7 || t == 8 || t == 22 || t == 17) return 'continue';
+    return 'turn';
+  }
+
+  static String _vhMod(int t) => const {
+        2: 'right', 3: 'left', 5: 'right', 6: 'left', 8: 'straight', 9: 'slight right', 10: 'right',
+        11: 'sharp right', 12: 'uturn', 13: 'uturn', 14: 'sharp left', 15: 'left', 16: 'slight left',
+        17: 'straight', 18: 'slight right', 19: 'slight left', 20: 'slight right', 21: 'slight left',
+        22: 'straight', 23: 'slight right', 24: 'slight left'
+      }[t] ??
+      '';
+
+  static RouteAlt _vhTrip(Map t) {
+    final legs = <Leg>[];
+    final names = <String, double>{};
+    double tot = 0, maj = 0;
+    for (final lv in asList(t['legs'])) {
+      final l = asMap(lv);
+      final steps = <RStep>[];
+      for (final mv in asList(l['maneuvers'])) {
+        final m = asMap(mv);
+        final d = toD(m['length']) * 1000;
+        final sn = asList(m['street_names']).map(toS).toList();
+        tot += d;
+        if (isMajor(sn.join(' '))) maj += d;
+        if (sn.isNotEmpty) names[sn.first] = (names[sn.first] ?? 0) + d;
+        final ty = toI(m['type']);
+        steps.add(RStep(toS(m['instruction']), d, _vhType(ty), _vhMod(ty)));
+      }
+      final sm = asMap(l['summary']);
+      legs.add(Leg(_poly6(toS(l['shape'])), toD(sm['length']), toD(sm['time']) / 60, steps));
+    }
+    final o = joinLegs(legs);
+    final ks = names.keys.toList()..sort((a, b) => names[b]!.compareTo(names[a]!));
+    o
+      ..via = ks.take(2).join(', ')
+      ..src = 'valhalla'
+      ..major = tot > 0 ? (maj / tot).clamp(0.0, 1.0).toDouble() : -1;
+    return o;
+  }
+
+  static Future<List<RouteAlt>> valhallaAlts(Pt a, Pt b, List<Pt> via, {String tm = 'car'}) async {
+    final costing = tm == 'motorcycle' ? 'motorcycle' : 'auto';
+    final body = {
+      'locations': [
+        for (final q in [a, ...via, b]) {'lat': q.lat, 'lon': q.lng}
+      ],
+      'costing': costing,
+      'costing_options': {
+        costing: {'use_tracks': .3, 'use_living_streets': .5}
+      },
+      if (via.isEmpty) 'alternates': 2,
+      'directions_options': {'units': 'kilometers', 'language': 'en-US'},
+    };
+    final j = asMap(await Net.getJson('$vh/route?json=${Uri.encodeComponent(jsonEncode(body))}', ms: 25000));
+    final trips = [
+      asMap(j['trip']),
+      for (final x in asList(j['alternates'])) asMap(asMap(x)['trip']),
+    ];
+    final R = trips.where((t) => asList(t['legs']).isNotEmpty).map(_vhTrip).where((r) => r.pts.length > 1).toList();
+    if (R.isEmpty) throw 'none';
+    return R;
+  }
+
+  /// start → destination (through its stops): up to 3 routes, the best road to travel first.
+  /// Routes come from TomTom (live traffic) or OSRM, plus Valhalla for local roads OSRM misses.
   static Future<List<RouteAlt>> altRoutes(Pt a, Pt b, List<Pt> stops, {String tm = 'car'}) async {
     final via = stops.where((q) => isFin(q.lat) && isFin(q.lng)).toList();
     try {
-      List<RouteAlt> L;
-      if (Net.ttOn()) {
-        try {
-          L = await ttAlts(a, b, tm, via);
-        } catch (_) {
-          L = await osrmAlts(a, b, via);
+      Future<List<RouteAlt>> prim() async {
+        if (Net.ttOn()) {
+          try {
+            return await ttAlts(a, b, tm, via);
+          } catch (_) {}
         }
-      } else {
-        L = await osrmAlts(a, b, via);
+        return osrmAlts(a, b, via);
       }
-      L.sort((x, y) => x.min.compareTo(y.min));
-      return L;
+
+      final res = await Future.wait([
+        prim().catchError((_) => <RouteAlt>[]),
+        (tm == 'car' || tm == 'motorcycle')
+            ? valhallaAlts(a, b, via, tm: tm).catchError((_) => <RouteAlt>[])
+            : Future.value(<RouteAlt>[]),
+      ]);
+      final L = <RouteAlt>[...res[0]];
+      for (final v in res[1]) {
+        if (!L.any((x) => _same(x, v))) L.add(v);
+      }
+      if (L.isEmpty) throw 'none';
+      return rank(L).take(3).toList();
     } catch (_) {
       final P = [a, ...via, b].map((q) => q.ll).toList();
       final L = await routeLegs('car', P, nocache: true);

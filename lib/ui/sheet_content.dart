@@ -4,6 +4,7 @@ import '../core/models.dart';
 import '../core/util.dart';
 import '../services/details.dart';
 import '../services/geocode.dart';
+import '../services/routing.dart';
 import '../state/app_state.dart';
 import 'common.dart';
 import 'detail_view.dart';
@@ -210,7 +211,7 @@ class DidYou extends StatelessWidget {
 class RoutesPanel extends StatelessWidget {
   const RoutesPanel({super.key});
 
-  Widget _alt(RouteAlt x, int k, bool sel, bool fastest, VoidCallback onTap) {
+  Widget _alt(RouteAlt x, int k, bool sel, bool fastest, VoidCallback onTap, {bool best = false, bool ranked = false}) {
     final t = app.trafficInfo(x);
     final col = t.$1 == 'bad'
         ? TG.bad
@@ -230,12 +231,23 @@ class RoutesPanel extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Text(fmt(x.min), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-            if (fastest) ...[gap(6), const Badge2('Fastest', green: true)],
+            if (best) ...[gap(6), const Badge2('⭐ Best road', green: true)],
+            if (fastest) ...[gap(6), Badge2('Fastest', green: !ranked)],
             gap(8),
             Expanded(child: mu('${x.km.toStringAsFixed(1)} km${x.via.isNotEmpty ? ' · via ${x.via}' : ''}', size: 12, maxLines: 2)),
           ]),
           gap(2),
           Text(t.$2, style: TextStyle(color: col, fontSize: 12)),
+          if (ranked && x.major >= 0) ...[
+            gap(2),
+            Text(
+                best
+                    ? '🛣 Recommended · ${(x.major * 100).round()}% on highways / main roads'
+                    : x.major < .5
+                        ? '⚠ Mostly village / minor roads (${(x.major * 100).round()}% on main roads) — may be narrow or rough'
+                        : '🛣 ${(x.major * 100).round()}% on highways / main roads',
+                style: TextStyle(fontSize: 12, color: best ? TG.ok : (x.major < .5 ? TG.warn : TG.mu))),
+          ],
         ]),
       ),
     );
@@ -315,9 +327,10 @@ class RoutesPanel extends StatelessWidget {
     final al = r.alts.isNotEmpty ? r.alts : <RouteAlt>[r];
     if (a.rcMode == 'car') {
       return [
-        for (var k = 0; k < al.length; k++) _alt(al[k], k, k == r.sel, k == 0 && al.length > 1, () {
-          if (k != r.sel) a.pickAlt(k);
-        }),
+        for (var k = 0; k < al.length; k++)
+          _alt(al[k], k, k == r.sel, al.length > 1 && k == Routing.fastestIdx(al), () {
+            if (k != r.sel) a.pickAlt(k);
+          }, best: k == 0 && Routing.ranked(al), ranked: Routing.ranked(al)),
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
           child: FilledButton.icon(

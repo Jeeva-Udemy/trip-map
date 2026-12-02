@@ -91,6 +91,7 @@ mixin SearchM on AppBase, TripsM {
         legs = [];
       }
       saveTrip(d);
+      routeChanged();
       fitRoute();
       toast('${n > 0 ? 'Route via $n stop${n > 1 ? 's' : ''} · ' : 'Stops removed · '}${fmt(route!.min)} · ${route!.km.toStringAsFixed(0)} km');
     } catch (e) {

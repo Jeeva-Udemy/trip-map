@@ -13,21 +13,7 @@ mixin TripsM on AppBase {
     tourSig = '';
     trk.rr = null;
     closeDetail();
-    var st = Place(n: 'Start (${d.name})', a: d.lat, o: d.lng);
-    final f = d.from;
-    if (f != null && hav(f.lat, f.lng, d.lat, d.lng) <= math.max(4, radius / 1000)) {
-      st = Place(n: f.name, a: f.lat, o: f.lng);
-    } else if (route != null && route!.pts.isNotEmpty) {
-      var pt = route!.pts.last;
-      for (final q in route!.pts) {
-        if (hav(q.a, q.o, d.lat, d.lng) <= 4) {
-          pt = q;
-          break;
-        }
-      }
-      st = Place(n: 'Entering ${d.name}', a: pt.a, o: pt.o);
-    }
-    start = st;
+    start = entryFor(d, route);
     selected = -1;
     rcTr.clear();
     rcPend.clear();
@@ -151,7 +137,7 @@ mixin TripsM on AppBase {
       storeTrip(t);
       if (dest == t) {
         route = t.route;
-        notifyListeners();
+        routeChanged();
       }
     }).catchError((_) {});
   }

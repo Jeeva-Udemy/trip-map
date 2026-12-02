@@ -98,6 +98,9 @@ class Shell extends StatelessWidget {
           var idx = tabs.indexOf(app.curTab);
           if (idx < 0) idx = 0;
           return Scaffold(
+            // The keyboard must not resize the page: the map is a native view, and resizing it on every
+            // frame of the keyboard animation made it flicker. The other tabs move up by the keyboard instead.
+            resizeToAvoidBottomInset: false,
             // The map is a native (platform) view. Hiding it inside an IndexedStack makes Android
             // show a stale frame (Trip tab showed the map, History showed Trip). So the map stays on
             // screen underneath, and the other tabs are drawn as an opaque page on top of it.
@@ -115,11 +118,13 @@ class Shell extends StatelessWidget {
                     enabled: idx != 0,
                     child: Material(
                       color: TG.bg,
-                      child: IndexedStack(index: idx == 0 ? 0 : idx - 1, children: [
-                        const SafeArea(child: TripTab()),
-                        const SafeArea(child: HistoryTab()),
-                        if (admin) const SafeArea(child: AdminTab()),
-                      ]),
+                      child: _KbPad(
+                        child: IndexedStack(index: idx == 0 ? 0 : idx - 1, children: [
+                          const SafeArea(child: TripTab()),
+                          const SafeArea(child: HistoryTab()),
+                          if (admin) const SafeArea(child: AdminTab()),
+                        ]),
+                      ),
                     ),
                   ),
                 ),
@@ -142,4 +147,21 @@ class Shell extends StatelessWidget {
           );
         },
       );
+}
+
+/// Moves the Trip / History / Admin pages up by the keyboard (the page itself is not resized, see Shell).
+class _KbPad extends StatelessWidget {
+  final Widget child;
+  const _KbPad({required this.child});
+  @override
+  Widget build(BuildContext context) {
+    // the body ends above the bottom bar; the keyboard covers the bar first
+    final kb = MediaQuery.viewInsetsOf(context).bottom;
+    final bar = 64 + MediaQuery.paddingOf(context).bottom;
+    final pad = kb > bar ? kb - bar : 0.0;
+    return Padding(
+      padding: EdgeInsets.only(bottom: pad),
+      child: MediaQuery.removeViewInsets(context: context, removeBottom: pad > 0, child: child),
+    );
+  }
 }

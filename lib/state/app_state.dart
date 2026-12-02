@@ -513,6 +513,39 @@ abstract class AppBase extends ChangeNotifier {
     return start == null ? 0 : hav(start!.a, start!.o, p.a, p.o);
   }
 
+  /// Where you arrive at the destination: the first point of the chosen road that comes within 4 km of it.
+  /// Each road comes in from its own side, so every route has its own entry point.
+  Place entryFor(Trip d, RouteAlt? r) {
+    final f = d.from;
+    if (f != null && hav(f.lat, f.lng, d.lat, d.lng) <= math.max(4, radius / 1000)) {
+      return Place(n: f.name, a: f.lat, o: f.lng);
+    }
+    if (r != null && r.pts.isNotEmpty) {
+      var pt = r.pts.last;
+      for (final q in r.pts) {
+        if (hav(q.a, q.o, d.lat, d.lng) <= 4) {
+          pt = q;
+          break;
+        }
+      }
+      return Place(n: 'Entering ${d.name}', a: pt.a, o: pt.o);
+    }
+    return Place(n: 'Start (${d.name})', a: d.lat, o: d.lng);
+  }
+
+  /// The road to the destination changed (another route picked, refreshed, new stops):
+  /// move the entry point to where this road arrives and rank the places again from there.
+  void routeChanged() {
+    final d = dest;
+    if (d == null) return;
+    if (start == null || start!.n != 'Chosen point') start = entryFor(d, route);
+    ek.clear();
+    ekKey = '';
+    dm.key = '';
+    selected = -1;
+    render();
+  }
+
   /// Rank by distance from the entry point (closest first). leg = straight km from the previous place.
   List<Ord> rankFromEntry(List<Place> list, Place prev) {
     final l = [...list]..sort((x, y) => entryKm(x).compareTo(entryKm(y)));
@@ -816,7 +849,8 @@ abstract class AppBase extends ChangeNotifier {
     dest!.route = TripRoute.make(alts, k);
     route = dest!.route;
     saveTrip(dest!);
-    render(); // the "on the way" places depend on which road you take
+    // the entry point, the "on the way" places and the ranking all depend on which road you take
+    routeChanged();
     toast('Route via ${route!.via.isNotEmpty ? route!.via : 'the selected roads'} · ${fmt(route!.min)}');
   }
 
@@ -830,9 +864,9 @@ abstract class AppBase extends ChangeNotifier {
       dest!.route = TripRoute.make(l, 0);
       route = dest!.route;
       saveTrip(dest!);
-      render();
+      routeChanged();
       final r = route!;
-      toast('Updated with live traffic — fastest is ${fmt(r.min)}${r.via.isNotEmpty ? ' via ${r.via}' : ''}'
+      toast('Updated with live traffic — best road is ${fmt(r.min)}${r.via.isNotEmpty ? ' via ${r.via}' : ''}'
           '${old != null && (old - r.min).abs() >= 1 ? ' (${r.min < old ? '-' : '+'}${fmt((old - r.min).abs())})' : ''}');
     } catch (_) {
       toast('Could not refresh the route right now');

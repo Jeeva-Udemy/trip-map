@@ -303,7 +303,8 @@ mixin NavM on AppBase, TripsM {
     job.then((l) {
       trk.rrBusy = false;
       if (!trk.on || l.isEmpty) return;
-      l.sort((x, y) => x.min.compareTo(y.min)); // fastest first (uses live traffic when TomTom is on)
+      // car / bike: the best road to travel comes first (Routing.rank); walking / cycling: fastest first
+      if (l.isEmpty || l.first is! RouteAlt) l.sort((x, y) => x.min.compareTo(y.min));
       final b = l.first;
       if (b.pts.length < 2) return;
       final via = b is RouteAlt && b.via.isNotEmpty ? ' via ${b.via}' : '';

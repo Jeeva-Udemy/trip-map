@@ -180,8 +180,12 @@ class RouteAlt extends Leg {
   String via;
   double delay, free;
   List<Tr> traffic;
+
+  /// Share of the distance on national / state highways and other main roads (0..1, -1 = unknown).
+  /// Used to tell the "best road" apart from the merely fastest one.
+  double major;
   RouteAlt(super.pts, super.km, super.min, super.steps,
-      {List<KmMin>? legs, this.via = '', this.delay = 0, double? free, List<Tr>? traffic, super.src})
+      {List<KmMin>? legs, this.via = '', this.delay = 0, double? free, List<Tr>? traffic, super.src, this.major = -1})
       : legs = legs ?? [],
         traffic = traffic ?? [],
         free = free ?? min;
@@ -194,6 +198,7 @@ class RouteAlt extends Leg {
         'delay': delay,
         'free': free,
         'traffic': traffic.map((t) => t.toJson()).toList(),
+        'major': major,
       };
   static RouteAlt fromJson(dynamic v) {
     final j = asMap(v);
@@ -203,7 +208,8 @@ class RouteAlt extends Leg {
         delay: toD(j['delay']),
         free: j['free'] == null ? null : toD(j['free']),
         traffic: asList(j['traffic']).map(Tr.fromJson).toList(),
-        src: toS(j['src']));
+        src: toS(j['src']),
+        major: j['major'] == null ? -1 : toD(j['major']));
   }
 }
 
@@ -214,7 +220,7 @@ class TripRoute extends RouteAlt {
   int t;
   TripRoute(RouteAlt r, this.alts, this.sel, this.t)
       : super(r.pts, r.km, r.min, r.steps,
-            legs: r.legs, via: r.via, delay: r.delay, free: r.free, traffic: r.traffic, src: r.src);
+            legs: r.legs, via: r.via, delay: r.delay, free: r.free, traffic: r.traffic, src: r.src, major: r.major);
 
   static TripRoute make(List<RouteAlt> l, int i) => TripRoute(l[i], l, i, nowMs());
 

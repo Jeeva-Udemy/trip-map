@@ -110,6 +110,13 @@ VTrip? videoTrip(AppState a, {List<LL>? back}) {
       km += touring ? _len(legs.last) : r.km;
       min += r.min;
     }
+    if ((r == null || r.pts.length < 2) && d.from != null && !touring) {
+      // no road saved for this trip yet: still make a video from home to the destination
+      stops.add(VStop(_short(home), d.from!.ll, 0));
+      stops.add(VStop(_short(d.name), LL(d.lat, d.lng), 1));
+      legs.add([d.from!.ll, LL(d.lat, d.lng)]);
+      km += havLL(d.from!.ll, LL(d.lat, d.lng));
+    }
     if (touring) {
       if (stops.isEmpty) stops.add(VStop(_short(a.start!.n), a.start!.ll, 0));
       var prev = stops.last.p;

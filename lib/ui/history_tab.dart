@@ -4,6 +4,7 @@ import '../core/util.dart';
 import '../services/net.dart';
 import 'common.dart';
 import 'trip_tab.dart';
+import 'trip_video_sheet.dart';
 
 class HistoryTab extends StatelessWidget {
   const HistoryTab({super.key});
@@ -63,8 +64,20 @@ class HistoryTab extends StatelessWidget {
                         gap(6),
                       ],
                     ),
-                    Wrap(spacing: 8, children: [
+                    Wrap(spacing: 8, runSpacing: 6, children: [
                       FilledButton(onPressed: () => a.openTrip(t), child: const Text('View on map')),
+                      // every finished trip can be made into a video (1 free, then a subscription)
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: TG.rt, foregroundColor: Colors.white),
+                        onPressed: () {
+                          a.openTrip(t);
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (context.mounted) openTripVideo(context);
+                          });
+                        },
+                        icon: const Icon(Icons.movie_creation_outlined, size: 18),
+                        label: const Text('Trip video'),
+                      ),
                       OutlinedButton(onPressed: () => a.reopenTrip(t), child: const Text('↺ Reopen')),
                       OutlinedButton(onPressed: () => a.delTrip(t), child: const Text('Delete')),
                     ]),

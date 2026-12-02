@@ -68,7 +68,7 @@ class _MapTabState extends State<MapTab> {
 
   @override
   Widget build(BuildContext context) {
-    final h = MediaQuery.of(context).size.height;
+    final h = MediaQuery.sizeOf(context).height;
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) {
@@ -92,7 +92,7 @@ class _MapTabState extends State<MapTab> {
           // right-hand buttons
           Positioned(
             right: 10,
-            top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200),
+            top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200),
             child: Column(children: [
               _round(a.trk.on ? (a.trk.follow ? Icons.navigation : Icons.my_location) : Icons.navigation_outlined,
                   a.trk.on ? (!a.trk.follow ? 'Re-center on me' : 'Stop tracking') : (a.dest != null ? 'Start live navigation' : 'Track my location'), a.trkButton,
@@ -101,17 +101,18 @@ class _MapTabState extends State<MapTab> {
               _round(Icons.add, 'Zoom in', () => mapKey.currentState?.zoomBy(1)),
               gap(8),
               _round(Icons.remove, 'Zoom out', () => mapKey.currentState?.zoomBy(-1)),
-              // the trip video is made from the road you travelled, so it appears once the trip is completed
+              // the trip video is made from the road you travelled: enabled for everyone once the trip is
+              // finished (1 free video per account, then Subscribe — checked in openTripVideo)
               if (a.dest != null && a.dest!.done) ...[
                 gap(8),
-                _round(Icons.movie_creation_outlined, 'Trip video for social media', () => openTripVideo(context)),
+                _round(Icons.movie_creation_outlined, 'Make a trip video', () => openTripVideo(context), on: true),
               ],
             ]),
           ),
           // add place
           Positioned(
             left: 10,
-            top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200),
+            top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200),
             child: FilledButton.icon(
               style: FilledButton.styleFrom(backgroundColor: TG.card, foregroundColor: TG.tx),
               onPressed: () {
@@ -130,7 +131,7 @@ class _MapTabState extends State<MapTab> {
             Positioned(
               left: 10,
               right: 60,
-              top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200) + 48,
+              top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200) + 48,
               child: Material(
                 color: TG.rt,
                 borderRadius: BorderRadius.circular(14),
@@ -162,10 +163,10 @@ class _MapTabState extends State<MapTab> {
             Positioned(
                 left: 10,
                 right: 10,
-                top: MediaQuery.of(context).padding.top + (barMin ? 70 : 200) + 48,
+                top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200) + 48,
                 child: PinBar()),
-          // the panel
-          DraggableScrollableSheet(
+          // the panel (moved up by the keyboard on its own, so the map underneath never resizes)
+          _SheetKb(child: DraggableScrollableSheet(
             controller: sheetCtl,
             initialChildSize: .16,
             minChildSize: .1,
@@ -178,7 +179,7 @@ class _MapTabState extends State<MapTab> {
               borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
               child: SheetContent(sc: sc),
             ),
-          ),
+          )),
           // search bar
           Positioned(left: 0, right: 0, top: 0, child: SafeArea(bottom: false, child: _searchBar(context))),
           ],
@@ -186,7 +187,7 @@ class _MapTabState extends State<MapTab> {
             Positioned(
                 left: 0,
                 right: 0,
-                top: MediaQuery.of(context).padding.top,
+                top: MediaQuery.paddingOf(context).top,
                 child: const LinearProgressIndicator(minHeight: 2.5)),
         ]));
       },
@@ -504,5 +505,18 @@ class _PinBarState extends State<PinBar> {
     if (a.trk.on) a.trk.follow = false;
     a.cam(CamReq(center: LL(la, lo), zoom: 16));
     a.notify();
+  }
+}
+
+/// Lifts the sliding panel above the keyboard (only the panel moves; the map stays still).
+class _SheetKb extends StatelessWidget {
+  final Widget child;
+  const _SheetKb({required this.child});
+  @override
+  Widget build(BuildContext context) {
+    final kb = MediaQuery.viewInsetsOf(context).bottom;
+    final bar = 64 + MediaQuery.paddingOf(context).bottom;
+    final pad = kb > bar ? kb - bar : 0.0;
+    return Positioned.fill(child: Padding(padding: EdgeInsets.only(bottom: pad), child: child));
   }
 }
