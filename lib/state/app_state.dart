@@ -546,16 +546,200 @@ abstract class AppBase extends ChangeNotifier {
     render();
   }
 
-  /// Rank by distance from the entry point (closest first). leg = straight km from the previous place.
+  // ---------------- road distances between the places ----------------
+  /// Road km between every pair of points (entry point + the places), keyed "a,o>a,o". Filled by [_fetchMatrix].
+  final Map<String, double> rk = {};
+  String rkKey = '';
+  int _rkFailT = 0;
+  final Map<String, List<int>> _planCache = {};
+
+  static String _ck(Place p) => '${p.a.toStringAsFixed(5)},${p.o.toStringAsFixed(5)}';
+
+  /// Road km from [a] to [b]: the road distance when known, else the straight line × 1.4 (roads wind, more so in hills).
+  double roadKm(Place a, Place b) {
+    if (a.a == b.a && a.o == b.o) return 0;
+    final v = rk['${_ck(a)}>${_ck(b)}'];
+    if (v != null) return v;
+    if (start != null && a.a == start!.a && a.o == start!.o) {
+      final e = ekKey == _ekSig() ? ek[b.key] : null;
+      if (e != null) return e;
+    }
+    return hav(a.a, a.o, b.a, b.o) * 1.4;
+  }
+
+  static String _fnv(String s) {
+    var h = 0x811c9dc5;
+    for (final c in s.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0xffffffff;
+    }
+    return h.toRadixString(16);
+  }
+
+  /// Fetch (or load the saved) road distances between the entry point and all the trip's places, once per set.
+  void _fetchMatrix() {
+    final st = start;
+    if (st == null || dest == null) return;
+    final P = [st, ...active()];
+    if (P.length < 3 || P.length > 90) return;
+    final key = P.map(_ck).join(';');
+    if (key == rkKey) return;
+    if (nowMs() - _rkFailT < 60000) return; // the last try failed a moment ago
+    rkKey = key;
+    rk.clear();
+    final ck = 'mx:${P.length}:${_fnv(key)}';
+    () async {
+      var m = asList(Store.get('r', ck));
+      if (m.isEmpty) {
+        if (!Net.online) {
+          rkKey = ''; // try again when back online
+          return;
+        }
+        try {
+          final res = await Routing.matrix(P.map((p) => p.ll).toList());
+          m = res;
+          Store.put('r', ck, res);
+        } catch (_) {
+          if (rkKey == key) rkKey = '';
+          _rkFailT = nowMs();
+          return;
+        }
+      }
+      if (rkKey != key) return;
+      for (var i = 0; i < P.length && i < m.length; i++) {
+        final row = asList(m[i]);
+        for (var j = 0; j < P.length && j < row.length; j++) {
+          if (i != j && row[j] != null) rk['${_ck(P[i])}>${_ck(P[j])}'] = toD(row[j]);
+        }
+      }
+      render(); // plan the order again with real road distances
+    }();
+  }
+
+  /// Visiting order from [prev] (the entry point, or the last place before): the order with the least total
+  /// road distance, ending wherever is best. This finishes one side before crossing to the other, never makes a
+  /// U-turn for a single place, and leaves the places that are far out for the end — less driving and fuel.
+  /// leg = straight km from the previous place.
   List<Ord> rankFromEntry(List<Place> list, Place prev) {
-    final l = [...list]..sort((x, y) => entryKm(x).compareTo(entryKm(y)));
+    final n = list.length;
+    if (n == 0) return [];
+    final nodes = [prev, ...list];
+    // the plan only changes when the places, the start or the known road distances change
+    final sig = '${nodes.map(_ck).join(';')}|${rk.length}|${ekKey == _ekSig() ? ek.length : 0}';
+    var seq = _planCache[sig];
+    if (seq == null || seq.length != n) {
+      final D = [
+        for (var i = 0; i <= n; i++) [for (var j = 0; j <= n; j++) i == j ? 0.0 : roadKm(nodes[i], nodes[j])]
+      ];
+      seq = n <= 13 ? _exactPath(D) : _bestPath(D);
+      if (_planCache.length > 12) _planCache.clear();
+      _planCache[sig] = seq;
+    }
     final res = <Ord>[];
     var cur = prev;
-    for (final p in l) {
+    for (final k in seq) {
+      final p = nodes[k];
       res.add(Ord(p, hav(cur.a, cur.o, p.a, p.o)));
       cur = p;
     }
     return res;
+  }
+
+  static double _pathCost(List<List<double>> D, List<int> seq) {
+    var c = 0.0, cur = 0;
+    for (final k in seq) {
+      c += D[cur][k];
+      cur = k;
+    }
+    return c;
+  }
+
+  /// Shortest open path from node 0 through all others (exact, Held–Karp). For up to 13 places.
+  static List<int> _exactPath(List<List<double>> D) {
+    final n = D.length - 1;
+    final full = (1 << n) - 1;
+    final dp = List<double>.filled((full + 1) * n, double.infinity);
+    final par = List<int>.filled((full + 1) * n, -1);
+    for (var j = 0; j < n; j++) {
+      dp[(1 << j) * n + j] = D[0][j + 1];
+    }
+    for (var m = 1; m <= full; m++) {
+      for (var j = 0; j < n; j++) {
+        if ((m & (1 << j)) == 0) continue;
+        final cur = dp[m * n + j];
+        if (cur == double.infinity) continue;
+        for (var k = 0; k < n; k++) {
+          if ((m & (1 << k)) != 0) continue;
+          final nm = m | (1 << k);
+          final v = cur + D[j + 1][k + 1];
+          if (v < dp[nm * n + k] - 1e-9) {
+            dp[nm * n + k] = v;
+            par[nm * n + k] = j;
+          }
+        }
+      }
+    }
+    var bj = 0;
+    for (var j = 1; j < n; j++) {
+      if (dp[full * n + j] < dp[full * n + bj]) bj = j;
+    }
+    final out = <int>[];
+    var m = full, j = bj;
+    while (j >= 0) {
+      out.add(j + 1);
+      final pj = par[m * n + j];
+      m &= ~(1 << j);
+      j = pj;
+    }
+    return out.reversed.toList();
+  }
+
+  /// Short open path for many places: nearest-neighbour start, then improved with 2-opt and Or-opt moves.
+  static List<int> _bestPath(List<List<double>> D) {
+    final n = D.length - 1;
+    final left = [for (var i = 1; i <= n; i++) i];
+    var seq = <int>[];
+    var cur = 0;
+    while (left.isNotEmpty) {
+      left.sort((x, y) => D[cur][x].compareTo(D[cur][y]));
+      cur = left.removeAt(0);
+      seq.add(cur);
+    }
+    var best = _pathCost(D, seq);
+    var better = true, guard = 0;
+    while (better && guard++ < 20) {
+      better = false;
+      // 2-opt: reverse a stretch
+      for (var i = 0; i < n - 1; i++) {
+        for (var k = i + 1; k < n; k++) {
+          final t = [...seq.sublist(0, i), ...seq.sublist(i, k + 1).reversed, ...seq.sublist(k + 1)];
+          final c = _pathCost(D, t);
+          if (c < best - 1e-6) {
+            seq = t;
+            best = c;
+            better = true;
+          }
+        }
+      }
+      // Or-opt: move a run of 1–3 places elsewhere
+      for (var len = 1; len <= 3; len++) {
+        for (var i = 0; i + len <= n; i++) {
+          final run = seq.sublist(i, i + len);
+          final rest = [...seq.sublist(0, i), ...seq.sublist(i + len)];
+          for (var at = 0; at <= rest.length; at++) {
+            if (at == i) continue;
+            final t = [...rest.sublist(0, at), ...run, ...rest.sublist(at)];
+            final c = _pathCost(D, t);
+            if (c < best - 1e-6) {
+              seq = t;
+              best = c;
+              better = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    return seq;
   }
 
   /// Places that lie along the road to the destination (before you reach the entry point),
@@ -624,7 +808,7 @@ abstract class AppBase extends ChangeNotifier {
 
   /// Visiting order:
   ///  1) the places on the road to the destination, in the order you pass them;
-  ///  2) once you reach the entry point, the rest ranked by distance from the entry point (closest first).
+  ///  2) once you reach the entry point, the rest in the order with the least road distance (see [rankFromEntry]).
   void compute() {
     tourFrom = null;
     if (start == null) {
@@ -775,6 +959,7 @@ abstract class AppBase extends ChangeNotifier {
   }
 
   void render() {
+    _fetchMatrix();
     compute();
     updDist();
     final sig = start != null && order.isNotEmpty

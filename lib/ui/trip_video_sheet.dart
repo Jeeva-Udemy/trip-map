@@ -98,16 +98,18 @@ VTrip? videoTrip(AppState a, {List<LL>? back}) {
     final vis = {for (final e in d.visitedList) e.key};
     final ord = a.order.where((o) => vis.isEmpty || vis.contains(o.p.key)).toList();
     final touring = a.start != null && ord.isNotEmpty;
+    // the road up to the entry point is driven through, it is not a stop: it is joined to the leg to the 1st place
+    var carry = <LL>[];
     if (r != null && r.pts.length > 1) {
       stops.add(VStop(_short(home), r.pts.first, 0));
       if (touring) {
-        legs.add(_outbound(a));
-        stops.add(VStop(_short(d.name), _entry(a), 1));
+        carry = _outbound(a);
+        km += _len(carry);
       } else {
         legs.add(r.pts);
         stops.add(VStop(_short(d.name), r.pts.last, 1));
+        km += r.km;
       }
-      km += touring ? _len(legs.last) : r.km;
       min += r.min;
     }
     if ((r == null || r.pts.length < 2) && d.from != null && !touring) {
@@ -119,11 +121,13 @@ VTrip? videoTrip(AppState a, {List<LL>? back}) {
     }
     if (touring) {
       if (stops.isEmpty) stops.add(VStop(_short(a.start!.n), a.start!.ll, 0));
-      var prev = stops.last.p;
+      var prev = carry.length > 1 ? carry.last : stops.last.p;
       for (final o in ord) {
         final i = a.order.indexOf(o);
         final l = a.tour != null && i >= 0 && i < a.tour!.legs.length && ord.length == a.order.length ? a.tour!.legs[i] : null;
-        legs.add(l != null && !l.straight ? l.pts : [prev, o.p.ll]);
+        final seg = l != null && !l.straight ? l.pts : [prev, o.p.ll];
+        legs.add(carry.length > 1 ? [...carry, ...seg] : seg);
+        carry = <LL>[];
         stops.add(VStop(_short(o.p.n), o.p.ll, 1));
         km += l != null && !l.straight ? l.km : havLL(prev, o.p.ll);
         if (l != null) min += l.min;

@@ -503,6 +503,25 @@ class Routing {
     }
   }
 
+  /// Road km between every pair of points (OSRM table): m[i][j] = km from P[i] to P[j], null = no road.
+  static Future<List<List<double?>>> matrix(List<LL> P) async {
+    final c = P.map((p) => '${p.o.toStringAsFixed(6)},${p.a.toStringAsFixed(6)}').join(';');
+    Object? last;
+    for (final base in rh['car']!) {
+      try {
+        final j = asMap(await Net.getJson('$base/table/v1/driving/$c?annotations=distance', ms: 25000));
+        final ds = asList(j['distances']);
+        if (ds.length != P.length) throw 'none';
+        return [
+          for (final r in ds) [for (final v in asList(r)) v == null ? null : toD(v) / 1000]
+        ];
+      } catch (e) {
+        last = e;
+      }
+    }
+    throw last ?? 'none';
+  }
+
   /// Road distances from one point to many (OSRM table): [[metres, seconds], ...]
   static Future<List<List<double?>>> table(LL src, List<LL> P) async {
     final c = [src, ...P].map((p) => '${p.o.toStringAsFixed(6)},${p.a.toStringAsFixed(6)}').join(';');
