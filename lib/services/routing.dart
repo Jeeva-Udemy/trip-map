@@ -59,8 +59,46 @@ class Routing {
     throw last ?? 'none';
   }
 
+  // ---------------- flyover / service road / lanes (like Google Maps) ----------------
+  static final _svcRe = RegExp(r'service\s*(road|lane)|frontage|slip\s*road', caseSensitive: false);
+  static final _flyRe = RegExp(r'fly\s*-?over|bridge|overpass|over\s*bridge|\bROB\b|elevated|viaduct|skyway', caseSensitive: false);
+
+  static String _norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  static const _generic = {'road', 'rd', 'street', 'st', 'main', 'salai', 'highway', 'nagar', 'lane', 'the', 'new', 'old'};
+  static Set<String> _toks(String s) =>
+      s.split(RegExp(r'[;\s,/-]+')).map(_norm).where((t) => t.length > 1 && !_generic.contains(t)).toSet();
+
+  /// What kind of road a turn puts you on. [prev] = road before the turn, [road] = road after it
+  /// (names and numbers, e.g. "NH44 Salem Main Road").
+  static String roadHint(String type, String prev, String road, {bool bridge = false}) {
+    if (_svcRe.hasMatch(road)) return 'service';
+    if (bridge || _flyRe.hasMatch(road)) return 'flyover';
+    final fork = type == 'fork' || type.contains('ramp') || type == 'exit';
+    if (!fork) return '';
+    final pr = _toks(prev), rd = _toks(road);
+    // the same road number / name goes on after the fork: you stay on the main road (usually the flyover)
+    if (pr.isNotEmpty && rd.isNotEmpty && pr.intersection(rd).isNotEmpty) return 'main';
+    // leaving the main road onto an unnamed road / exit: the service road
+    if (type == 'off ramp' || type == 'exit' || road.trim().isEmpty) return 'service';
+    return '';
+  }
+
+  /// OSRM lanes of the intersection where the turn is made.
+  static String _lanes(Map step) {
+    final ints = asList(step['intersections']);
+    if (ints.isEmpty) return '';
+    final ln = asList(asMap(ints.first)['lanes']);
+    if (ln.length < 2) return '';
+    return ln.map((x) {
+      final m = asMap(x);
+      final ind = asList(m['indications']).map(toS).where((s) => s.isNotEmpty).join('+');
+      return '${ind.isEmpty ? 'straight' : ind}${m['valid'] == true ? '*' : ''}';
+    }).join('|');
+  }
+
   static Leg legObj(Map l) {
     final pts = <LL>[], steps = <RStep>[];
+    var prevRoad = '';
     for (final t in asList(l['steps'])) {
       final tm = asMap(t);
       final co = asList(asMap(tm['geometry'])['coordinates']);
@@ -70,7 +108,10 @@ class Routing {
         pts.add(LL(toD(q[1]), toD(q[0])));
       }
       final mv = asMap(tm['maneuver']);
-      steps.add(RStep(stepTxt(tm), toD(tm['distance']), toS(mv['type']), toS(mv['modifier'])));
+      final ty = toS(mv['type']), road = '${toS(tm['ref'])} ${toS(tm['name'])}'.trim();
+      steps.add(RStep(stepTxt(tm), toD(tm['distance']), ty, toS(mv['modifier']),
+          h: roadHint(ty, prevRoad, road), ln: _lanes(tm)));
+      prevRoad = road;
     }
     return Leg(pts, toD(l['distance']) / 1000, toD(l['duration']) / 60, steps);
   }
@@ -92,6 +133,9 @@ class Routing {
           final t = I[k];
           final mv = toS(t['maneuver']);
           final nx = k + 1 < I.length ? toD(I[k + 1]['routeOffsetInMeters']) : b;
+          String rd(Map x) => '${asList(x['roadNumbers']).map(toS).join(' ')} ${toS(x['street'])}'.trim();
+          final tty = mv.contains('EXIT') || mv.contains('MOTORWAY') ? 'exit' : (mv.contains('KEEP') || mv.contains('BEAR') ? 'fork' : 'turn');
+          final hint = roadHint(tty, k > 0 ? rd(I[k - 1]) : '', rd(t));
           return RStep(
               toS(t['message']).isNotEmpty ? toS(t['message']) : mv.toLowerCase().replaceAll('_', ' '),
               math.max(0.0, nx - toD(t['routeOffsetInMeters'])),
@@ -102,7 +146,8 @@ class Routing {
                       : mv.contains('DEPART')
                           ? 'depart'
                           : 'turn',
-              ttMod(mv));
+              ttMod(mv),
+              h: hint);
         }()
     ];
   }
@@ -423,6 +468,7 @@ class Routing {
     for (final lv in asList(t['legs'])) {
       final l = asMap(lv);
       final steps = <RStep>[];
+      var prevRoad = '';
       for (final mv in asList(l['maneuvers'])) {
         final m = asMap(mv);
         final d = toD(m['length']) * 1000;
@@ -431,7 +477,11 @@ class Routing {
         if (isMajor(sn.join(' '))) maj += d;
         if (sn.isNotEmpty) names[sn.first] = (names[sn.first] ?? 0) + d;
         final ty = toI(m['type']);
-        steps.add(RStep(toS(m['instruction']), d, _vhType(ty), _vhMod(ty)));
+        // Valhalla: 18–21 = ramps / exits, 23–24 = keep right / left at a fork
+        final vty = (ty >= 18 && ty <= 21) ? 'exit' : ((ty == 23 || ty == 24) ? 'fork' : _vhType(ty));
+        final road = sn.join(' ');
+        steps.add(RStep(toS(m['instruction']), d, _vhType(ty), _vhMod(ty), h: roadHint(vty, prevRoad, road)));
+        prevRoad = road;
       }
       final sm = asMap(l['summary']);
       legs.add(Leg(_poly6(toS(l['shape'])), toD(sm['length']), toD(sm['time']) / 60, steps));

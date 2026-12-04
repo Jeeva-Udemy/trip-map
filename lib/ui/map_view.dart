@@ -11,6 +11,7 @@ import '../core/config.dart';
 import '../core/models.dart';
 import '../core/store.dart';
 import '../core/util.dart';
+import '../services/friends.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
 import '../state/app_state.dart';
@@ -35,8 +36,19 @@ class TgMapState extends State<TgMap> {
   Offset? _down;
   double _moved = 0;
 
-  String _key() =>
-      '${MapStyle.lyr()}|${Net.prov()}|${MapStyle.traffic()}|${TG.light}|${Net.ttTiles()}|${Net.ttOn()}';
+  String _key() => '${MapStyle.lyr()}|${Net.prov()}|${MapStyle.traffic()}|${MapStyle.key(TG.light)}|${Net.ttTiles()}|${Net.ttOn()}';
+
+  /// Where the camera was: a re-created map (new style, internet lost / back) opens here
+  /// instead of zoomed out over the whole country.
+  static CameraPosition? _lastCam;
+
+  void _saveCam() {
+    final cp = c?.cameraPosition;
+    if (cp != null && cp.zoom > 1) {
+      _lastCam = cp;
+      app.camZoom = cp.zoom;
+    }
+  }
 
   @override
   void initState() {
@@ -44,6 +56,7 @@ class TgMapState extends State<TgMap> {
     styleKey = _key();
     style = MapStyle.build(light: TG.light);
     app.addListener(_changed);
+    Friends.i.addListener(_changed);
     app.camReq.addListener(_cam);
     Net.ttChanged.addListener(_restyle);
     Net.onlineChanges.addListener(_restyle);
@@ -52,6 +65,7 @@ class TgMapState extends State<TgMap> {
   @override
   void dispose() {
     app.removeListener(_changed);
+    Friends.i.removeListener(_changed);
     app.camReq.removeListener(_cam);
     Net.ttChanged.removeListener(_restyle);
     Net.onlineChanges.removeListener(_restyle);
@@ -64,6 +78,7 @@ class TgMapState extends State<TgMap> {
     final k = _key();
     if (k == styleKey) return;
     styleKey = k;
+    _saveCam();
     ready = false;
     _sent.clear();
     setState(() => style = MapStyle.build(light: TG.light));
@@ -154,8 +169,8 @@ class TgMapState extends State<TgMap> {
               textField: ['get', 'lbl'],
               textFont: Cfg.fontRegular,
               textSize: 11.5,
-              textColor: TG.light ? '#18221c' : '#f4f1ea',
-              textHaloColor: TG.light ? '#f4f0e6' : '#08100c',
+              textColor: MapStyle.darkBase(TG.light) ? '#f4f1ea' : '#18221c',
+              textHaloColor: MapStyle.darkBase(TG.light) ? '#08100c' : '#f4f0e6',
               textHaloWidth: 2,
               textOpacity: ['get', 'lop'],
               textVariableAnchor: ['left', 'right', 'top', 'bottom'],
@@ -192,6 +207,8 @@ class TgMapState extends State<TgMap> {
               iconIgnorePlacement: true));
       ready = true;
       _sync();
+      // the map was re-created while following you: zoom back in on you
+      if (app.trk.on && app.trk.follow) Future.microtask(app.recentre);
     } catch (_) {}
   }
 
@@ -250,11 +267,15 @@ class TgMapState extends State<TgMap> {
     final zoom = m.cameraPosition?.zoom ?? 5;
     final nd = a.nDays();
     bool offDay(int i) => a.dayF >= 0 && i < a.order.length && a.order[i].day != a.dayF;
+    // live navigation: only the road being followed (no other routes), the part behind you in grey
+    final nav = a.navOn && a.trk.on;
+    final navLeg = nav ? a.trk.navLeg : null;
+    final trip = a.tripMode;
     if (a.start != null) {
       final dim = a.legs.isNotEmpty;
       final r = a.route;
-      if (r != null && r.pts.length > 1) {
-        final al = r.alts.length > 1 ? r.alts : null;
+      if (r != null && r.pts.length > 1 && (!nav || navLeg == null || identical(navLeg, r))) {
+        final al = r.alts.length > 1 && !nav ? r.alts : null;
         if (al != null) {
           for (var k = 0; k < al.length; k++) {
             if (k == r.sel) continue;
@@ -272,7 +293,12 @@ class TgMapState extends State<TgMap> {
             }
           }
         }
-        pts.add(_pt(r.pts.first, {'r': 11, 'c': _rt, 'sw': 2, 'num': 'A', 'z': 5}));
+        if (!nav) pts.add(_pt(r.pts.first, {'r': 11, 'c': _rt, 'sw': 2, 'num': 'A', 'z': 5}));
+        if (!trip) {
+          // Trip Mode off: the destination itself, like Google Maps
+          final dn = a.dest?.name ?? '';
+          pts.add(_pt(r.pts.last, {'r': 10, 'c': '#d93025', 'sw': 3, 'z': 6, if (dn.isNotEmpty) 'lbl': dn}));
+        }
         final stops = a.dest?.stops ?? [];
         for (var i = 0; i < stops.length; i++) {
           pts.add(_pt(stops[i].ll, {'r': 11, 'c': '#ffffff', 'sc': _rt, 'sw': 3, 'num': String.fromCharCode(66 + i), 'tc': _rt, 'z': 5}));
@@ -289,7 +315,7 @@ class TgMapState extends State<TgMap> {
           }
         }
       }
-      final t = a.tour;
+      final t = trip ? a.tour : null;
       if (t != null) {
         for (final pass in [true, false]) {
           for (var i = 0; i < t.legs.length; i++) {
@@ -313,9 +339,14 @@ class TgMapState extends State<TgMap> {
         lines.add(_line(g.pts, g.c, g.dash ? 3.5 : 6, 1, dash: g.dash, cas: !g.dash, z: 6));
       }
       if (a.trk.on && a.trk.rr != null) {
-        lines.add(_line(a.trk.rr!.p.pts, _rt, 5, 1, cas: true, z: 7));
+        lines.add(_line(a.trk.rr!.p.pts, _rt, nav ? 7 : 5, 1, cas: true, z: 7));
       }
-      pts.add(_pt(a.start!.ll, {'r': 8, 'c': '#ffffff', 'sc': _rt, 'sw': 4, 'z': 6}));
+      // the road already driven: grey, drawn over the blue (like Google Maps)
+      if (navLeg != null) {
+        final done = _travelled(navLeg, a.trk.navS);
+        if (done.length > 1) lines.add(_line(done, MapStyle.darkBase(TG.light) ? '#5f6b7a' : '#9aa0a6', nav ? 7 : 5, .95, z: 8));
+      }
+      if (trip) pts.add(_pt(a.start!.ll, {'r': 8, 'c': '#ffffff', 'sc': _rt, 'sw': 4, 'z': 6}));
       final mk = '#${TG.mk.toARGB32().toRadixString(16).substring(2)}';
       for (var i = 0; i < a.order.length; i++) {
         final o = a.order[i];
@@ -333,6 +364,25 @@ class TgMapState extends State<TgMap> {
           'z': i == a.selected ? 20 : 10,
           'kind': 'place',
           'i': i,
+        }));
+      }
+    }
+    // friends sharing their location (👥)
+    final fr = Friends.i;
+    if (fr.show) {
+      final rt = fr.route;
+      if (rt != null && rt.pts.length > 1) lines.add(_line(rt.pts, '#8e24aa', 5, .95, cas: true, z: 9));
+      for (final m in fr.members) {
+        if (m.me || !m.hasPos) continue;
+        final on = m.active;
+        pts.add(_pt(m.ll, {
+          'r': 13,
+          'c': on ? '#8e24aa' : '#9e9e9e',
+          'sw': 3,
+          'num': m.short.isNotEmpty ? m.short[0].toUpperCase() : '?',
+          'lbl': on ? m.short : '${m.short} (last seen)',
+          'op': on ? 1 : .6,
+          'z': 35,
         }));
       }
     }
@@ -379,6 +429,25 @@ class TgMapState extends State<TgMap> {
         _sent[e.key] = sig;
       } catch (_) {}
     }
+  }
+
+  /// The first [s] metres of [p] (the part of the road you have already driven).
+  static List<LL> _travelled(Leg p, double s) {
+    final cum = p.cum;
+    if (cum == null || cum.length != p.pts.length || s <= 0) return const [];
+    final out = <LL>[p.pts.first];
+    for (var i = 1; i < p.pts.length; i++) {
+      if (cum[i] <= s) {
+        out.add(p.pts[i]);
+        continue;
+      }
+      final seg = cum[i] - cum[i - 1];
+      final t = seg > 0 ? (s - cum[i - 1]) / seg : 0.0;
+      final a0 = p.pts[i - 1], b0 = p.pts[i];
+      out.add(LL(a0.a + (b0.a - a0.a) * t, a0.o + (b0.o - a0.o) * t));
+      break;
+    }
+    return out;
   }
 
   /// What each map source currently shows (cleared when the style reloads).
@@ -505,7 +574,7 @@ class TgMapState extends State<TgMap> {
       child: MapLibreMap(
         key: ValueKey(styleKey),
         styleString: style,
-        initialCameraPosition: const CameraPosition(target: LatLng(22.5, 79), zoom: 3.8),
+        initialCameraPosition: _lastCam ?? const CameraPosition(target: LatLng(22.5, 79), zoom: 3.8),
         trackCameraPosition: true,
         featureTapsTriggersMapClick: true,
         compassEnabled: true,
@@ -516,6 +585,7 @@ class TgMapState extends State<TgMap> {
         onStyleLoadedCallback: _onStyle,
         onMapClick: _onClick,
         onCameraIdle: () {
+          _saveCam();
           if (app.trk.on || app.pinPt != null) _sync();
         },
       ),

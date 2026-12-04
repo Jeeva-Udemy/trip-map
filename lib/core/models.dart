@@ -104,11 +104,19 @@ class Place {
 class RStep {
   String x, y, m;
   double d;
-  RStep(this.x, this.d, this.y, this.m);
-  Map<String, dynamic> toJson() => {'x': x, 'd': d, 'y': y, 'm': m};
+
+  /// Which kind of road this turn puts you on, like Google Maps: 'flyover' (bridge / flyover),
+  /// 'service' (service road / exit), 'main' (stay on the main road at a fork) or '' (nothing special).
+  String h;
+
+  /// Lanes at this turn, left to right, '|' separated: each lane's arrows joined by '+', '*' = a lane you can use
+  /// (e.g. "left|straight*|straight+right*"). Empty when the router doesn't know.
+  String ln;
+  RStep(this.x, this.d, this.y, this.m, {this.h = '', this.ln = ''});
+  Map<String, dynamic> toJson() => {'x': x, 'd': d, 'y': y, 'm': m, if (h.isNotEmpty) 'h': h, if (ln.isNotEmpty) 'ln': ln};
   static RStep fromJson(dynamic v) {
     final j = asMap(v);
-    return RStep(toS(j['x']), toD(j['d']), toS(j['y']), toS(j['m']));
+    return RStep(toS(j['x']), toD(j['d']), toS(j['y']), toS(j['m']), h: toS(j['h']), ln: toS(j['ln']));
   }
 }
 

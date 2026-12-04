@@ -10,6 +10,48 @@ class NavOverlay extends StatelessWidget {
 
   static const _green = Color(0xFF0B8043), _amber = Color(0xFFB06000);
 
+  /// "Keep left · Take the flyover" — which road to take at the next fork.
+  static String hintText(String h, String mod) {
+    final side = mod.contains('left') ? 'Keep left' : (mod.contains('right') ? 'Keep right' : '');
+    final what = const {
+          'flyover': '🌉 Take the flyover / bridge',
+          'service': '🛣️ Take the service road',
+          'main': '⬆️ Stay on the main road',
+        }[h] ??
+        '';
+    return side.isNotEmpty && what.isNotEmpty ? '$side · $what' : what;
+  }
+
+  static const _laneArw = {
+    'left': '↰',
+    'sharp left': '↰',
+    'slight left': '↖',
+    'straight': '↑',
+    'none': '↑',
+    'slight right': '↗',
+    'right': '↱',
+    'sharp right': '↱',
+    'uturn': '⤸',
+  };
+
+  /// Lane arrows: the lanes you can use are white, the others faded.
+  static Widget _lanes(String s) {
+    final ls = s.split('|');
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      for (var i = 0; i < ls.length; i++) ...[
+        if (i > 0) Container(width: 1, height: 26, color: Colors.white24, margin: const EdgeInsets.symmetric(horizontal: 4)),
+        Text(
+          ls[i].replaceAll('*', '').split('+').map((x) => _laneArw[x] ?? '↑').toSet().join(),
+          style: TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.w700,
+              height: 1.1,
+              color: ls[i].endsWith('*') ? Colors.white : Colors.white.withValues(alpha: .35)),
+        ),
+      ],
+    ]);
+  }
+
   String _clock(DateTime t) {
     final h = t.hour % 12 == 0 ? 12 : t.hour % 12;
     return '$h:${t.minute.toString().padLeft(2, '0')} ${t.hour < 12 ? 'am' : 'pm'}';
@@ -57,6 +99,22 @@ class NavOverlay extends StatelessWidget {
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600)),
+                        // flyover / service road + lanes (like Google Maps)
+                        if (hasTurn && (t.navHint.isNotEmpty || t.navLanes.isNotEmpty))
+                          Container(
+                            margin: const EdgeInsets.only(top: 8),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(10)),
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                              if (t.navLanes.isNotEmpty) _lanes(t.navLanes),
+                              if (t.navHint.isNotEmpty)
+                                Padding(
+                                  padding: EdgeInsets.only(top: t.navLanes.isNotEmpty ? 4 : 0),
+                                  child: Text(hintText(t.navHint, t.navMod),
+                                      style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
+                                ),
+                            ]),
+                          ),
                       ]),
                     ),
                   ]),
@@ -83,7 +141,7 @@ class NavOverlay extends StatelessWidget {
           if (!t.follow && !waiting)
             FilledButton.icon(
               style: FilledButton.styleFrom(backgroundColor: TG.card, foregroundColor: TG.rt, elevation: 6),
-              onPressed: a.trkButton, // not following → re-centre on you
+              onPressed: a.recentre, // follow you again, zoomed in
               icon: const Icon(Icons.navigation),
               label: const Text('Re-centre'),
             ),

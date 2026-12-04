@@ -111,6 +111,26 @@ mixin NavM on AppBase, TripsM {
     notifyListeners();
   }
 
+  /// While following you, keep the zoom you chose — unless the map is zoomed far out
+  /// (e.g. the map was re-created when the internet dropped): then zoom back in.
+  bool get _keepZoom => trk.got && camZoom >= 12;
+
+  /// Re-centre: follow you again, zoomed in (and turned to the road ahead while navigating).
+  void recentre() {
+    trk.follow = true;
+    final d = trk.disp ?? trk.pos;
+    if (d != null) {
+      final navigating = navOn || (trk.banner1.isNotEmpty && navTarget() != null);
+      if (navigating) {
+        trk.rotated = d.h != null;
+        cam(CamReq(center: LL(d.a, d.o), zoom: 17, bearing: d.h ?? 0, tilt: d.h != null ? 45 : 0));
+      } else {
+        cam(CamReq(center: LL(d.a, d.o), zoom: math.max(16.0, camZoom)));
+      }
+    }
+    notifyListeners();
+  }
+
   /// Show the whole route while navigating; the 🎯 button goes back to following you.
   void navOverview() {
     trk.follow = false;
@@ -181,9 +201,8 @@ mixin NavM on AppBase, TripsM {
       }
       startTrk();
     } else if (!trk.follow) {
-      trk.follow = true;
-      final d = trk.disp;
-      if (d != null) cam(CamReq(center: LL(d.a, d.o)));
+      recentre();
+      return;
     } else {
       navOn ? exitNavigation() : stopTrk();
     }
@@ -250,7 +269,23 @@ mixin NavM on AppBase, TripsM {
           ? '⟳'
           : (_arw[t.m] ?? '↑');
 
+  /// Trip Mode on/off (the switch on the map).
+  void setTripMode(bool v) {
+    if (v == tripMode) return;
+    tripMode = v;
+    Store.lsSet('tripMode', v ? null : 'off');
+    trk.rr = null;
+    selected = -1;
+    closeDetail();
+    render();
+    if (route != null) fitRoute();
+    toast(v
+        ? '🧭 Trip Mode on: places to visit, best visiting order and entry point'
+        : '📍 Trip Mode off: just the road from your start to ${dest?.name ?? 'the destination'}');
+  }
+
   Place? navTarget() {
+    if (!tripMode) return curTo ?? destPlace();
     final n = nextIdx();
     return curTo ?? (n >= 0 ? order[n].p : null);
   }
@@ -270,7 +305,7 @@ mixin NavM on AppBase, TripsM {
     if (route != null && dest != null && route!.pts.length > 1) {
       c.add((
         p: route!,
-        to: Place(n: start != null ? start!.n : dest!.name, a: dest!.lat, o: dest!.lng),
+        to: !tripMode ? destPlace()! : Place(n: start != null ? start!.n : dest!.name, a: dest!.lat, o: dest!.lng),
         steps: route!.steps,
         min: route!.min
       ));
@@ -347,8 +382,15 @@ mixin NavM on AppBase, TripsM {
     } else {
       trk.offN++;
     }
+    trk.navLeg = null;
+    trk.navHint = '';
+    trk.navLanes = '';
+    trk.navMod = '';
     if (best != null && onRoute) {
       final c = best.c, r = best.r, p = c.p;
+      trk
+        ..navLeg = p
+        ..navS = r.s;
       if (r.d < 30) trk.disp = (a: r.a, o: r.o, acc: pos.acc, h: pos.h);
       final rem = math.max(0.0, p.len - r.s);
       var sum = 0.0;
@@ -378,6 +420,13 @@ mixin NavM on AppBase, TripsM {
         ..navIn = nx != null ? dist(nd) : ''
         ..navTo = c.to.n
         ..remKm = rem / 1000;
+      // flyover / service road and lanes: shown from 1.5 km before the turn
+      if (nx != null && nd < 1500) {
+        trk
+          ..navHint = nx.h
+          ..navLanes = nx.ln
+          ..navMod = nx.m;
+      }
       // every 5 minutes: is there a faster way now (traffic changed)?
       if (Net.online && trk.remMin > 10 && nowMs() - trk.fastT > 300000) {
         trk.fastT = nowMs();
@@ -432,6 +481,7 @@ mixin NavM on AppBase, TripsM {
     trk.pos = (a: c.latitude, o: c.longitude, acc: c.accuracy > 0 ? c.accuracy : 30.0, h: h);
     trk.spd = c.speed.isNaN || c.speed < 0 ? 0.0 : c.speed;
     gpsPos = Pt('My location', c.latitude, c.longitude);
+    Friends.i.gps(c.latitude, c.longitude);
     recTrack(c);
     navUpdate();
     updDist();
@@ -441,13 +491,13 @@ mixin NavM on AppBase, TripsM {
       if (navigating && d.h != null) {
         // like Google Maps: the map turns so the road ahead is "up", tilted a little
         trk.rotated = true;
-        cam(CamReq(center: LL(d.a, d.o), zoom: trk.got ? null : 17, bearing: d.h, tilt: 45));
+        cam(CamReq(center: LL(d.a, d.o), zoom: _keepZoom ? null : 17, bearing: d.h, tilt: 45));
       } else {
         if (trk.rotated && !navigating) {
           trk.rotated = false;
-          cam(CamReq(center: LL(d.a, d.o), zoom: trk.got ? null : 15.5, bearing: 0, tilt: 0));
+          cam(CamReq(center: LL(d.a, d.o), zoom: _keepZoom ? null : 15.5, bearing: 0, tilt: 0));
         } else {
-          cam(CamReq(center: LL(d.a, d.o), zoom: trk.got ? null : 15.5));
+          cam(CamReq(center: LL(d.a, d.o), zoom: _keepZoom ? null : 15.5));
         }
       }
     }

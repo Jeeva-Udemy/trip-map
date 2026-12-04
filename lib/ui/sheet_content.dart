@@ -33,6 +33,16 @@ class SheetContent extends StatelessWidget {
               DetailView()
             else ...[
               if (a.dest?.from != null && a.route != null && a.route!.pts.isNotEmpty) RoutesPanel(),
+              if (!a.tripMode && a.dest != null) ...[
+                // Trip Mode off: just the road, like Google Maps
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(children: [
+                    Expanded(child: mu('Trip Mode is off — showing only the road to ${a.dest!.name}. Turn it on for places to visit.')),
+                    TextButton(onPressed: () => a.setTripMode(true), child: const Text('Turn on')),
+                  ]),
+                ),
+              ] else ...[
               DayBar(),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
@@ -51,6 +61,7 @@ class SheetContent extends StatelessWidget {
               if (a.tab == 'todo') TodoList(),
               if (a.tab == 'done') VisitedList(),
               if (a.tab == 'pick') PickList(),
+              ],
             ],
           ]);
         },

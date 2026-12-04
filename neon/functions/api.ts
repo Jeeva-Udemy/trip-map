@@ -557,6 +557,73 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       return { ok: true, users: rows.map(camel) };
     }
 
+    // ------------------------------------------------ friends' locations (groups of up to 10)
+    case 'fgList': {
+      const { rows } = await q(`select g.code, g.name, g.owner = $1 as owner,
+          (select count(*) from friend_members x where x.code = g.code)::int as n
+        from friend_groups g join friend_members m on m.code = g.code and m.email = $1 order by m.joined`, [u.email]);
+      return { ok: true, groups: rows };
+    }
+
+    case 'fgCreate': {
+      const mine = (await q('select count(*)::int as n from friend_groups where owner=$1', [u.email])).rows[0].n;
+      if (mine >= 10) throw 'You can make up to 10 groups.';
+      const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I: easy to read out
+      let code = '';
+      for (let t = 0; t < 8; t++) {
+        code = Array.from({ length: 6 }, () => abc[Math.floor(Math.random() * abc.length)]).join('');
+        if (!(await q('select 1 from friend_groups where code=$1', [code])).rowCount) break;
+      }
+      await q('insert into friend_groups (code, name, owner) values ($1, $2, $3)', [code, str(b.name, 60) || 'My group', u.email]);
+      await q('insert into friend_members (code, email, name) values ($1, $2, $3)', [code, u.email, str(b.me, 80)]);
+      return { ok: true, code };
+    }
+
+    case 'fgJoin': {
+      const code = str(b.code, 12).toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!(await q('select 1 from friend_groups where code=$1', [code])).rowCount) throw 'No group with this ID. Check it and try again.';
+      const already = !!(await q('select 1 from friend_members where code=$1 and email=$2', [code, u.email])).rowCount;
+      const n = (await q('select count(*)::int as n from friend_members where code=$1', [code])).rows[0].n;
+      if (!already && n >= 10) throw 'This group is full (10 people).';
+      const sharing = !!(await q('select 1 from friend_members where email=$1 and sharing', [u.email])).rowCount;
+      await q(`insert into friend_members (code, email, name, sharing) values ($1, $2, $3, $4)
+        on conflict (code, email) do update set name = coalesce(nullif($3, ''), friend_members.name)`, [code, u.email, str(b.me, 80), sharing]);
+      return { ok: true, code };
+    }
+
+    case 'fgLeave': {
+      const code = str(b.code, 12);
+      await q('delete from friend_members where code=$1 and email=$2', [code, u.email]);
+      // the last one out removes the group
+      await q('delete from friend_groups g where code=$1 and not exists (select 1 from friend_members m where m.code=g.code)', [code]);
+      return { ok: true };
+    }
+
+    case 'fgPut': { // my location, to all my groups (on=false: stop sharing)
+      if (!b.on) {
+        await q('update friend_members set sharing=false, lat=null, lng=null, at=null where email=$1', [u.email]);
+        return { ok: true };
+      }
+      const lat = num(b.lat), lng = num(b.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw 'Bad location.';
+      const h = num(b.h), spd = num(b.spd), acc = num(b.acc);
+      await q(`update friend_members set sharing=true, lat=$2, lng=$3, acc=$4, heading=$5, speed=$6, at=now() where email=$1`,
+        [u.email, lat, lng, Number.isFinite(acc) ? acc : null, Number.isFinite(h) ? h : null, Number.isFinite(spd) ? spd : null]);
+      return { ok: true };
+    }
+
+    case 'fgLocs': { // the group's members; locations only for those sharing in the last hour
+      const code = str(b.code, 12);
+      if (!(await q('select 1 from friend_members where code=$1 and email=$2', [code, u.email])).rowCount) throw 'You are not in this group.';
+      const { rows } = await q(`select email, name,
+          case when sharing and at > now() - interval '1 hour' then lat end as lat,
+          case when sharing and at > now() - interval '1 hour' then lng end as lng,
+          acc, heading as h, speed as spd,
+          case when sharing and at > now() - interval '1 hour' then (extract(epoch from at) * 1000)::bigint else 0 end as at
+        from friend_members where code=$1 order by joined`, [code]);
+      return { ok: true, members: rows.map((r) => ({ ...r, at: Number(r.at) || 0 })) };
+    }
+
     case 'videoFreeSet': { // admin: give / take away free video access
       needAdmin(u);
       const email = str(b.email, 200).trim().toLowerCase();

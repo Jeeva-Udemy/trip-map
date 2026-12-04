@@ -3,6 +3,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import 'services/auth.dart';
 import 'services/autocomplete.dart';
+import 'services/friends.dart';
 import 'services/net.dart';
 import 'core/store.dart';
 import 'ui/admin_tab.dart';
@@ -66,6 +67,7 @@ class _TourGuideAppState extends State<TourGuideApp> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       app.initRegion();
+      Friends.i.resume(); // keep sharing your location if it was left on
       if (!Net.online) app.say('You are offline. Open a trip from the Trip tab, or a saved destination from ⋯ → Saved offline.');
     });
   }

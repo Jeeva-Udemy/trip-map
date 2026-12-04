@@ -4,7 +4,10 @@ import '../core/config.dart';
 import '../core/store.dart';
 import 'net.dart';
 
-/// Map pictures: the same tile layers as the web app (Esri, or TomTom when a key is set).
+/// Map pictures.
+///  - 'map' (default): a clean vector map drawn by the app (OpenFreeMap / OpenStreetMap data, free, no key),
+///    light like Google Maps by day, dark navy like a car screen at night; Esri street map when offline.
+///  - 'classic': the Esri street map. 'sat' / 'hyb': satellite photos (Esri), or TomTom when chosen.
 class MapStyle {
   static const _e = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
   static const esri = {
@@ -22,12 +25,38 @@ class MapStyle {
 
   static String lyr() {
     final v = Store.ls('lyr')?.toString();
-    return v == 'map' || v == 'hyb' || v == 'sat' ? v! : 'map'; // default: Map
+    return v == 'map' || v == 'hyb' || v == 'sat' || v == 'classic' ? v! : 'map'; // default: Map
   }
+
+  /// Map colours: 'auto' (follows the app's Day / Night theme), 'light' or 'dark'.
+  static String theme() {
+    final v = Store.ls('mapTheme')?.toString();
+    return v == 'light' || v == 'dark' ? v! : 'auto';
+  }
+
+  static void setTheme(String v) => Store.lsSet('mapTheme', v == 'auto' ? null : v);
+
+  /// Dark map? [appLight] = the app's Day theme.
+  static bool dark(bool appLight) => theme() == 'dark' || (theme() == 'auto' && !appLight);
+
+  /// Is the map picture dark (for label colours on top of it)? Satellite photos count as dark.
+  static bool darkBase(bool appLight) {
+    final l = lyr();
+    if (l == 'sat' || l == 'hyb') return true;
+    if (vector() || Net.ttTiles()) return dark(appLight);
+    return false; // Esri street map is always light
+  }
+
+  /// The vector map needs the internet; offline the saved Esri street map is shown instead.
+  static bool vector() => lyr() == 'map' && !Net.ttTiles() && Net.online;
+
+  /// Changes when the map has to be drawn again (map colours, vector ↔ offline street map).
+  static String key(bool appLight) => '${dark(appLight)}|${vector()}';
 
   static bool traffic() => Store.ls('traffic') != null;
 
-  static List<String> tiles(String l, bool light, {bool forOffline = false}) {
+  static List<String> tiles(String l0, bool light, {bool forOffline = false}) {
+    final l = l0 == 'classic' ? 'map' : l0;
     if (!forOffline && Net.ttTiles()) {
       final t = '${Net.ttBase()}map/1/tile/';
       final st = light ? 'main' : 'night';
@@ -48,8 +77,10 @@ class MapStyle {
     return 17; // street map
   }
 
-  static String attribution(String l) {
-    if (Net.ttTiles()) return l == 'map' ? 'Map © TomTom' : 'Imagery and labels © TomTom';
+  static String attribution(String l0) {
+    if (Net.ttTiles()) return l0 == 'map' || l0 == 'classic' ? 'Map © TomTom' : 'Imagery and labels © TomTom';
+    if (l0 == 'map' && vector()) return '© OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors';
+    final l = l0 == 'classic' ? 'map' : l0;
     return {
       'map': 'Map © Esri, HERE, Garmin, OpenStreetMap contributors',
       'sat': 'Imagery © Esri, Maxar, Earthstar Geographics · Names © Esri',
@@ -60,13 +91,15 @@ class MapStyle {
   /// MapLibre style JSON with raster layers + fonts for the app's own labels.
   static String build({required bool light, bool forOffline = false}) {
     final l = lyr();
-    final t = tiles(l, light, forOffline: forOffline);
+    final dk = dark(light);
+    if (!forOffline && vector()) return jsonEncode(_vector(dk));
+    final t = tiles(l, !dk, forOffline: forOffline);
     final sources = <String, dynamic>{};
     final layers = <Map<String, dynamic>>[
       {
         'id': 'bg',
         'type': 'background',
-        'paint': {'background-color': light ? '#e7e2d4' : '#0d1611'}
+        'paint': {'background-color': !dk ? '#e7e2d4' : '#0d1611'}
       }
     ];
     for (var i = 0; i < t.length; i++) {
@@ -84,5 +117,151 @@ class MapStyle {
       layers.add({'id': 'traffic', 'type': 'raster', 'source': 'traffic'});
     }
     return jsonEncode({'version': 8, 'glyphs': Cfg.glyphs, 'sources': sources, 'layers': layers});
+  }
+
+  // ---------------------------------------------------------------- the app's own vector map
+  static const _omt = 'https://tiles.openfreemap.org/planet';
+
+  static List<dynamic> _w(List<num> zw) => [
+        'interpolate',
+        ['exponential', 1.5],
+        ['zoom'],
+        ...zw
+      ];
+  static List<dynamic> _cls(List<String> c) => [
+        'match',
+        ['get', 'class'],
+        c,
+        true,
+        false
+      ];
+  static const _name = [
+    'coalesce',
+    ['get', 'name:en'],
+    ['get', 'name:latin'],
+    ['get', 'name']
+  ];
+
+  /// Light (Google-Maps-like) or dark (navy, like a car screen) map from OpenStreetMap vector tiles.
+  /// Bridges / flyovers get a darker outline so you can tell them from the service road beside them.
+  static Map<String, dynamic> _vector(bool dark) {
+    final c = dark
+        ? {
+            'bg': '#0b1424', 'res': '#0f1a2d', 'park': '#0f2622', 'wood': '#0e231f', 'water': '#0a2742',
+            'bld': '#15223a', 'minor': '#22385a', 'minorC': '#0b1424', 'major': '#2e4c7a', 'majorC': '#0b1424',
+            'hw': '#3d68a8', 'hwC': '#0b1424', 'bridgeC': '#8fb3ea', 'rail': '#2a3a55', 'lbl': '#9db3d6',
+            'halo': '#0b1424', 'place': '#d3def0', 'bnd': '#3b4a66'
+          }
+        : {
+            'bg': '#f3f1ec', 'res': '#eceae4', 'park': '#cfe8c8', 'wood': '#c3e0b9', 'water': '#a8d4f5',
+            'bld': '#e2dfd8', 'minor': '#ffffff', 'minorC': '#d9d6cf', 'major': '#ffffff', 'majorC': '#c4c0b8',
+            'hw': '#fcd58e', 'hwC': '#e0a64a', 'bridgeC': '#7d7a74', 'rail': '#c2bfb8', 'lbl': '#5f6368',
+            'halo': '#ffffff', 'place': '#3c4043', 'bnd': '#a49fb8'
+          };
+    final layers = <Map<String, dynamic>>[
+      {'id': 'bg', 'type': 'background', 'paint': {'background-color': c['bg']}},
+      {
+        'id': 'landuse-res', 'type': 'fill', 'source': 'omt', 'source-layer': 'landuse',
+        'filter': _cls(['residential', 'suburb', 'neighbourhood']), 'paint': {'fill-color': c['res']}
+      },
+      {
+        'id': 'wood', 'type': 'fill', 'source': 'omt', 'source-layer': 'landcover',
+        'filter': _cls(['wood', 'forest']), 'paint': {'fill-color': c['wood'], 'fill-opacity': .8}
+      },
+      {
+        'id': 'grass', 'type': 'fill', 'source': 'omt', 'source-layer': 'landcover',
+        'filter': _cls(['grass', 'farmland', 'scrub']), 'paint': {'fill-color': c['park'], 'fill-opacity': .45}
+      },
+      {'id': 'park', 'type': 'fill', 'source': 'omt', 'source-layer': 'park', 'paint': {'fill-color': c['park']}},
+      {'id': 'water', 'type': 'fill', 'source': 'omt', 'source-layer': 'water', 'paint': {'fill-color': c['water']}},
+      {
+        'id': 'waterway', 'type': 'line', 'source': 'omt', 'source-layer': 'waterway',
+        'paint': {'line-color': c['water'], 'line-width': _w([8, .5, 14, 2, 18, 5])}
+      },
+      {
+        'id': 'building', 'type': 'fill', 'source': 'omt', 'source-layer': 'building', 'minzoom': 14,
+        'paint': {'fill-color': c['bld'], 'fill-opacity': .9}
+      },
+      {
+        'id': 'rail', 'type': 'line', 'source': 'omt', 'source-layer': 'transportation', 'minzoom': 10,
+        'filter': _cls(['rail', 'transit']),
+        'paint': {'line-color': c['rail'], 'line-width': _w([10, .6, 16, 2]), 'line-dasharray': [3, 2]}
+      },
+      {
+        'id': 'boundary', 'type': 'line', 'source': 'omt', 'source-layer': 'boundary',
+        'filter': ['<=', ['get', 'admin_level'], 4],
+        'paint': {'line-color': c['bnd'], 'line-width': 1, 'line-dasharray': [3, 2]}
+      },
+    ];
+    // roads: outline then fill, minor → major → highways; bridges / flyovers again on top with a dark outline
+    const groups = [
+      ('minor', ['minor', 'service', 'track'], 12, [12, .5, 14, 2.2, 16, 6, 18, 16], [12, 1, 14, 3.6, 16, 8, 18, 19]),
+      ('major', ['primary', 'secondary', 'tertiary'], 7, [8, .5, 10, 1.2, 12, 2.6, 14, 5, 16, 10, 18, 22],
+          [8, 1, 10, 2, 12, 4, 14, 7, 16, 13, 18, 26]),
+      ('hw', ['motorway', 'trunk'], 4, [5, .7, 8, 1.6, 10, 2.6, 12, 4, 14, 7, 16, 13, 18, 26],
+          [5, 1, 8, 2.6, 10, 3.8, 12, 5.6, 14, 9.5, 16, 16.5, 18, 30]),
+    ];
+    for (final bridge in [false, true]) {
+      final bf = bridge ? ['==', ['get', 'brunnel'], 'bridge'] : ['!=', ['get', 'brunnel'], 'bridge'];
+      for (final g in groups) {
+        final f = ['all', _cls(g.$2), bf];
+        layers.add({
+          'id': 'r-${g.$1}-case${bridge ? '-br' : ''}', 'type': 'line', 'source': 'omt', 'source-layer': 'transportation',
+          'minzoom': bridge ? 13 : g.$3, 'filter': f,
+          'layout': {'line-join': 'round', 'line-cap': bridge ? 'butt' : 'round'},
+          'paint': {'line-color': bridge ? c['bridgeC'] : c['${g.$1}C'], 'line-width': _w(g.$5)}
+        });
+        layers.add({
+          'id': 'r-${g.$1}${bridge ? '-br' : ''}', 'type': 'line', 'source': 'omt', 'source-layer': 'transportation',
+          'minzoom': bridge ? 13 : g.$3, 'filter': f,
+          'layout': {'line-join': 'round', 'line-cap': 'round'},
+          'paint': {'line-color': c[g.$1], 'line-width': _w(g.$4)}
+        });
+      }
+    }
+    layers.addAll([
+      {
+        'id': 'road-name', 'type': 'symbol', 'source': 'omt', 'source-layer': 'transportation_name', 'minzoom': 13,
+        'layout': {
+          'symbol-placement': 'line', 'text-field': _name, 'text-font': Cfg.fontRegular,
+          'text-size': _w([13, 10, 17, 13]), 'text-max-angle': 30
+        },
+        'paint': {'text-color': c['lbl'], 'text-halo-color': c['halo'], 'text-halo-width': 1.5}
+      },
+      {
+        'id': 'road-ref', 'type': 'symbol', 'source': 'omt', 'source-layer': 'transportation_name', 'minzoom': 8,
+        'filter': ['all', _cls(['motorway', 'trunk', 'primary']), ['has', 'ref']],
+        'layout': {
+          'symbol-placement': 'line', 'symbol-spacing': 400, 'text-field': ['get', 'ref'], 'text-font': Cfg.fontBold,
+          'text-size': 10.5, 'text-rotation-alignment': 'viewport'
+        },
+        'paint': {'text-color': dark ? '#0b1424' : '#ffffff', 'text-halo-color': dark ? '#7fa6e0' : '#5f6368', 'text-halo-width': 3}
+      },
+      {
+        'id': 'place-small', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 11,
+        'filter': _cls(['village', 'suburb', 'neighbourhood', 'quarter', 'hamlet']),
+        'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': _w([11, 10.5, 15, 13]), 'text-max-width': 8},
+        'paint': {'text-color': c['lbl'], 'text-halo-color': c['halo'], 'text-halo-width': 1.5}
+      },
+      {
+        'id': 'place-town', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 5,
+        'filter': _cls(['city', 'town']),
+        'layout': {'text-field': _name, 'text-font': Cfg.fontBold, 'text-size': _w([5, 11, 10, 14, 14, 17]), 'text-max-width': 8},
+        'paint': {'text-color': c['place'], 'text-halo-color': c['halo'], 'text-halo-width': 1.8}
+      },
+    ]);
+    final sources = <String, dynamic>{
+      'omt': {'type': 'vector', 'url': _omt}
+    };
+    if (traffic() && Net.ttOn()) {
+      sources['traffic'] = {
+        'type': 'raster',
+        'tiles': ['${Net.ttBase()}traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?thickness=6&${Net.ttQ()}'],
+        'tileSize': 256
+      };
+      // traffic under the road names
+      layers.insert(layers.indexWhere((x) => x['id'] == 'road-name'), {'id': 'traffic', 'type': 'raster', 'source': 'traffic'});
+    }
+    return {'version': 8, 'glyphs': Cfg.glyphs, 'sources': sources, 'layers': layers};
   }
 }

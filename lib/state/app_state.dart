@@ -17,6 +17,7 @@ import '../services/details.dart';
 import '../services/geocode.dart';
 import '../services/net.dart';
 import '../services/places.dart';
+import '../services/friends.dart';
 import '../services/routing.dart';
 
 part 'trips.dart';
@@ -63,6 +64,11 @@ class Trk {
   int fastT = 0; // last "is there a faster route?" check
   double remMin = 0; // minutes left on the route being followed
   bool rotated = false; // map turned to the direction of travel
+  // like Google Maps: which road to take at the next turn ('flyover' / 'service' / 'main') and its lanes
+  String navHint = '', navLanes = '', navMod = '';
+  // the road being followed and how far along it you are (metres) — the part behind you is drawn grey
+  Leg? navLeg;
+  double navS = 0;
 }
 
 /// A camera move the map should perform.
@@ -125,6 +131,23 @@ abstract class AppBase extends ChangeNotifier {
 
   /// Full-screen live navigation is showing.
   bool navOn = false;
+
+  /// Zoom of the map camera (reported by the map when it stops moving).
+  double camZoom = 0;
+
+  /// Trip Mode (on by default): places to visit, entry point, visiting order.
+  /// Off = plain navigation from the start to the destination, like Google Maps.
+  bool tripMode = Store.ls('tripMode') != 'off';
+
+  Place? _dp;
+
+  /// The destination itself as a place (the same object while it doesn't change, so navigation can compare it).
+  Place? destPlace() {
+    final d = dest;
+    if (d == null) return null;
+    if (_dp == null || _dp!.a != d.lat || _dp!.o != d.lng || _dp!.n != d.name) _dp = Place(n: d.name, a: d.lat, o: d.lng);
+    return _dp;
+  }
 
   /// Open the trip video screen after signing in (asked for it as a guest).
   bool pendVideo = false;
@@ -811,8 +834,8 @@ abstract class AppBase extends ChangeNotifier {
   ///  2) once you reach the entry point, the rest in the order with the least road distance (see [rankFromEntry]).
   void compute() {
     tourFrom = null;
-    if (start == null) {
-      order = [];
+    if (start == null || !tripMode) {
+      order = []; // Trip Mode off: no places, just the road to the destination
       return;
     }
     final a = active(), nd = nDays();

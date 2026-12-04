@@ -7,6 +7,8 @@ import '../services/net.dart';
 import '../services/offline_tiles.dart';
 import '../state/app_state.dart';
 import 'ac_field.dart';
+import 'friends_sheet.dart';
+import '../services/friends.dart';
 import 'trip_video_sheet.dart';
 import 'common.dart';
 import 'help_sheet.dart';
@@ -101,6 +103,14 @@ class _MapTabState extends State<MapTab> {
               _round(Icons.add, 'Zoom in', () => mapKey.currentState?.zoomBy(1)),
               gap(8),
               _round(Icons.remove, 'Zoom out', () => mapKey.currentState?.zoomBy(-1)),
+              gap(8),
+              _round(Icons.layers_outlined, 'Map style: light / dark, satellite', () => _styleSheet(context)),
+              gap(8),
+              // 👥 friends sharing their location (groups of up to 10)
+              ListenableBuilder(
+                listenable: Friends.i,
+                builder: (_, __) => _round(Icons.group_outlined, 'Friends', () => openFriends(context), on: Friends.i.show),
+              ),
               // the trip video is made from the road you travelled: enabled for everyone once the trip is
               // finished (1 free video per account, then Subscribe — checked in openTripVideo)
               if (a.dest != null && a.dest!.done) ...[
@@ -109,22 +119,37 @@ class _MapTabState extends State<MapTab> {
               ],
             ]),
           ),
-          // add place
+          // add place + Trip Mode switch
           Positioned(
             left: 10,
             top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200),
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: TG.card, foregroundColor: TG.tx),
-              onPressed: () {
-                if (a.pinPt != null && !a.pinPt!.review && (sugDraft.files.isNotEmpty || sugDraft.name.text.isNotEmpty)) {
-                  openSuggest(context);
-                } else {
-                  startPin();
-                }
-              },
-              icon: const Icon(Icons.add_location_alt_outlined, size: 18),
-              label: const Text('Add place'),
-            ),
+            child: Row(children: [
+              if (a.tripMode) ...[
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: TG.card, foregroundColor: TG.tx),
+                  onPressed: () {
+                    if (a.pinPt != null && !a.pinPt!.review && (sugDraft.files.isNotEmpty || sugDraft.name.text.isNotEmpty)) {
+                      openSuggest(context);
+                    } else {
+                      startPin();
+                    }
+                  },
+                  icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+                  label: const Text('Add place'),
+                ),
+                gap(8),
+              ],
+              // Trip Mode on: places, visiting order, entry point. Off: plain A → B like Google Maps.
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                    backgroundColor: a.tripMode ? TG.rt : TG.card,
+                    foregroundColor: a.tripMode ? Colors.white : TG.tx,
+                    padding: const EdgeInsets.symmetric(horizontal: 14)),
+                onPressed: () => a.setTripMode(!a.tripMode),
+                icon: Icon(a.tripMode ? Icons.luggage : Icons.luggage_outlined, size: 18),
+                label: Text(a.tripMode ? 'Trip Mode' : 'Trip Mode off'),
+              ),
+            ]),
           ),
           // tracking with a place to go to: offer the full-screen navigation (like Google Maps' Start)
           if (a.trk.on && a.trk.navTo.isNotEmpty)
@@ -191,6 +216,56 @@ class _MapTabState extends State<MapTab> {
                 child: const LinearProgressIndicator(minHeight: 2.5)),
         ]));
       },
+    );
+  }
+
+  /// Map style: Map (light / dark) / Classic / Satellite / Hybrid.
+  void _styleSheet(BuildContext context) {
+    final a = app;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: TG.card,
+      builder: (_) => StatefulBuilder(
+        builder: (context, set) {
+          Widget chip(String label, bool sel, VoidCallback f) => ChoiceChip(
+              label: Text(label),
+              selected: sel,
+              onSelected: (_) {
+                f();
+                a.notify();
+                set(() {});
+              });
+          final l = MapStyle.lyr(), t = MapStyle.theme();
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Map style', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              gap(12),
+              mu('Map type'),
+              gap(6),
+              Wrap(spacing: 8, runSpacing: 6, children: [
+                chip('🗺️ Map', l == 'map', () => setLyr('map')),
+                chip('Classic', l == 'classic', () => setLyr('classic')),
+                chip('🛰️ Satellite', l == 'sat', () => setLyr('sat')),
+                chip('Hybrid', l == 'hyb', () => setLyr('hyb')),
+              ]),
+              gap(14),
+              mu('Colours (Map)'),
+              gap(6),
+              Wrap(spacing: 8, runSpacing: 6, children: [
+                chip('Auto (app theme)', t == 'auto', () => MapStyle.setTheme('auto')),
+                chip('☀️ Light', t == 'light', () => MapStyle.setTheme('light')),
+                chip('🌙 Dark', t == 'dark', () => MapStyle.setTheme('dark')),
+              ]),
+              gap(10),
+              mu(Net.online
+                  ? 'Map: clean vector map from OpenStreetMap — bridges and flyovers have a darker outline.'
+                  : 'Offline: the saved street map is shown until you are back online.',
+                  size: 12),
+            ]),
+          );
+        },
+      ),
     );
   }
 
@@ -343,6 +418,7 @@ class _MapTabState extends State<MapTab> {
         value: MapStyle.lyr(),
         items: const [
           DropdownMenuItem(value: 'map', child: Text('Map (default)')),
+          DropdownMenuItem(value: 'classic', child: Text('Classic street map')),
           DropdownMenuItem(value: 'sat', child: Text('Satellite (with names)')),
           DropdownMenuItem(value: 'hyb', child: Text('Hybrid (roads + names)')),
         ],
