@@ -23,7 +23,11 @@ void openFriends(BuildContext context) {
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
-      builder: (_) => const FractionallySizedBox(heightFactor: .8, child: FriendsSheet()));
+      builder: (_) => const FractionallySizedBox(heightFactor: .8, child: FriendsSheet())).whenComplete(() {
+    // page closed: the 👥 button goes back to normal — unless you asked for the road to a friend (then it stays
+    // on the map, and the button stays lit until you open the page and close it again)
+    if (f.routeTo == null) f.setShow(false);
+  });
 }
 
 /// Where you are now (GPS while tracking, else the last known fix).

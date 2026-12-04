@@ -1351,4 +1351,5 @@ abstract class AppBase extends ChangeNotifier {
   void stopTrk();
   void loadFeesFor(Trip d);
   void stopsFromTrip(Trip? d);
+  Future<void> fetchPlacesNow();
 }

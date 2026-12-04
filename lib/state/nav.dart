@@ -94,7 +94,7 @@ mixin NavM on AppBase, TripsM {
     navOn = true;
     barMinReq.value = true;
     final d = trk.disp ?? trk.pos;
-    if (d != null) cam(CamReq(center: LL(d.a, d.o), zoom: 17, tilt: 45, bearing: d.h));
+    if (d != null) cam(CamReq(center: LL(d.a, d.o), zoom: navZoom(), tilt: 55, bearing: d.h));
     notifyListeners();
   }
 
@@ -115,6 +115,26 @@ mixin NavM on AppBase, TripsM {
   /// (e.g. the map was re-created when the internet dropped): then zoom back in.
   bool get _keepZoom => trk.got && camZoom >= 12;
 
+  /// Navigation zoom by speed: 18.3 walking / in town … 16.8 on the highway.
+  double navZoom() {
+    final s = trk.spd; // m/s
+    if (s < 8) return 18.3; // < 30 km/h
+    if (s < 17) return 17.8; // < 60 km/h
+    if (s < 25) return 17.3; // < 90 km/h
+    return 16.8;
+  }
+
+  /// The vehicle drawn for you while navigating: car, bike, bus, train, flight (walking = arrow).
+  String navIcon() {
+    final m = detChosen;
+    if (m == 'moto' || m == 'bike') return 'nav-bike';
+    if (m == 'train') return 'nav-train';
+    if (m == 'bus') return 'nav-bus';
+    if (m == 'flight' || m == 'plane') return 'nav-flight';
+    if (m == 'foot') return 'nav-arrow';
+    return 'nav-car';
+  }
+
   /// Re-centre: follow you again, zoomed in (and turned to the road ahead while navigating).
   void recentre() {
     trk.follow = true;
@@ -123,7 +143,7 @@ mixin NavM on AppBase, TripsM {
       final navigating = navOn || (trk.banner1.isNotEmpty && navTarget() != null);
       if (navigating) {
         trk.rotated = d.h != null;
-        cam(CamReq(center: LL(d.a, d.o), zoom: 17, bearing: d.h ?? 0, tilt: d.h != null ? 45 : 0));
+        cam(CamReq(center: LL(d.a, d.o), zoom: navZoom(), bearing: d.h ?? 0, tilt: d.h != null ? 55 : 0));
       } else {
         cam(CamReq(center: LL(d.a, d.o), zoom: math.max(16.0, camZoom)));
       }
@@ -279,6 +299,7 @@ mixin NavM on AppBase, TripsM {
     closeDetail();
     render();
     if (route != null) fitRoute();
+    if (v && dest != null && dest!.places.isEmpty) fetchPlacesNow(); // searched with Trip Mode off
     toast(v
         ? '🧭 Trip Mode on: places to visit, best visiting order and entry point'
         : '📍 Trip Mode off: just the road from your start to ${dest?.name ?? 'the destination'}');
@@ -491,7 +512,10 @@ mixin NavM on AppBase, TripsM {
       if (navigating && d.h != null) {
         // like Google Maps: the map turns so the road ahead is "up", tilted a little
         trk.rotated = true;
-        cam(CamReq(center: LL(d.a, d.o), zoom: _keepZoom ? null : 17, bearing: d.h, tilt: 45));
+        // like Google Maps: close in town, a little further out at highway speed
+        final z = navZoom();
+        cam(CamReq(center: LL(d.a, d.o), zoom: (!navOn && _keepZoom) || (navOn && (z - camZoom).abs() < .5 && camZoom >= 12) ? null : z,
+            bearing: d.h, tilt: 55));
       } else {
         if (trk.rotated && !navigating) {
           trk.rotated = false;

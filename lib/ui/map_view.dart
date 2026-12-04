@@ -99,6 +99,7 @@ class TgMapState extends State<TgMap> {
     final m = c;
     if (m == null) return;
     _sent.clear();
+    _navInset = false; // a new map starts without the navigation offset
     final empty = {'type': 'FeatureCollection', 'features': <dynamic>[]};
     try {
       await m.addGeoJsonSource('lines', empty);
@@ -190,15 +191,21 @@ class TgMapState extends State<TgMap> {
               textHaloWidth: 3,
               textAllowOverlap: true,
               textOffset: [0, -1.4]));
-      // you: a blue arrow that points the way you are moving (added last = drawn on top)
+      // you: a blue arrow that points the way you are moving (added last = drawn on top);
+      // while navigating, the vehicle you travel by (car, bike, bus, train, flight) like Google Maps
       try {
         await m.addImage('nav-arrow', await _arrowPng());
       } catch (_) {}
+      for (final k in ['nav-car', 'nav-bike', 'nav-bus', 'nav-train', 'nav-flight']) {
+        try {
+          await m.addImage(k, await _vehPng(k));
+        } catch (_) {}
+      }
       await m.addSymbolLayer(
           'me',
           's-me',
           const SymbolLayerProperties(
-              iconImage: 'nav-arrow',
+              iconImage: ['get', 'ic'],
               iconSize: .5,
               iconRotate: ['get', 'h'],
               iconRotationAlignment: 'map',
@@ -210,6 +217,88 @@ class TgMapState extends State<TgMap> {
       // the map was re-created while following you: zoom back in on you
       if (app.trk.on && app.trk.follow) Future.microtask(app.recentre);
     } catch (_) {}
+  }
+
+  double _lastH = 0;
+  bool _navInset = false;
+
+  /// While navigating, you sit low on the screen (more road ahead visible), like Google Maps.
+  void _insets(bool nav) {
+    if (nav == _navInset || c == null) return;
+    _navInset = nav;
+    final h = MediaQuery.sizeOf(context).height;
+    try {
+      c!.updateContentInsets(EdgeInsets.only(top: nav ? h * .38 : 0, bottom: nav ? 90 : 0), true);
+    } catch (_) {}
+  }
+
+  /// Vehicles seen from above, front pointing up (north) — the map turns them to your direction.
+  static Future<Uint8List> _vehPng(String k) async {
+    const s = 128.0;
+    final rec = ui.PictureRecorder();
+    final cv = Canvas(rec);
+    const c = Offset(s / 2, s / 2);
+    const blue = Color(0xFF1A73E8), dark = Color(0xFF0B3D91);
+    final shadow = Paint()
+      ..color = const Color(0x66000000)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
+    final white = Paint()..color = Colors.white;
+    if (k == 'nav-car') {
+      final body = RRect.fromRectAndRadius(Rect.fromCenter(center: c, width: s * .40, height: s * .74), const Radius.circular(18));
+      cv.drawRRect(body.shift(const Offset(0, 4)), shadow);
+      cv.drawRRect(body.inflate(4), white);
+      cv.drawRRect(body, Paint()..color = blue);
+      // windscreen (front) and rear window
+      final ws = Path()
+        ..moveTo(s * .34, s * .36)
+        ..lineTo(s * .66, s * .36)
+        ..lineTo(s * .62, s * .46)
+        ..lineTo(s * .38, s * .46)
+        ..close();
+      cv.drawPath(ws, Paint()..color = dark);
+      cv.drawRRect(
+          RRect.fromRectAndRadius(Rect.fromLTRB(s * .38, s * .68, s * .62, s * .76), const Radius.circular(4)), Paint()..color = dark);
+      // roof
+      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .37, s * .48, s * .63, s * .66), const Radius.circular(6)),
+          Paint()..color = const Color(0xFF4A90F0));
+      // headlights
+      cv.drawCircle(Offset(s * .38, s * .18), 4, Paint()..color = const Color(0xFFFFF59D));
+      cv.drawCircle(Offset(s * .62, s * .18), 4, Paint()..color = const Color(0xFFFFF59D));
+    } else if (k == 'nav-bike') {
+      final body = RRect.fromRectAndRadius(Rect.fromCenter(center: c, width: s * .20, height: s * .70), const Radius.circular(12));
+      cv.drawRRect(body.shift(const Offset(0, 4)), shadow);
+      cv.drawRRect(body.inflate(4), white);
+      cv.drawRRect(body, Paint()..color = blue);
+      // handlebar and rider's helmet
+      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .26, s * .27, s * .74, s * .33), const Radius.circular(4)), white);
+      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .28, s * .28, s * .72, s * .32), const Radius.circular(3)),
+          Paint()..color = dark);
+      cv.drawCircle(Offset(s / 2, s * .48), s * .11, white);
+      cv.drawCircle(Offset(s / 2, s * .48), s * .09, Paint()..color = dark);
+    } else {
+      // bus / train / flight: a blue disc with the symbol, and a pointer showing the direction
+      final ic = k == 'nav-bus' ? Icons.directions_bus : (k == 'nav-train' ? Icons.train : Icons.flight);
+      cv.drawCircle(c + const Offset(0, 4), s * .36, shadow);
+      final ptr = Path()
+        ..moveTo(s / 2, s * .04)
+        ..lineTo(s * .62, s * .20)
+        ..lineTo(s * .38, s * .20)
+        ..close();
+      cv.drawPath(ptr, Paint()..color = blue);
+      cv.drawCircle(c, s * .36, white);
+      cv.drawCircle(c, s * .31, Paint()..color = blue);
+      final tp = TextPainter(
+          text: TextSpan(
+              text: String.fromCharCode(ic.codePoint),
+              style: TextStyle(fontSize: s * .38, fontFamily: ic.fontFamily, package: ic.fontPackage, color: Colors.white)),
+          textDirection: TextDirection.ltr)
+        ..layout();
+      tp.paint(cv, c - Offset(tp.width / 2, tp.height / 2));
+    }
+    final img = await rec.endRecording().toImage(s.toInt(), s.toInt());
+    final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+    img.dispose();
+    return bd!.buffer.asUint8List();
   }
 
   /// The "you are here" arrow (Google-Maps style): white ring, blue disc, white arrow pointing up (north).
@@ -269,6 +358,7 @@ class TgMapState extends State<TgMap> {
     bool offDay(int i) => a.dayF >= 0 && i < a.order.length && a.order[i].day != a.dayF;
     // live navigation: only the road being followed (no other routes), the part behind you in grey
     final nav = a.navOn && a.trk.on;
+    _insets(nav);
     final navLeg = nav ? a.trk.navLeg : null;
     final trip = a.tripMode;
     if (a.start != null) {
@@ -407,12 +497,16 @@ class TgMapState extends State<TgMap> {
     if (gg != null) {
       final g = gg;
       final mpp = metersPerPixel(g.a, zoom);
-      if (g.acc > 0) {
+      if (g.acc > 0 && !nav) {
         pts.add(_pt(LL(g.a, g.o), {'r': math.max(10, g.acc / mpp), 'c': _rt, 'op': .13, 'sop': 0, 'z': 40}));
       }
-      if (g.h != null) {
+      if (g.h != null) _lastH = g.h!;
+      if (nav) {
+        // navigating: your vehicle, pointing the way you go
+        me.add(_pt(LL(g.a, g.o), {'h': g.h ?? _lastH, 'ic': a.navIcon()}));
+      } else if (g.h != null) {
         // direction known (you have moved a little): arrow pointing that way
-        me.add(_pt(LL(g.a, g.o), {'h': g.h}));
+        me.add(_pt(LL(g.a, g.o), {'h': g.h, 'ic': 'nav-arrow'}));
       } else {
         pts.add(_pt(LL(g.a, g.o), {'r': 9, 'c': _rt, 'sw': 3, 'z': 41}));
       }

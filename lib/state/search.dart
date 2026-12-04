@@ -174,15 +174,20 @@ mixin SearchM on AppBase, TripsM {
       } else {
         s = gpsPos == null ? null : Pt('My location', gpsPos!.lat, gpsPos!.lng);
       }
-      say('Finding tourist places in ${d.name}…');
-      loader(true, 'Finding tourist places in ${d.name}', 'Searching our database…');
-      final p = await Places.fetchPlaces(d.lat, d.lng, radius, (st, l) {
-        loaderSrc(st, l);
-        msg = 'Finding tourist places in ${d.name}…';
-        msgSrc = Map.of(st);
-        msgCount = l.length;
-        notifyListeners();
-      }, q: q, signedIn: Auth.signedIn && Auth.tokValid(), myPlaces: myPlaces());
+      // our database holds tourist places only: searched in Trip Mode, not for a plain A → B route
+      final p = !tripMode
+          ? <Place>[]
+          : await () {
+              say('Finding tourist places in ${d.name}…');
+              loader(true, 'Finding tourist places in ${d.name}', 'Searching our database…');
+              return Places.fetchPlaces(d.lat, d.lng, radius, (st, l) {
+                loaderSrc(st, l);
+                msg = 'Finding tourist places in ${d.name}…';
+                msgSrc = Map.of(st);
+                msgCount = l.length;
+                notifyListeners();
+              }, q: q, signedIn: Auth.signedIn && Auth.tokValid(), myPlaces: myPlaces());
+            }();
       d.places = p;
       d.route = null;
       d.from = s == null ? null : Pt(s.name, s.lat, s.lng, s.label);
@@ -217,7 +222,7 @@ mixin SearchM on AppBase, TripsM {
       load(d);
       sheet('half');
       barMinReq.value = true;
-      if (d.places.isEmpty) say('No tourist places in our database around ${d.name} yet. Try a bigger radius (⋯), or suggest a place with “Add place”.');
+      if (d.places.isEmpty && tripMode) say('No tourist places in our database around ${d.name} yet. Try a bigger radius (⋯), or suggest a place with “Add place”.');
     } catch (e) {
       final m = e is String ? e : 'Search failed. Check your internet connection and tap Go again.';
       final sd = findSaved(q);
@@ -267,6 +272,35 @@ mixin SearchM on AppBase, TripsM {
     picking = false;
     selected = -1;
     render();
+  }
+
+  /// Trip Mode turned on for a destination searched with it off: look up its tourist places now.
+  @override
+  Future<void> fetchPlacesNow() async {
+    final d = dest;
+    if (d == null || d.places.isNotEmpty || busy) return;
+    if (!Net.online) {
+      say('Finding tourist places needs internet.');
+      return;
+    }
+    busy = true;
+    busyOn();
+    loader(true, 'Finding tourist places in ${d.name}', 'Searching our database…');
+    try {
+      final p = await Places.fetchPlaces(d.lat, d.lng, radius, (st, l) => loaderSrc(st, l),
+          q: d.q, signedIn: Auth.signedIn && Auth.tokValid(), myPlaces: myPlaces());
+      if (dest != d) return;
+      d.places = p;
+      load(d);
+      sheet('half');
+      if (p.isEmpty) say('No tourist places in our database around ${d.name} yet. Try a bigger radius (⋯), or suggest a place with “Add place”.');
+    } catch (e) {
+      say(e is String ? e : 'Could not load the tourist places. Check your internet and try again.');
+    } finally {
+      busy = false;
+      loader(false);
+      busyOff();
+    }
   }
 
   @override

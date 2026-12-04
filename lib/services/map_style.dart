@@ -7,7 +7,7 @@ import 'net.dart';
 /// Map pictures.
 ///  - 'map' (default): a clean vector map drawn by the app (OpenFreeMap / OpenStreetMap data, free, no key),
 ///    light like Google Maps by day, dark navy like a car screen at night; Esri street map when offline.
-///  - 'classic': the Esri street map. 'sat' / 'hyb': satellite photos (Esri), or TomTom when chosen.
+///  - 'sat' / 'hyb': satellite photos (Esri), or TomTom when chosen.
 class MapStyle {
   static const _e = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
   static const esri = {
@@ -25,19 +25,16 @@ class MapStyle {
 
   static String lyr() {
     final v = Store.ls('lyr')?.toString();
-    return v == 'map' || v == 'hyb' || v == 'sat' || v == 'classic' ? v! : 'map'; // default: Map
+    return v == 'map' || v == 'hyb' || v == 'sat' ? v! : 'map'; // default: Map (the old 'classic' → Map)
   }
 
-  /// Map colours: 'auto' (follows the app's Day / Night theme), 'light' or 'dark'.
-  static String theme() {
-    final v = Store.ls('mapTheme')?.toString();
-    return v == 'light' || v == 'dark' ? v! : 'auto';
-  }
+  /// Map colours: 'light' (default) or 'dark'.
+  static String theme() => Store.ls('mapTheme')?.toString() == 'dark' ? 'dark' : 'light';
 
-  static void setTheme(String v) => Store.lsSet('mapTheme', v == 'auto' ? null : v);
+  static void setTheme(String v) => Store.lsSet('mapTheme', v == 'dark' ? 'dark' : null);
 
-  /// Dark map? [appLight] = the app's Day theme.
-  static bool dark(bool appLight) => theme() == 'dark' || (theme() == 'auto' && !appLight);
+  /// Dark map? (chosen in Map style; the app's own Day / Night theme doesn't change the map)
+  static bool dark(bool appLight) => theme() == 'dark';
 
   /// Is the map picture dark (for label colours on top of it)? Satellite photos count as dark.
   static bool darkBase(bool appLight) {
