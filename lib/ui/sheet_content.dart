@@ -7,6 +7,7 @@ import '../services/geocode.dart';
 import '../services/routing.dart';
 import '../state/app_state.dart';
 import 'common.dart';
+import 'friends_sheet.dart';
 import 'detail_view.dart';
 
 /// The panel under the map: trip bar, routes, days, place lists and place details.
@@ -84,6 +85,8 @@ class TripBar extends StatelessWidget {
               ? 'Not saved yet · ${t.range}${nd > 1 ? ' · $nd days' : ''}'
               : '📅 ${t.range}${nd > 1 ? ' · $nd days' : ''}${done ? ' · ✅ Completed' : ''}',
               size: 12),
+          // friends sharing their location right now: tap one for the distance and the road to them
+          const FriendAvatars(),
         ])),
         gap(8),
         if (t.draft)

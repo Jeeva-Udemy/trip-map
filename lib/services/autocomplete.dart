@@ -216,6 +216,13 @@ class AC {
         Net.ttFail(e);
       }
     }
+    // Esri places near you (shops, colleges, grounds…): better coverage in India than OpenStreetMap
+    List<AcE> es = [];
+    if (l == null) {
+      try {
+        es = (await Geo.esriAc(q, b, cc)).map((c) => AcE(c.$1, [], c.$2, c.$3, c.$4, 'web')).toList();
+      } catch (_) {}
+    }
     if (l == null) {
       final j = asMap(await Net.getJson(
           'https://photon.komoot.io/api/?limit=7&lang=en&q=${Uri.encodeComponent(q)}${b != null ? '&lat=${b.lat.toStringAsFixed(3)}&lon=${b.lng.toStringAsFixed(3)}' : ''}',
@@ -237,6 +244,11 @@ class AC {
             toD(co[0]),
             'web');
       }).toList();
+      // Esri first, then OpenStreetMap results that aren't the same place
+      l = [
+        ...es,
+        ...l.where((p) => !es.any((e) => hav(e.a, e.o, p.a, p.o) < .3)),
+      ].take(8).toList();
     }
     _remote[k] = l;
     return l;

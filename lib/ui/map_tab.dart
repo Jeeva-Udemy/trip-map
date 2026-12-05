@@ -177,8 +177,8 @@ class _MapTabState extends State<MapTab> {
                 right: 10,
                 top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200) + 48,
                 child: PinBar()),
-          // the panel (moved up by the keyboard on its own, so the map underneath never resizes)
-          _SheetKb(child: DraggableScrollableSheet(
+          // the panel: stays where it is when the keyboard opens (the keyboard simply covers it)
+          Positioned.fill(child: DraggableScrollableSheet(
             controller: sheetCtl,
             initialChildSize: .16,
             minChildSize: .1,
@@ -581,15 +581,3 @@ class _PinBarState extends State<PinBar> {
   }
 }
 
-/// Lifts the sliding panel above the keyboard (only the panel moves; the map stays still).
-class _SheetKb extends StatelessWidget {
-  final Widget child;
-  const _SheetKb({required this.child});
-  @override
-  Widget build(BuildContext context) {
-    final kb = MediaQuery.viewInsetsOf(context).bottom;
-    final bar = 64 + MediaQuery.paddingOf(context).bottom;
-    final pad = kb > bar ? kb - bar : 0.0;
-    return Positioned.fill(child: Padding(padding: EdgeInsets.only(bottom: pad), child: child));
-  }
-}

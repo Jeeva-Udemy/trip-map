@@ -158,6 +158,11 @@ mixin SearchM on AppBase, TripsM {
       GeoResult dr;
       if (q.isNotEmpty && !(me(q) && gpsPos != null)) {
         dr = await Geo.geocode(q, null, gpsPos);
+        if (Geo.lastApprox.isNotEmpty) {
+          toast('Couldn’t find “$q” exactly — showing ${Geo.lastApprox}. Pick it from the suggestions while typing, '
+              'or add the area (e.g. “$q, ${Geo.lastApprox}”).',
+              ms: 9000);
+        }
       } else {
         dr = GeoResult(q.isNotEmpty ? 'My location' : 'Near me', gpsPos!.lat, gpsPos!.lng, '');
       }

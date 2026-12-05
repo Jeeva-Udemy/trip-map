@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
@@ -150,15 +151,28 @@ class Friends extends ChangeNotifier {
   /// 👥 on the map: show / hide friends (refreshed every 15 s while shown).
   void setShow(bool v) {
     show = v;
-    _poll?.cancel();
-    _poll = null;
-    if (v) {
+    if (!v && _watchers == 0) clearRoute();
+    _syncPoll();
+    notifyListeners();
+  }
+
+  /// Screens that show friends without the 👥 page (the trip card's avatars) — friends refresh while any is open.
+  int _watchers = 0;
+  bool get watching => _watchers > 0 && cur.isNotEmpty && Auth.signedIn;
+  void watch(bool on) {
+    _watchers = math.max(0, _watchers + (on ? 1 : -1));
+    _syncPoll();
+  }
+
+  void _syncPoll() {
+    final want = (show || _watchers > 0) && cur.isNotEmpty && Auth.signedIn;
+    if (want && _poll == null) {
       pull();
       _poll = Timer.periodic(const Duration(seconds: 15), (_) => pull());
-    } else {
-      clearRoute();
+    } else if (!want && _poll != null) {
+      _poll!.cancel();
+      _poll = null;
     }
-    notifyListeners();
   }
 
   /// Share my location with my groups (every 30 s while the app is open).

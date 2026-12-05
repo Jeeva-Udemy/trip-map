@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../core/models.dart';
 import '../core/store.dart';
 import '../core/util.dart';
@@ -21,10 +23,13 @@ class _Cand {
   String name, label;
   double lat, lng;
   int cls; // 3 = town/city/area, 2 = landmark or district, 1 = street/address
-  _Cand(this.name, this.lat, this.lng, this.cls, this.label);
+  double conf; // how sure the service is (0..1)
+  _Cand(this.name, this.lat, this.lng, this.cls, this.label, [this.conf = .5]);
 }
 
-/// Place search: TomTom → Nominatim → Photon, towns first, nearest to the bias.
+/// Place search, like Google Maps: TomTom (with a key), Esri, OpenStreetMap (Nominatim) and Photon are asked
+/// together — nearby first — and the results are ranked by how well the name matches and how close they are
+/// to you (or to the destination, when finding the start).
 class Geo {
   /// country of the user so "Salem" means Salem, Tamil Nadu for someone in India
   static String userCC() {
@@ -52,14 +57,65 @@ class Geo {
   /// typed town name -> "Town, State"
   static final Map<String, String> gzq = {};
 
+  /// The last search found nothing that really matches the name and showed the nearest town instead.
+  static String lastApprox = '';
+
+  static const _esri = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates';
+
+  /// Esri world places (shops, colleges, turfs…), free without a key for searches that aren't stored.
+  static Future<List<_Cand>> esri(String q, Pt? bias, String cc, {int max = 8}) async {
+    final c3 = cc == 'IN' ? 'IND' : '';
+    final base = '$_esri?f=json&SingleLine=${Uri.encodeComponent(q)}&maxLocations=$max'
+        '&outFields=PlaceName,Type,Place_addr,Addr_type,City,Region${c3.isNotEmpty ? '&countryCode=$c3' : ''}&langCode=EN';
+    List<_Cand> parse(dynamic j) => asList(asMap(j)['candidates']).map(asMap).map((c) {
+          final at = asMap(c['attributes']), loc = asMap(c['location']);
+          final ty = toS(at['Addr_type']);
+          final nm = toS(at['PlaceName']).isNotEmpty ? toS(at['PlaceName']) : toS(c['address']).split(',').first;
+          final cls = ty == 'Locality' ? 3 : (ty == 'POI' ? 2 : 1);
+          return _Cand(nm, toD(loc['y']), toD(loc['x']), cls,
+              toS(at['Place_addr']).isNotEmpty ? toS(at['Place_addr']) : toS(c['address']), toD(c['score']) / 100);
+        }).where((c) => isFin(c.lat) && c.conf >= .75).toList();
+    var out = <_Cand>[];
+    if (bias != null) {
+      // nearby first (about 60 km around)
+      const d = .6;
+      final ext = '${(bias.lng - d).toStringAsFixed(3)},${(bias.lat - d).toStringAsFixed(3)},'
+          '${(bias.lng + d).toStringAsFixed(3)},${(bias.lat + d).toStringAsFixed(3)}';
+      out = parse(await Net.getJson('$base&searchExtent=$ext', ms: 12000));
+    }
+    if (out.length < 2) {
+      final b = bias != null ? '&location=${bias.lng.toStringAsFixed(4)},${bias.lat.toStringAsFixed(4)}' : '';
+      out = [...out, ...parse(await Net.getJson('$base$b', ms: 12000))];
+    }
+    return out;
+  }
+
+  /// Suggestions while typing: (name, area, lat, lng) from Esri.
+  static Future<List<(String, String, double, double)>> esriAc(String q, Pt? bias, String cc) async {
+    final l = await esri(q, bias, cc, max: 6);
+    return l.map((c) {
+      final parts = c.label.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty && s != c.name).toList();
+      final area = parts.length > 2 ? parts.sublist(parts.length - 3, parts.length - 1).join(', ') : parts.join(', ');
+      return (c.name, area, c.lat, c.lng);
+    }).toList();
+  }
+
   static Future<List<_Cand>> _cands(String q, Pt? bias, String cc) async {
-    final tasks = <Future<List<_Cand>> Function()>[];
+    final tasks = <Future<List<_Cand>>>[];
+    Future<List<_Cand>> safe(Future<List<_Cand>> Function() f) async {
+      try {
+        return await f();
+      } catch (_) {
+        return <_Cand>[];
+      }
+    }
+
     if (Net.ttOn()) {
       tasks.add(() async {
         try {
           final b = bias != null ? '&lat=${bias.lat.toStringAsFixed(4)}&lon=${bias.lng.toStringAsFixed(4)}' : '';
           final j = asMap(await Net.getJson(
-              '${Net.ttBase()}search/2/geocode/${Uri.encodeComponent(q)}.json?limit=8&language=en-GB$b${cc.isNotEmpty ? '&countrySet=$cc' : ''}&${Net.ttQ()}',
+              '${Net.ttBase()}search/2/search/${Uri.encodeComponent(q)}.json?limit=8&idxSet=Geo,POI,PAD,Addr&language=en-GB$b${cc.isNotEmpty ? '&countrySet=$cc' : ''}&${Net.ttQ()}',
               ms: 12000));
           return asList(j['results']).map((rv) {
             final r = asMap(rv), a = asMap(r['address']);
@@ -76,100 +132,149 @@ class Geo {
                 : r['type'] == 'POI'
                     ? 2
                     : 1;
-            return _Cand(name, toD(pos['lat']), toD(pos['lon']), cls, toS(a['freeformAddress']));
+            return _Cand(name, toD(pos['lat']), toD(pos['lon']), cls, toS(a['freeformAddress']), .8);
           }).toList();
         } catch (e) {
           Net.ttFail(e);
           return <_Cand>[];
         }
-      });
+      }());
     }
-    tasks.add(() async {
-      try {
-        final a = asList(await Net.getJson(
-            'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8${cc.isNotEmpty ? '&countrycodes=${cc.toLowerCase()}' : ''}&q=${Uri.encodeComponent(q)}',
-            ms: 15000,
-            headers: {'User-Agent': 'TourGuideFlutter/1.0'}));
-        return a.map((xv) {
-          final x = asMap(xv);
-          final c = toS(x['category'] ?? x['class']), t = toS(x['type']);
-          final dn = toS(x['display_name']);
-          return _Cand(
-              toS(x['name']).isNotEmpty ? toS(x['name']) : dn.split(',').first,
-              toD(x['lat']),
-              toD(x['lon']),
-              (c == 'place' &&
-                          RegExp('city|town|village|hamlet|suburb|municipality|locality|quarter|neighbourhood')
-                              .hasMatch(t)) ||
-                      c == 'boundary'
-                  ? 3
-                  : c == 'highway'
-                      ? 1
-                      : 2,
-              dn.split(',').take(3).join(','));
-        }).toList();
-      } catch (_) {
-        return <_Cand>[];
+    tasks.add(safe(() => esri(q, bias, cc)));
+    // OpenStreetMap: around you first (Nominatim asks for one request at a time, so these two run in turn)
+    tasks.add(safe(() async {
+      List<_Cand> parse(dynamic a0) => asList(a0).map((xv) {
+            final x = asMap(xv);
+            final c = toS(x['category'] ?? x['class']), t = toS(x['type']);
+            final dn = toS(x['display_name']);
+            return _Cand(
+                toS(x['name']).isNotEmpty ? toS(x['name']) : dn.split(',').first,
+                toD(x['lat']),
+                toD(x['lon']),
+                (c == 'place' && RegExp('city|town|village|hamlet|suburb|municipality|locality|quarter|neighbourhood').hasMatch(t)) ||
+                        c == 'boundary'
+                    ? 3
+                    : c == 'highway'
+                        ? 1
+                        : 2,
+                dn.split(',').take(3).join(','),
+                .6);
+          }).toList();
+      const h = {'User-Agent': 'TourGuideFlutter/1.0'};
+      final ccp = cc.isNotEmpty ? '&countrycodes=${cc.toLowerCase()}' : '';
+      var out = <_Cand>[];
+      if (bias != null) {
+        const d = .6;
+        final vb = '${(bias.lng - d).toStringAsFixed(3)},${(bias.lat + d).toStringAsFixed(3)},'
+            '${(bias.lng + d).toStringAsFixed(3)},${(bias.lat - d).toStringAsFixed(3)}';
+        out = parse(await Net.getJson(
+            'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8$ccp&viewbox=$vb&bounded=1&q=${Uri.encodeComponent(q)}',
+            ms: 12000,
+            headers: h));
       }
-    });
-    tasks.add(() async {
-      try {
-        final j = asMap(await Net.getJson(
-            'https://photon.komoot.io/api/?limit=8${bias != null ? '&lat=${bias.lat.toStringAsFixed(4)}&lon=${bias.lng.toStringAsFixed(4)}' : ''}&q=${Uri.encodeComponent(q)}',
-            ms: 15000));
-        return asList(j['features']).map(asMap).where((f) {
-          final cc2 = toS(asMap(f['properties'])['countrycode']).toUpperCase();
-          return cc.isEmpty || cc2.isEmpty || cc2 == cc;
-        }).map((f) {
-          final pr = asMap(f['properties']);
-          final co = asList(asMap(f['geometry'])['coordinates']);
-          return _Cand(
-              toS(pr['name']).isNotEmpty ? toS(pr['name']) : q,
-              toD(co[1]),
-              toD(co[0]),
-              pr['osm_key'] == 'place'
-                  ? 3
-                  : pr['osm_key'] == 'highway'
-                      ? 1
-                      : 2,
-              [pr['name'], pr['city'], pr['state']].map(toS).where((s) => s.isNotEmpty).join(', '));
-        }).toList();
-      } catch (_) {
-        return <_Cand>[];
+      if (out.length < 2) {
+        out = [
+          ...out,
+          ...parse(await Net.getJson('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8$ccp&q=${Uri.encodeComponent(q)}',
+              ms: 12000, headers: h))
+        ];
       }
-    });
-    for (final t in tasks) {
-      final c = await t();
-      if (c.isNotEmpty) return c;
+      return out;
+    }));
+    tasks.add(safe(() async {
+      final j = asMap(await Net.getJson(
+          'https://photon.komoot.io/api/?limit=8${bias != null ? '&lat=${bias.lat.toStringAsFixed(4)}&lon=${bias.lng.toStringAsFixed(4)}&zoom=12&location_bias_scale=0.3' : ''}&q=${Uri.encodeComponent(q)}',
+          ms: 12000));
+      return asList(j['features']).map(asMap).where((f) {
+        final cc2 = toS(asMap(f['properties'])['countrycode']).toUpperCase();
+        return cc.isEmpty || cc2.isEmpty || cc2 == cc;
+      }).map((f) {
+        final pr = asMap(f['properties']);
+        final co = asList(asMap(f['geometry'])['coordinates']);
+        return _Cand(
+            toS(pr['name']).isNotEmpty ? toS(pr['name']) : q,
+            toD(co[1]),
+            toD(co[0]),
+            pr['osm_key'] == 'place'
+                ? 3
+                : pr['osm_key'] == 'highway'
+                    ? 1
+                    : 2,
+            [pr['name'], pr['street'], pr['city'] ?? pr['county'], pr['state']].map(toS).where((s) => s.isNotEmpty).join(', '),
+            .5);
+      }).toList();
+    }));
+    final res = await Future.wait(tasks);
+    // merge, dropping the same place found by two services
+    final out = <_Cand>[];
+    for (final l in res) {
+      for (final c in l) {
+        if (!isFin(c.lat) || !isFin(c.lng)) continue;
+        final dup = out.indexWhere((x) => hav(x.lat, x.lng, c.lat, c.lng) < .3 && _nameSim(_toks(x.name), c.name) > .6);
+        if (dup >= 0) {
+          out[dup].conf = math.max(out[dup].conf, c.conf) + .05; // found twice: more likely right
+        } else {
+          out.add(c);
+        }
+      }
     }
-    return [];
+    return out;
+  }
+
+  static const _skip = {'the', 'of', 'and', 'in', 'near', 'at', 'a', 'an'};
+  static String _n(String w) {
+    final x = w.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    return const {'govt': 'government', 'gov': 'government', 'clg': 'college', 'hosp': 'hospital', 'rd': 'road', 'st': 'street'}[x] ?? x;
+  }
+
+  static List<String> _toks(String s) =>
+      s.replaceAll('&', ' and ').split(RegExp(r'[\s,./()-]+')).map(_n).where((w) => w.isNotEmpty && !_skip.contains(w)).toList();
+
+  /// Share of the query words found in [text] (0..1); close spellings count (turf / turff).
+  static double _nameSim(List<String> qt, String text) {
+    if (qt.isEmpty) return 0;
+    final tt = _toks(text);
+    var hit = 0.0;
+    for (final w in qt) {
+      if (tt.contains(w)) {
+        hit += 1;
+      } else if (tt.any((t) => (t.length > 3 && w.length > 3 && (t.startsWith(w) || w.startsWith(t))) || (w.length > 4 && osa(w, t, 1) <= 1))) {
+        hit += .8;
+      }
+    }
+    return hit / qt.length;
   }
 
   static GeoResult? _pickNear(List<_Cand> c, Pt? bias, String q) {
+    lastApprox = '';
     if (c.isEmpty) return null;
-    final top = c.map((x) => x.cls).reduce((a, b) => a > b ? a : b);
-    final g = c.where((x) => x.cls == top).toList();
-    final ql = q.toLowerCase().split(',').first.trim();
-    final e = g.where((x) => x.name.toLowerCase().trim() == ql).toList();
-    _Cand best;
-    if (e.length > 1 && bias != null) {
-      e.sort((x, y) =>
-          hav(bias.lat, bias.lng, x.lat, x.lng).compareTo(hav(bias.lat, bias.lng, y.lat, y.lng)));
-      best = e.first;
-    } else {
-      best = e.length == 1 ? e.first : g.first;
+    final qt = _toks(q);
+    double nameOf(_Cand x) => math.max(_nameSim(qt, x.name), _nameSim(qt, '${x.name} ${x.label}') * .95);
+    double score(_Cand x) {
+      final nm = nameOf(x);
+      final prox = bias == null ? .5 : math.exp(-hav(bias.lat, bias.lng, x.lat, x.lng) / 40);
+      // the name decides first (cubed: a full match beats a near one), then how close it is
+      var s = nm * nm * nm * .7 + prox * .3 + x.conf * .05;
+      // a town typed by its exact name ("Salem")
+      if (x.cls == 3 && _toks(x.name).join(' ') == qt.join(' ')) s += .2;
+      if (x.cls == 1) s -= .05; // a bare street / address
+      return s;
     }
+
+    final sc = {for (final x in c) x: score(x)};
+    final sorted = [...c]..sort((x, y) => sc[y]!.compareTo(sc[x]!));
+    final best = sorted.first;
+    if (nameOf(best) < .5) lastApprox = best.name; // nothing really matches: showing the closest town / area
     final alts = <Pt>[];
-    for (final x in c) {
-      if (identical(x, best) ||
-          x.cls < 2 ||
-          hav(x.lat, x.lng, best.lat, best.lng) < 25 ||
-          alts.any((a) => hav(a.lat, a.lng, x.lat, x.lng) < 25)) {
+    for (final x in sorted.skip(1)) {
+      if (nameOf(x) < .5 ||
+          hav(x.lat, x.lng, best.lat, best.lng) < 1 ||
+          alts.any((a) => hav(a.lat, a.lng, x.lat, x.lng) < 1)) {
         continue;
       }
       alts.add(Pt(x.name, x.lat, x.lng, x.label.isNotEmpty ? x.label : x.name));
     }
-    return GeoResult(best.name, best.lat, best.lng, best.label.isNotEmpty ? best.label : best.name, alts.take(3).toList());
+    return GeoResult(best.name, best.lat, best.lng, best.label.isNotEmpty ? best.label : best.name, alts.take(4).toList());
   }
 
   /// bias: the destination (when finding the start) or your live location
@@ -181,7 +286,7 @@ class Geo {
     if (gz != null) q = gz;
     bias ??= gps;
     final cc = userCC();
-    final k = 'v4|${q.toLowerCase()}|$cc|${bias != null ? '${bias.lat.round()},${bias.lng.round()}' : ''}';
+    final k = 'v5|${q.toLowerCase()}|$cc|${bias != null ? '${bias.lat.round()},${bias.lng.round()}' : ''}';
     GeoResult keep(GeoResult r) {
       gc[k] = r.toJson();
       Store.lsSet('gc2', gc);

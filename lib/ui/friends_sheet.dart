@@ -233,3 +233,130 @@ class _FriendsSheetState extends State<FriendsSheet> {
     );
   }
 }
+
+/// Small round pictures of the friends sharing their location now (on the trip card, in Trip Mode).
+/// Tap one: how far they are, and the road to them drawn in purple.
+class FriendAvatars extends StatefulWidget {
+  const FriendAvatars({super.key});
+  @override
+  State<FriendAvatars> createState() => _FriendAvatarsState();
+}
+
+class _FriendAvatarsState extends State<FriendAvatars> {
+  @override
+  void initState() {
+    super.initState();
+    Friends.i.watch(true);
+  }
+
+  @override
+  void dispose() {
+    Friends.i.watch(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Friends.i,
+      builder: (context, _) {
+        final f = Friends.i;
+        if (!f.watching) return const SizedBox.shrink();
+        final l = f.activeOthers;
+        if (l.isEmpty) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Row(children: [
+            Text('👥 ', style: TextStyle(fontSize: 12, color: TG.mu)),
+            for (final m in l.take(8))
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Tooltip(
+                  message: m.name.isNotEmpty ? m.name : m.email,
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () => friendDetails(context, m),
+                    child: CircleAvatar(
+                      radius: 14,
+                      backgroundColor: f.routeTo?.email == m.email ? const Color(0xFF6A1B9A) : const Color(0xFF8E24AA),
+                      child: Text(m.short.isNotEmpty ? m.short[0].toUpperCase() : '?',
+                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                ),
+              ),
+            if (l.length > 8) mu('+${l.length - 8}', size: 12),
+          ]),
+        );
+      },
+    );
+  }
+}
+
+/// A friend's details: last update, straight-line distance, and the road to them (drawn in purple on the map).
+void friendDetails(BuildContext context, Friend m0) {
+  final f = Friends.i;
+  final me = myLL();
+  if (me != null && f.routeTo?.email != m0.email) {
+    f.routeFor(m0, me).then((_) {
+      final r = f.route;
+      if (f.routeTo?.email == m0.email) app.cam(CamReq(fit: r != null && r.pts.length > 1 ? r.pts : [me, m0.ll]));
+    });
+  }
+  showModalBottomSheet(
+    context: context,
+    backgroundColor: TG.card,
+    builder: (_) => ListenableBuilder(
+      listenable: f,
+      builder: (context, _) {
+        final m = f.members.firstWhere((x) => x.email == m0.email, orElse: () => m0);
+        final km = f.kmTo(m);
+        final on = f.routeTo?.email == m.email;
+        final r = on ? f.route : null;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              CircleAvatar(
+                  backgroundColor: const Color(0xFF8E24AA),
+                  child: Text(m.short.isNotEmpty ? m.short[0].toUpperCase() : '?', style: const TextStyle(color: Colors.white))),
+              gap(10),
+              Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(m.name.isNotEmpty ? m.name : m.email,
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800), maxLines: 1, overflow: TextOverflow.ellipsis),
+                mu(m.active ? 'Sharing · updated ${ago(m.at)}' : 'Last seen ${ago(m.at)}', size: 12),
+              ])),
+            ]),
+            gap(12),
+            if (me == null)
+              mu('Your location is not known yet — turn on 🧭 to see how far they are.')
+            else ...[
+              if (km != null) Text('📏 ${km < 1 ? '${(km * 1000).round()} m' : '${km.toStringAsFixed(1)} km'} away in a straight line'),
+              gap(4),
+              if (on && r == null) mu('Finding the road…'),
+              if (r != null)
+                Text('🚗 ${r.km.toStringAsFixed(1)} km by road · about ${fmt(r.min)}',
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+              if (r != null) mu('The road to them is shown in purple on the map.', size: 12),
+            ],
+            gap(12),
+            Row(children: [
+              if (on)
+                OutlinedButton(
+                    onPressed: () {
+                      f.clearRoute();
+                      Navigator.of(context).maybePop();
+                    },
+                    child: const Text('Hide route'))
+              else if (me != null)
+                FilledButton(onPressed: () => f.routeFor(m, me), child: const Text('Show route')),
+              const Spacer(),
+              TextButton(onPressed: () => Navigator.of(context).maybePop(), child: const Text('Close')),
+            ]),
+          ]),
+        );
+      },
+    ),
+  );
+}

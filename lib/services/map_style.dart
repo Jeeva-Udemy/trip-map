@@ -47,8 +47,12 @@ class MapStyle {
   /// The vector map needs the internet; offline the saved Esri street map is shown instead.
   static bool vector() => lyr() == 'map' && !Net.ttTiles() && Net.online;
 
-  /// Changes when the map has to be drawn again (map colours, vector ↔ offline street map).
-  static String key(bool appLight) => '${dark(appLight)}|${vector()}';
+  /// Satellite / Hybrid drawn like Google Maps: sharp photos with the app's own crisp roads and names on top
+  /// (online; offline the saved Esri pictures are used).
+  static bool satVector() => (lyr() == 'sat' || lyr() == 'hyb') && !Net.ttTiles() && Net.online;
+
+  /// Changes when the map has to be drawn again (map colours, vector ↔ offline pictures).
+  static String key(bool appLight) => '${dark(appLight)}|${vector()}|${satVector()}';
 
   static bool traffic() => Store.ls('traffic') != null;
 
@@ -76,6 +80,7 @@ class MapStyle {
 
   static String attribution(String l0) {
     if (Net.ttTiles()) return l0 == 'map' || l0 == 'classic' ? 'Map © TomTom' : 'Imagery and labels © TomTom';
+    if (satVector()) return 'Imagery © Esri, Maxar, Earthstar Geographics · Roads and names © OpenStreetMap contributors';
     if (l0 == 'map' && vector()) return '© OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors';
     final l = l0 == 'classic' ? 'map' : l0;
     return {
@@ -90,6 +95,7 @@ class MapStyle {
     final l = lyr();
     final dk = dark(light);
     if (!forOffline && vector()) return jsonEncode(_vector(dk));
+    if (!forOffline && satVector()) return jsonEncode(_satellite(l == 'hyb'));
     final t = tiles(l, !dk, forOffline: forOffline);
     final sources = <String, dynamic>{};
     final layers = <Map<String, dynamic>>[
@@ -138,6 +144,92 @@ class MapStyle {
     ['get', 'name:latin'],
     ['get', 'name']
   ];
+
+  /// Google-Maps-like Satellite and Hybrid: photos, then (Hybrid) every road drawn clearly — highways yellow,
+  /// main roads white, small roads faint — and white names with a dark outline that stay readable on any photo.
+  /// Satellite shows the photos with only the main roads and the names of places, like Google's satellite view.
+  static Map<String, dynamic> _satellite(bool hybrid) {
+    final layers = <Map<String, dynamic>>[
+      {'id': 'bg', 'type': 'background', 'paint': {'background-color': '#1b2a1f'}},
+      {
+        'id': 'photo', 'type': 'raster', 'source': 'photo',
+        // a touch more contrast and colour: Google's photos look crisper than the raw Esri ones
+        'paint': {'raster-contrast': .08, 'raster-saturation': .12, 'raster-fade-duration': 150}
+      },
+      {
+        'id': 'boundary', 'type': 'line', 'source': 'omt', 'source-layer': 'boundary',
+        'filter': ['<=', ['get', 'admin_level'], 4],
+        'paint': {'line-color': '#ffffff', 'line-opacity': .6, 'line-width': 1, 'line-dasharray': [3, 2]}
+      },
+    ];
+    // roads: thin dark outline + colour, so they stand out on the photos
+    final groups = [
+      if (hybrid) ('minor', ['minor', 'service'], 13, '#ffffff', .55, [13, .6, 16, 3, 18, 8]),
+      ('major', ['primary', 'secondary', 'tertiary'], hybrid ? 8 : 10, '#ffffff', hybrid ? .85 : .6, [8, .6, 12, 1.8, 16, 6, 18, 14]),
+      ('hw', ['motorway', 'trunk'], 5, '#f9d26b', hybrid ? .95 : .8, [5, .8, 10, 2, 14, 5, 16, 9, 18, 18]),
+    ];
+    for (final g in groups) {
+      final f = _cls(g.$2);
+      layers.add({
+        'id': 's-${g.$1}-case', 'type': 'line', 'source': 'omt', 'source-layer': 'transportation', 'minzoom': g.$3,
+        'filter': f, 'layout': {'line-join': 'round', 'line-cap': 'round'},
+        'paint': {
+          'line-color': '#000000',
+          'line-opacity': g.$5 * .45,
+          'line-width': _w([for (var i = 0; i < g.$6.length; i++) i.isOdd ? g.$6[i] + 1.6 : g.$6[i]])
+        }
+      });
+      layers.add({
+        'id': 's-${g.$1}', 'type': 'line', 'source': 'omt', 'source-layer': 'transportation', 'minzoom': g.$3,
+        'filter': f, 'layout': {'line-join': 'round', 'line-cap': 'round'},
+        'paint': {'line-color': g.$4, 'line-opacity': g.$5, 'line-width': _w(g.$6)}
+      });
+    }
+    const halo = '#000000';
+    layers.addAll([
+      if (hybrid)
+        {
+          'id': 's-road-name', 'type': 'symbol', 'source': 'omt', 'source-layer': 'transportation_name', 'minzoom': 13,
+          'layout': {'symbol-placement': 'line', 'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': _w([13, 10.5, 17, 13])},
+          'paint': {'text-color': '#ffffff', 'text-halo-color': halo, 'text-halo-width': 1.6, 'text-halo-blur': .5}
+        },
+      {
+        'id': 's-road-ref', 'type': 'symbol', 'source': 'omt', 'source-layer': 'transportation_name', 'minzoom': 8,
+        'filter': ['all', _cls(['motorway', 'trunk', 'primary']), ['has', 'ref']],
+        'layout': {
+          'symbol-placement': 'line', 'symbol-spacing': 400, 'text-field': ['get', 'ref'], 'text-font': Cfg.fontBold,
+          'text-size': 10.5, 'text-rotation-alignment': 'viewport'
+        },
+        'paint': {'text-color': '#3c2f00', 'text-halo-color': '#f9d26b', 'text-halo-width': 3}
+      },
+      {
+        'id': 's-water-name', 'type': 'symbol', 'source': 'omt', 'source-layer': 'water_name', 'minzoom': 11,
+        'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': 11.5},
+        'paint': {'text-color': '#bfe3ff', 'text-halo-color': halo, 'text-halo-width': 1.4}
+      },
+      {
+        'id': 's-place-small', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 11,
+        'filter': _cls(['village', 'suburb', 'neighbourhood', 'quarter', 'hamlet']),
+        'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': _w([11, 11, 15, 14]), 'text-max-width': 8},
+        'paint': {'text-color': '#ffffff', 'text-halo-color': halo, 'text-halo-width': 1.6, 'text-halo-blur': .5}
+      },
+      {
+        'id': 's-place-town', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 4,
+        'filter': _cls(['city', 'town']),
+        'layout': {'text-field': _name, 'text-font': Cfg.fontBold, 'text-size': _w([5, 11.5, 10, 14.5, 14, 18]), 'text-max-width': 8},
+        'paint': {'text-color': '#ffffff', 'text-halo-color': halo, 'text-halo-width': 1.8, 'text-halo-blur': .5}
+      },
+    ]);
+    return {
+      'version': 8,
+      'glyphs': Cfg.glyphs,
+      'sources': {
+        'photo': {'type': 'raster', 'tiles': [esri['sat']![0]], 'tileSize': 256, 'maxzoom': maxZoomOf(esri['sat']![0])},
+        'omt': {'type': 'vector', 'url': _omt},
+      },
+      'layers': layers,
+    };
+  }
 
   /// Light (Google-Maps-like) or dark (navy, like a car screen) map from OpenStreetMap vector tiles.
   /// Bridges / flyovers get a darker outline so you can tell them from the service road beside them.

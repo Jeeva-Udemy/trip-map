@@ -459,7 +459,7 @@ class TgMapState extends State<TgMap> {
     }
     // friends sharing their location (👥)
     final fr = Friends.i;
-    if (fr.show) {
+    if (fr.show || fr.watching || fr.routeTo != null) {
       final rt = fr.route;
       if (rt != null && rt.pts.length > 1) lines.add(_line(rt.pts, '#8e24aa', 5, .95, cas: true, z: 9));
       for (final m in fr.members) {
