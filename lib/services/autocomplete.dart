@@ -7,6 +7,8 @@ import '../core/util.dart';
 import 'backend.dart';
 import 'geocode.dart';
 import 'net.dart';
+import 'picks.dart';
+import 'place_files.dart';
 import 'places.dart';
 
 /// One suggestion in the search-as-you-type list.
@@ -28,8 +30,8 @@ class AcItem {
   AcItem(this.e, this.s);
 }
 
-const acIcons = {'rec': '🕘', 'sea': '⭐', 'gz': '📍', 'st': '🗺️', 'reg': '🗺️', 'db': '🏞️', 'web': '🔎'};
-const _ack = {'rec': 14, 'sea': 8, 'gz': 6, 'st': 2, 'reg': 3, 'db': 4, 'web': 0};
+const acIcons = {'rec': '🕘', 'sea': '⭐', 'gz': '📍', 'st': '🗺️', 'reg': '🗺️', 'db': '🏞️', 'web': '🔎', 'pf': '📌', 'pick': '👍'};
+const _ack = {'rec': 14, 'sea': 8, 'gz': 6, 'st': 2, 'reg': 3, 'db': 4, 'web': 0, 'pf': 0, 'pick': 0};
 
 /// Instant, typo-tolerant suggestions (popular towns, your trips, our database) + live results.
 class AC {
@@ -192,9 +194,41 @@ class AC {
     return null;
   }
 
+  /// Suggestions from outside the phone's lists: places other people picked for these words (👍),
+  /// the offline place files (📍, also without internet), then the online services (🔎).
   static Future<List<AcE>> fetch(String q, Pt? b) async {
     final k = acNorm(q);
     if (_remote.containsKey(k)) return _remote[k]!;
+    final pkF = Picks.find(q, b);
+    final pfF = b != null
+        ? PlaceFiles.search(q, b.lat, b.lng, limit: 6).catchError((_) => <PFHit>[])
+        : Future.value(<PFHit>[]);
+    var web = <AcE>[];
+    if (Net.online) {
+      try {
+        web = await _web(q, b);
+      } catch (_) {}
+    }
+    final pk = await pkF, pf = await pfF;
+    String cat(String c) => c.isEmpty || c == 'town' ? '' : c.replaceAll('_', ' ');
+    final top = <AcE>[
+      for (final p in pk) AcE(p.$1, [], p.$2.isNotEmpty ? p.$2 : 'Picked by others', p.$3, p.$4, 'pick'),
+      for (final h in pf)
+        AcE(h.p.n, [], [h.p.ar, cat(h.p.c)].where((s) => s.isNotEmpty && s.toLowerCase() != h.p.n.toLowerCase()).join(' · '),
+            h.p.a, h.p.o, 'pf'),
+    ];
+    final out = <AcE>[];
+    for (final e in [...top, ...web]) {
+      // the same place from two sources: keep the first
+      if (out.any((x) => hav(x.a, x.o, e.a, e.o) < .25 && x.nn.first == e.nn.first)) continue;
+      out.add(e);
+    }
+    final l = out.take(8).toList();
+    if (Net.online) _remote[k] = l; // offline lists may be missing the online results: don't keep them
+    return l;
+  }
+
+  static Future<List<AcE>> _web(String q, Pt? b) async {
     final cc = Geo.userCC();
     List<AcE>? l;
     if (Net.ttOn()) {
@@ -250,7 +284,6 @@ class AC {
         ...l.where((p) => !es.any((e) => hav(e.a, e.o, p.a, p.o) < .3)),
       ].take(8).toList();
     }
-    _remote[k] = l;
     return l;
   }
 

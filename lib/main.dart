@@ -5,6 +5,7 @@ import 'services/auth.dart';
 import 'services/autocomplete.dart';
 import 'services/friends.dart';
 import 'services/net.dart';
+import 'services/place_files.dart';
 import 'core/store.dart';
 import 'ui/admin_tab.dart';
 import 'ui/common.dart';
@@ -19,6 +20,7 @@ Future<void> main() async {
   await Net.init();
   Auth.init();
   AC.refreshNames();
+  PlaceFiles.ensureManifest(); // offline place search: the list of areas (refreshed once a day)
   // photos saved for offline use go into the image cache
   app.precacheUrl = (u) async {
     try {

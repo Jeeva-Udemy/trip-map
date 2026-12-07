@@ -6,6 +6,8 @@ import '../core/models.dart';
 import '../core/util.dart';
 import '../services/autocomplete.dart';
 import '../services/net.dart';
+import '../services/picks.dart';
+import '../services/place_files.dart';
 import 'common.dart';
 
 /// A text field with instant, typo-tolerant place suggestions (like Google Maps).
@@ -102,7 +104,8 @@ class _AcFieldState extends State<AcField> {
     _items = loc;
     final cached = AC.cachedRemote(q);
     if (cached != null && cached.isNotEmpty) _items = AC.merge(loc, cached);
-    final go = q.length >= 3 && Net.online;
+    // offline: the place files already on the phone are still searched
+    final go = q.length >= 3 && (Net.online || PlaceFiles.on);
     _loading = go && loc.length < 6;
     _show();
     if (!go) return;
@@ -119,6 +122,8 @@ class _AcFieldState extends State<AcField> {
   }
 
   void _pick(AcItem x) {
+    // typed words → the place tapped: shared so others typing the same (or misspelt) words find it first
+    if (const {'web', 'pf', 'pick'}.contains(x.e.k)) Picks.save(widget.ctrl.text, x.e.n, x.e.sub, x.e.a, x.e.o);
     AC.use(x.e);
     widget.ctrl.text = x.e.n;
     widget.onChanged?.call(x.e.n);

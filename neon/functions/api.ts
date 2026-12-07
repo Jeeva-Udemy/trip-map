@@ -308,12 +308,41 @@ async function videoStatus(u: User) {
   };
 }
 
+// ---------------------------------------------------------------- search picks ("learn from users")
+const pickQ = (s: unknown) => str(s, 80).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/** Places other people picked for these words, near the searcher (within ~150 km), most picked first.
+ *  A pick shows for everyone once 2 different people chose it. */
+async function picks(q0: string, lat: number, lng: number) {
+  const qq = pickQ(q0);
+  if (qq.length < 3) return { ok: true, picks: [] };
+  const near = Number.isFinite(lat) && Number.isFinite(lng);
+  const { rows } = await q(`select name, label, lat, lng, n from search_picks
+      where (q = $1 or q like $1 || ' %') and n >= 2
+        ${near ? 'and abs(lat - $2) < 1.4 and abs(lng - $3) < 1.4' : ''}
+      order by (q = $1) desc, n desc, updated desc limit 5`, near ? [qq, lat, lng] : [qq]);
+  return { ok: true, picks: rows };
+}
+
 // ---------------------------------------------------------------- POST actions
 async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
   const u = await who(b.token);
   switch (b.action) {
     case 'whoami':
       return { ok: true, email: u.email, admin: u.admin };
+
+    case 'pickSave': { // a signed-in user typed b.q and picked this place from the results
+      const qq = pickQ(b.q), name = str(b.name, 120), label = str(b.label, 200);
+      const lat = Math.round(num(b.lat) * 1e5) / 1e5, lng = Math.round(num(b.lng) * 1e5) / 1e5;
+      if (qq.length < 3 || !name || !Number.isFinite(lat) || !Number.isFinite(lng)) return { ok: true };
+      if (qq === name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()) return { ok: true }; // typed it exactly: nothing to learn
+      await q(`insert into search_picks (q, name, label, lat, lng, n, users) values ($1, $2, $3, $4, $5, 1, array[$6])
+        on conflict (q, name, lat, lng) do update set
+          n = search_picks.n + (case when $6 = any(search_picks.users) then 0 else 1 end),
+          users = case when $6 = any(search_picks.users) then search_picks.users else (search_picks.users || $6)[1:50] end,
+          label = excluded.label, updated = now()`, [qq, name, label, lat, lng, u.email]);
+      return { ok: true };
+    }
 
     case 'putCache': {
       const k = str(b.k, 80), lst = b.list;
@@ -709,6 +738,7 @@ app.get('/', async (c) => {
         return c.redirect(url, 302);
       }
       case 'places': return c.json(await communityPlaces());
+      case 'picks': return c.json(await picks(str(p('q'), 80), num(p('lat')), num(p('lng'))));
       default: return c.json({ ok: true });
     }
   } catch (e) {

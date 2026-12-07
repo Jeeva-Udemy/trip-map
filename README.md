@@ -80,6 +80,20 @@ Everything is built by GitHub Actions — nothing to install on your laptop.
 Settings → Pages → Source: **GitHub Actions**, then re-run the workflow.
 Web app: `https://<your-user>.github.io/<repo-name>/`
 
+### 6. Offline place search (Google-Maps-like search for shops, colleges, grounds…)
+Places come from **Overture Maps** (free, open data). A monthly job cuts them into small area files and
+publishes them on the GitHub Pages of a **second, public repository**; the app downloads only the areas it searches.
+1. Create a new **public** repository, e.g. `trip-map-places` (leave it empty).
+2. GitHub → your picture → Settings → Developer settings → **Fine-grained tokens** → Generate:
+   repository access **Only select repositories → trip-map-places**, permission **Contents: Read and write**.
+3. In **this** repository (Settings → Secrets and variables → Actions):
+   secret `PLACES_DEPLOY_TOKEN` = that token; variable `PLACES_REPO` = `<your-user>/trip-map-places`;
+   optional variable `PLACES_REGION` = `tamilnadu`, `south` (default) or `india`.
+4. Actions → **Place files** → Run workflow (tick *dry run* first to see the counts and sizes in the run summary).
+5. In `trip-map-places`: Settings → Pages → Source **Deploy from a branch** → branch `gh-pages`, folder `/ (root)`.
+6. Variable `PLACES_URL` = `https://<your-user>.github.io/trip-map-places/` (lower-case user name), then re-run
+   **Build Android, Web & iOS**. The job then refreshes the files on the 3rd of every month by itself.
+
 ## Getting the apps
 Actions → latest run → **Artifacts**:
 - `tour-guide-android-apk` → unzip, copy `app-release.apk` to the phone, install.
@@ -97,6 +111,8 @@ If the **Check code** step shows errors, copy them from the log and send them to
 - `tool/setup_platforms.sh` – creates android/ios/web folders in CI and adds permissions
 - `tool/web/trip_video.js` – web video encoder (WebCodecs + mp4-muxer), copied into `web/` by the setup script
 - `neon/` – backend: `functions/api.ts` (API), `neon.ts` (config), `sql/` (tables), `scripts/` (migrate / import), `data/` (CSV to import)
+- `tool/places/build_places.py` + `.github/workflows/places.yml` – monthly offline place files (Overture Maps);
+  `lib/services/place_files.dart` – on-phone place search; `picks.dart` – learning from what users pick
 - `backend/Code.gs` – the old Apps Script backend, commented out (reference only)
 
 ## Where every secret lives

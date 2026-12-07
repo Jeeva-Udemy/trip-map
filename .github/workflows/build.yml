@@ -4,13 +4,14 @@ name: Build Android, Web & iOS
 #   Secrets:   ANDROID_KEYSTORE_B64   (contents of keystore_base64.txt — keeps Google sign-in working on Android)
 #   Variables: BACKEND_URL            (your Neon Function URL — shown at the end of the "Deploy backend" run)
 #              TT_PROXY               (1 = TomTom through the backend; the TomTom key is NOT built into the app)
+#              PLACES_URL             (offline place search files, e.g. https://<you>.github.io/trip-map-places/)
 #              GOOGLE_WEB_CLIENT_ID   (OAuth client, type Web application)
 #              GOOGLE_IOS_CLIENT_ID   (optional, OAuth client, type iOS)
 
 on:
   push:
     branches: [main]
-    paths-ignore: ['neon/**', 'backend/**', '**.md']
+    paths-ignore: ['neon/**', 'backend/**', '**.md', 'tool/places/**', '.github/workflows/places.yml']
   workflow_dispatch:
 
 permissions:
@@ -26,6 +27,7 @@ env:
   DEFINES: >-
     --dart-define=TT_PROXY=${{ vars.TT_PROXY }}
     --dart-define=BACKEND_URL=${{ vars.BACKEND_URL }}
+    --dart-define=PLACES_URL=${{ vars.PLACES_URL }}
     --dart-define=GOOGLE_WEB_CLIENT_ID=${{ vars.GOOGLE_WEB_CLIENT_ID }}
     --dart-define=GOOGLE_IOS_CLIENT_ID=${{ vars.GOOGLE_IOS_CLIENT_ID }}
 

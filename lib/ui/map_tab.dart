@@ -14,6 +14,7 @@ import 'common.dart';
 import 'help_sheet.dart';
 import 'map_view.dart';
 import 'nav_view.dart';
+import 'places_sheet.dart';
 import '../services/auth.dart';
 import 'sheet_content.dart';
 import 'suggest_page.dart';
@@ -475,6 +476,7 @@ class _MapTabState extends State<MapTab> {
             a.notify();
             a.toast(MapStyle.traffic() ? 'Traffic layer on: green = moving, orange/red = slow' : 'Traffic layer off');
           }),
+      OutlinedButton(onPressed: () => openPlacesSheet(context), child: const Text('📌 Offline places')),
       OutlinedButton(onPressed: () => openHelp(context), child: const Text('💬 Help')),
       DropdownButton<String>(
         value: TG.light ? 'light' : 'dark',

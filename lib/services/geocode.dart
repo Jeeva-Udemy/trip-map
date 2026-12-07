@@ -4,6 +4,8 @@ import '../core/models.dart';
 import '../core/store.dart';
 import '../core/util.dart';
 import 'net.dart';
+import 'picks.dart';
+import 'place_files.dart';
 
 class GeoResult {
   String name, label;
@@ -100,6 +102,10 @@ class Geo {
     }).toList();
   }
 
+  static Future<List<_Cand>> _filePlaces(String q, Pt bias) async => (await PlaceFiles.search(q, bias.lat, bias.lng, limit: 8))
+      .map((h) => _Cand(h.p.n, h.p.a, h.p.o, h.p.c == 'town' ? 3 : 2, h.label, .85))
+      .toList();
+
   static Future<List<_Cand>> _cands(String q, Pt? bias, String cc) async {
     final tasks = <Future<List<_Cand>>>[];
     Future<List<_Cand>> safe(Future<List<_Cand>> Function() f) async {
@@ -140,6 +146,9 @@ class Geo {
         }
       }());
     }
+    // the offline place files (Overture: shops, colleges, grounds…) and what other people picked for these words
+    if (bias != null) tasks.add(safe(() => _filePlaces(q, bias)));
+    tasks.add(safe(() async => (await Picks.find(q, bias)).map((p) => _Cand(p.$1, p.$3, p.$4, 2, p.$2, .95)).toList()));
     tasks.add(safe(() => esri(q, bias, cc)));
     // OpenStreetMap: around you first (Nominatim asks for one request at a time, so these two run in turn)
     tasks.add(safe(() async {
@@ -295,6 +304,13 @@ class Geo {
 
     if (!Net.online) {
       if (gc[k] != null) return GeoResult.fromJson(gc[k]);
+      // offline: the place files already on the phone
+      if (bias != null) {
+        try {
+          final r = _pickNear(await _filePlaces(q, bias), bias, q);
+          if (r != null && lastApprox.isEmpty) return r;
+        } catch (_) {}
+      }
       throw 'You are offline and “$q” has not been searched before.';
     }
     try {

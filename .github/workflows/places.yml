@@ -1,0 +1,56 @@
+# Builds the offline place-search files from Overture Maps (free, open data) and publishes them as a
+# static website on GitHub Pages of a separate PUBLIC data repository (the app downloads only the areas it needs).
+#
+# Runs on the 3rd of every month, or by hand: Actions → "Place files" → Run workflow.
+#
+# Needs (repo Settings → Secrets and variables → Actions):
+#   Secret    PLACES_DEPLOY_TOKEN   fine-grained token with "Contents: Read and write" on the data repository
+#   Variable  PLACES_REPO           the data repository, e.g.  Jeeva-Udemy/trip-map-places
+#   Variable  PLACES_REGION         optional: tamilnadu | south (default) | india
+name: Place files
+
+on:
+  schedule:
+    - cron: "17 2 3 * *"   # 3rd of the month, 07:47 IST
+  workflow_dispatch:
+    inputs:
+      region:
+        description: "Region: tamilnadu, south or india (or south,west,north,east)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Only measure (count places and sizes), don't publish"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install duckdb==1.*
+
+      - name: Build the place files
+        run: python tool/places/build_places.py --out site --region "${{ inputs.region || vars.PLACES_REGION || 'south' }}"
+
+      - name: Publish to the data repository's GitHub Pages
+        if: ${{ !inputs.dry_run }}
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          personal_token: ${{ secrets.PLACES_DEPLOY_TOKEN }}
+          external_repository: ${{ vars.PLACES_REPO }}
+          publish_branch: gh-pages
+          publish_dir: ./site
+          force_orphan: true   # keep only the latest files (the repository doesn't grow every month)
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+          commit_message: "Place files ${{ github.run_number }}"
