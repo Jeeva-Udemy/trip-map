@@ -11,9 +11,22 @@ import 'backend.dart';
 
 class HttpErr implements Exception {
   final int code;
-  HttpErr(this.code);
+  /// The server's own reason, when it sent one ({"error": "..."}), e.g. "TomTom is not set up."
+  final String why;
+  HttpErr(this.code, [this.why = '']);
   @override
-  String toString() => 'HTTP $code';
+  String toString() => 'HTTP $code${why.isNotEmpty ? ' ($why)' : ''}';
+}
+
+String _why(http.Response r) {
+  try {
+    final j = jsonDecode(utf8.decode(r.bodyBytes));
+    if (j is Map && j['error'] != null) return j['error'].toString();
+    // TomTom's own errors: {"detailedError": {"message": "..."}} or {"errorText": "..."}
+    if (j is Map && j['detailedError'] is Map) return (j['detailedError'] as Map)['message']?.toString() ?? '';
+    if (j is Map && j['errorText'] != null) return j['errorText'].toString();
+  } catch (_) {}
+  return '';
 }
 
 /// Network helpers + online/offline state + TomTom availability.
@@ -36,7 +49,7 @@ class Net {
 
   static Future<http.Response> get(String url, {int ms = 20000, Map<String, String>? headers}) async {
     final r = await http.get(Uri.parse(url), headers: headers).timeout(Duration(milliseconds: ms));
-    if (r.statusCode < 200 || r.statusCode >= 300) throw HttpErr(r.statusCode);
+    if (r.statusCode < 200 || r.statusCode >= 300) throw HttpErr(r.statusCode, _why(r));
     return r;
   }
 
@@ -81,9 +94,25 @@ class Net {
 
   static final ttChanged = ValueNotifier<int>(0);
 
+  /// Why TomTom was switched off last time (shown in ⋯ → Maps: TomTom and in the toast).
+  static String ttWhy = '';
+
   static void ttFail(Object e) {
     if (e is HttpErr && (e.code == 401 || e.code == 403 || e.code == 404 || e.code == 429)) {
-      ttSet(e.code == 429 ? 'limit reached' : 'limit reached or key not valid');
+      final w = e.why.toLowerCase();
+      // the real reason, from our backend or from TomTom, instead of a guess
+      ttWhy = w.contains('not set up')
+          ? 'no TomTom key on the server — add the TOMTOM_KEY secret and run “Deploy backend”'
+          : w.contains('too many')
+              ? 'too many requests from this phone, try again in a minute'
+              : w.contains('not allowed')
+                  ? 'this TomTom service is blocked by the server'
+                  : e.code == 429
+                      ? 'TomTom daily limit reached'
+                      : e.code == 403 || e.code == 401
+                          ? 'TomTom refused the key${e.why.isNotEmpty ? ': ${e.why}' : ''}'
+                          : 'HTTP ${e.code}${e.why.isNotEmpty ? ': ${e.why}' : ''}';
+      ttSet(ttWhy);
     }
   }
 }

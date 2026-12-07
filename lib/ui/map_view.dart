@@ -36,7 +36,10 @@ class TgMapState extends State<TgMap> {
   Offset? _down;
   double _moved = 0;
 
-  String _key() => '${MapStyle.lyr()}|${Net.prov()}|${MapStyle.traffic()}|${MapStyle.key(TG.light)}|${Net.ttTiles()}|${Net.ttOn()}';
+  // TomTom going up / down only matters when the picture uses it (TomTom tiles or the traffic layer):
+  // otherwise a TomTom hiccup re-drew the whole map for nothing.
+  String _key() =>
+      '${MapStyle.lyr()}|${Net.prov()}|${MapStyle.traffic() && Net.ttOn()}|${MapStyle.key(TG.light)}|${Net.ttTiles()}';
 
   /// Where the camera was: a re-created map (new style, internet lost / back) opens here
   /// instead of zoomed out over the whole country.
@@ -54,7 +57,7 @@ class TgMapState extends State<TgMap> {
   void initState() {
     super.initState();
     styleKey = _key();
-    style = MapStyle.build(light: TG.light);
+    style = _created = MapStyle.build(light: TG.light);
     app.addListener(_changed);
     Friends.i.addListener(_changed);
     app.camReq.addListener(_cam);
@@ -81,8 +84,39 @@ class TgMapState extends State<TgMap> {
     _saveCam();
     ready = false;
     _sent.clear();
-    setState(() => style = MapStyle.build(light: TG.light));
+    final ns = MapStyle.build(light: TG.light);
+    final m = c;
+    if (m == null) {
+      setState(() => style = _created = ns);
+      return;
+    }
+    // Change the picture inside the same native map. Throwing the map away and making a new one
+    // (a new key) left a black screen on some Android phones until the app was reopened.
+    style = ns;
+    final seq = ++_styleSeq;
+    () async {
+      try {
+        await m.setStyle(ns);
+      } catch (_) {
+        if (mounted && seq == _styleSeq) {
+          setState(() {
+            _mapGen++; // last resort: a new map
+            _created = ns;
+          });
+        }
+        return;
+      }
+      // onStyleLoadedCallback adds our layers again; if a phone doesn't call it, do it ourselves
+      await Future.delayed(const Duration(milliseconds: 2500));
+      if (mounted && seq == _styleSeq && !ready) _onStyle();
+    }();
   }
+
+  int _styleSeq = 0, _mapGen = 0;
+
+  /// The style the native map was created with. Later changes go through setStyle (above), so the widget
+  /// keeps this one and doesn't ask the map to load a style twice.
+  String _created = '';
 
   void restyle() => _restyle();
 
@@ -405,6 +439,15 @@ class TgMapState extends State<TgMap> {
           }
         }
       }
+      // Trip Mode off and no road (yet): still show where you are going, and where from
+      final d0 = a.dest;
+      if (!trip && d0 != null && (r == null || r.pts.length < 2)) {
+        final f = d0.from;
+        if (f != null && f.name != 'My location') {
+          pts.add(_pt(LL(f.lat, f.lng), {'r': 11, 'c': _rt, 'sw': 2, 'num': 'A', 'z': 5}));
+        }
+        pts.add(_pt(LL(d0.lat, d0.lng), {'r': 10, 'c': '#d93025', 'sw': 3, 'z': 6, if (d0.name.isNotEmpty) 'lbl': d0.name}));
+      }
       final t = trip ? a.tour : null;
       if (t != null) {
         for (final pass in [true, false]) {
@@ -490,7 +533,8 @@ class TgMapState extends State<TgMap> {
     ({double a, double o, double acc, double? h})? g;
     if (a.trk.on && a.trk.disp != null) {
       g = a.trk.disp;
-    } else if (a.gpsPos != null && a.start == null) {
+    } else if (a.gpsPos != null && (a.start == null || !trip || a.dest?.from?.name == 'My location')) {
+      // your position (the blue dot), like Google Maps — also with a route on the map
       g = (a: a.gpsPos!.lat, o: a.gpsPos!.lng, acc: 0.0, h: null);
     }
     final gg = g;
@@ -666,8 +710,8 @@ class TgMapState extends State<TgMap> {
       },
       onPointerUp: (_) => _down = null,
       child: MapLibreMap(
-        key: ValueKey(styleKey),
-        styleString: style,
+        key: ValueKey(_mapGen),
+        styleString: _created,
         initialCameraPosition: _lastCam ?? const CameraPosition(target: LatLng(22.5, 79), zoom: 3.8),
         trackCameraPosition: true,
         featureTapsTriggersMapClick: true,
@@ -675,7 +719,11 @@ class TgMapState extends State<TgMap> {
         rotateGesturesEnabled: true,
         tiltGesturesEnabled: false,
         attributionButtonPosition: AttributionButtonPosition.bottomLeft,
-        onMapCreated: (ctl) => c = ctl,
+        onMapCreated: (ctl) {
+          c = ctl;
+          ready = false;
+          _sent.clear();
+        },
         onStyleLoadedCallback: _onStyle,
         onMapClick: _onClick,
         onCameraIdle: () {

@@ -29,6 +29,9 @@ class MapTab extends StatefulWidget {
 class _MapTabState extends State<MapTab> {
   final mapKey = GlobalKey<TgMapState>();
   final sheetCtl = DraggableScrollableController();
+  /// The list inside the panel. Kept so it can be scrolled back to the top when the panel is moved by the app:
+  /// a list left scrolled down makes the panel ignore upward drags (Flutter scrolls the list instead).
+  ScrollController? _sc;
   bool barMin = false, opts = false;
   static const sizes = {'peek': .16, 'half': .46, 'full': .88};
 
@@ -55,9 +58,45 @@ class _MapTabState extends State<MapTab> {
 
   void _sheet() {
     final s = sizes[app.sheetReq.value] ?? .46;
+    _listTop();
     if (sheetCtl.isAttached) {
       sheetCtl.animateTo(s, duration: const Duration(milliseconds: 280), curve: Curves.easeOut);
     }
+  }
+
+  void _listTop() {
+    final c = _sc;
+    if (c != null && c.hasClients && c.offset > 0) c.jumpTo(0);
+  }
+
+  /// Dragging the grey handle at the top of the panel always moves the panel (never the list inside it).
+  void _handleDrag(DragUpdateDetails d) {
+    if (!sheetCtl.isAttached) return;
+    _listTop();
+    final h = MediaQuery.sizeOf(context).height;
+    sheetCtl.jumpTo((sheetCtl.size - d.delta.dy / h).clamp(.1, .9));
+  }
+
+  void _handleEnd(DragEndDetails d) {
+    if (!sheetCtl.isAttached) return;
+    final v = d.primaryVelocity ?? 0, cur = sheetCtl.size;
+    const snaps = [.16, .46, .88];
+    double to;
+    if (v < -400) {
+      to = snaps.firstWhere((x) => x > cur + .02, orElse: () => snaps.last);
+    } else if (v > 400) {
+      to = snaps.lastWhere((x) => x < cur - .02, orElse: () => snaps.first);
+    } else {
+      to = snaps.reduce((a, b) => (a - cur).abs() < (b - cur).abs() ? a : b);
+    }
+    sheetCtl.animateTo(to, duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+  }
+
+  void _handleTap() {
+    if (!sheetCtl.isAttached) return;
+    _listTop();
+    sheetCtl.animateTo(sheetCtl.size < .3 ? .46 : (sheetCtl.size < .6 ? .88 : .16),
+        duration: const Duration(milliseconds: 240), curve: Curves.easeOut);
   }
 
   void _bar() {
@@ -186,12 +225,15 @@ class _MapTabState extends State<MapTab> {
             maxChildSize: .9,
             snap: true,
             snapSizes: const [.16, .46, .88],
-            builder: (context, sc) => Material(
-              color: TG.card,
-              elevation: 12,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-              child: SheetContent(sc: sc),
-            ),
+            builder: (context, sc) {
+              _sc = sc;
+              return Material(
+                color: TG.card,
+                elevation: 12,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                child: SheetContent(sc: sc, onDrag: _handleDrag, onDragEnd: _handleEnd, onTap: _handleTap),
+              );
+            },
           )),
           // search bar
           Positioned(left: 0, right: 0, top: 0, child: SafeArea(bottom: false, child: _searchBar(context))),

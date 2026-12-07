@@ -693,6 +693,24 @@ const fail = (e: unknown) => ({ ok: false, error: typeof e === 'string' ? e : (e
 // anything unexpected still answers with JSON (and the CORS headers), so the app can show the reason
 app.onError((e, c) => c.json(fail(e), 500));
 
+// TomTom keys can be limited to some web sites ("domain whitelisting" in MyTomTom → Keys). A request from this
+// server has no web site, so TomTom answered 403 "InvalidReferer". Send the web app's address as the Referer:
+// TOMTOM_REFERER if set, else the first ALLOWED_ORIGINS entry (e.g. https://jeeva-udemy.github.io).
+const ttHeaders = (): Record<string, string> => {
+  const ref = String(process.env.TOMTOM_REFERER || origins[0] || '').trim();
+  return ref ? { Referer: ref.replace(/\/*$/, '/'), Origin: ref.replace(/\/+$/, '') } : {};
+};
+
+// Open <BACKEND_URL>/tt-check in a browser to see whether the TomTom proxy works (the key itself is never shown).
+app.get('/tt-check', async (c) => {
+  const key = process.env.TOMTOM_KEY;
+  if (!key) return c.json({ ok: false, keySet: false, error: 'TOMTOM_KEY is not set on the server. Add the GitHub secret TOMTOM_KEY, then run Actions → Deploy backend.' });
+  const r = await fetch(`https://api.tomtom.com/routing/1/calculateRoute/12.9716,77.5946:12.9800,77.6000/json?key=${encodeURIComponent(key)}`, { headers: ttHeaders() });
+  let detail = '';
+  if (!r.ok) { try { detail = (await r.text()).slice(0, 300); } catch { /* ignore */ } }
+  return c.json({ ok: r.ok, keySet: true, keyLength: key.length, referer: ttHeaders().Referer || '', tomtomStatus: r.status, detail });
+});
+
 app.get('/tt/*', async (c) => {
   const key = process.env.TOMTOM_KEY;
   if (!key) return c.json({ ok: false, error: 'TomTom is not set up.' }, 404);
@@ -704,7 +722,7 @@ app.get('/tt/*', async (c) => {
   u.searchParams.delete('key');
   u.searchParams.delete('p');
   u.searchParams.set('key', key);
-  const r = await fetch(`https://api.tomtom.com/${path}?${u.searchParams.toString()}`);
+  const r = await fetch(`https://api.tomtom.com/${path}?${u.searchParams.toString()}`, { headers: ttHeaders() });
   const tile = path.startsWith('map/') || path.startsWith('traffic/');
   return new Response(r.body, {
     status: r.status,

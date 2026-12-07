@@ -942,6 +942,16 @@ abstract class AppBase extends ChangeNotifier {
   }
 
   void fit() {
+    // Trip Mode off: the road (or start + destination), like Google Maps
+    if (!tripMode && dest != null) {
+      if (route != null && route!.pts.length > 1) {
+        fitRoute();
+        return;
+      }
+      final d = dest!, f = d.from;
+      cam(f == null ? CamReq(center: LL(d.lat, d.lng), zoom: 15) : CamReq(fit: [LL(f.lat, f.lng), LL(d.lat, d.lng)]));
+      return;
+    }
     final p = [...active().map((x) => x.ll), if (start != null) start!.ll];
     if (p.isEmpty) return;
     cam(CamReq(fit: p));
@@ -1352,4 +1362,5 @@ abstract class AppBase extends ChangeNotifier {
   void loadFeesFor(Trip d);
   void stopsFromTrip(Trip? d);
   Future<void> fetchPlacesNow();
+  Future<void> reroute();
 }

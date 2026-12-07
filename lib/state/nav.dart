@@ -298,7 +298,14 @@ mixin NavM on AppBase, TripsM {
     selected = -1;
     closeDetail();
     render();
-    if (route != null) fitRoute();
+    if (!v) {
+      fit();
+      // searched with Trip Mode on from close by (no road route then): get the road now
+      final d = dest;
+      if (d != null && d.from != null && (route == null || route!.pts.isEmpty) && Net.online && !busy) reroute();
+    } else if (route != null) {
+      fitRoute();
+    }
     if (v && dest != null && dest!.places.isEmpty) fetchPlacesNow(); // searched with Trip Mode off
     toast(v
         ? '🧭 Trip Mode on: places to visit, best visiting order and entry point'

@@ -145,6 +145,102 @@ class MapStyle {
     ['get', 'name']
   ];
 
+  /// Names of places on the map like Google Maps: shops, restaurants, hotels, hospitals, schools, temples,
+  /// banks, petrol bunks, bus stands, tourist spots, parks, hills… — a coloured dot and the name.
+  /// Important places show from zoom 14, the rest as you zoom in. [sat] = on satellite photos (white text).
+  static List<Map<String, dynamic>> _poiLayers({required bool dark, bool sat = false}) {
+    final col = [
+      'match',
+      ['get', 'class'],
+      ['restaurant', 'fast_food', 'cafe', 'bar', 'beer', 'ice_cream', 'bakery', 'food'], '#e8710a',
+      ['shop', 'grocery', 'clothing_store', 'shoes', 'jewelry', 'mobile_phone', 'hardware', 'furniture', 'electronics',
+        'books', 'gift', 'florist', 'alcohol_shop', 'convenience', 'supermarket', 'marketplace', 'laundry', 'hairdresser'],
+      '#1a73e8',
+      ['lodging', 'campsite'], '#e04a8a',
+      ['hospital', 'doctors', 'dentist', 'pharmacy', 'veterinary', 'clinic'], '#d93025',
+      ['school', 'college', 'library', 'kindergarten', 'university'], '#8d6e63',
+      ['place_of_worship', 'religion'], '#7b6f5c',
+      ['attraction', 'museum', 'monument', 'castle', 'art_gallery', 'viewpoint', 'information', 'zoo', 'theme_park'], '#0f9d58',
+      ['park', 'garden', 'playground', 'pitch', 'golf', 'stadium', 'swimming'], '#188038',
+      ['bus', 'railway', 'aerialway', 'ferry_terminal', 'harbor', 'airport', 'fuel', 'parking', 'car', 'bicycle'], '#5c6bc0',
+      ['bank', 'atm', 'post', 'town_hall', 'police', 'fire_station', 'office', 'prison'], '#607d8b',
+      '#78909c'
+    ];
+    final txt = sat ? '#ffffff' : col;
+    final halo = sat ? '#000000' : (dark ? '#0b1424' : '#ffffff');
+    // rank: lower = better known. Zoom 14: the well-known ones; 15: most; 16+: all.
+    List<dynamic> rk(num lo, num hi) => ['all', ['>=', ['coalesce', ['get', 'rank'], 99], lo], ['<', ['coalesce', ['get', 'rank'], 99], hi]];
+    final out = <Map<String, dynamic>>[];
+    for (final g in [(14, rk(0, 15)), (15, rk(15, 25)), (16, rk(25, 1000))]) {
+      final f = ['all', ['has', 'name'], g.$2];
+      out.add({
+        'id': 'poi-dot-${g.$1}', 'type': 'circle', 'source': 'omt', 'source-layer': 'poi', 'minzoom': g.$1, 'filter': f,
+        'paint': {
+          'circle-radius': _w([14, 3.5, 18, 5.5]), 'circle-color': col,
+          'circle-stroke-color': sat ? '#000000' : (dark ? '#0b1424' : '#ffffff'), 'circle-stroke-width': 1.2
+        }
+      });
+      out.add({
+        'id': 'poi-name-${g.$1}', 'type': 'symbol', 'source': 'omt', 'source-layer': 'poi', 'minzoom': g.$1, 'filter': f,
+        'layout': {
+          'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': _w([14, 10.5, 18, 13]), 'text-max-width': 9,
+          'text-variable-anchor': ['left', 'right', 'top', 'bottom'], 'text-radial-offset': .7, 'text-justify': 'auto',
+          'text-padding': 2, 'symbol-sort-key': ['coalesce', ['get', 'rank'], 99]
+        },
+        'paint': {'text-color': txt, 'text-halo-color': halo, 'text-halo-width': 1.4}
+      });
+    }
+    out.addAll([
+      {
+        'id': 'park-name', 'type': 'symbol', 'source': 'omt', 'source-layer': 'park', 'minzoom': 12, 'filter': ['has', 'name'],
+        'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': 11.5, 'text-max-width': 8},
+        'paint': {'text-color': sat ? '#d7f5d0' : (dark ? '#6fbf8f' : '#2e7d32'), 'text-halo-color': halo, 'text-halo-width': 1.4}
+      },
+      {
+        'id': 'peak-name', 'type': 'symbol', 'source': 'omt', 'source-layer': 'mountain_peak', 'minzoom': 11, 'filter': ['has', 'name'],
+        'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': 11, 'text-max-width': 8},
+        'paint': {'text-color': sat ? '#ffffff' : (dark ? '#c9b48a' : '#6d4c41'), 'text-halo-color': halo, 'text-halo-width': 1.4}
+      },
+      {
+        'id': 'airport-name', 'type': 'symbol', 'source': 'omt', 'source-layer': 'aerodrome_label', 'minzoom': 9, 'filter': ['has', 'name'],
+        'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': 12, 'text-max-width': 9},
+        'paint': {'text-color': sat ? '#ffffff' : '#5c6bc0', 'text-halo-color': halo, 'text-halo-width': 1.5}
+      },
+      {
+        'id': 'water-name', 'type': 'symbol', 'source': 'omt', 'source-layer': 'water_name', 'minzoom': 11, 'filter': ['has', 'name'],
+        'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': 11.5, 'text-max-width': 8},
+        'paint': {'text-color': sat ? '#bfe3ff' : (dark ? '#6fa8dc' : '#1a6fb5'), 'text-halo-color': halo, 'text-halo-width': 1.3}
+      },
+    ]);
+    if (sat) out.removeWhere((x) => x['id'] == 'water-name'); // the satellite map has its own
+    return out;
+  }
+
+  /// Names of states (zoomed out) and of every town, village and locality (zoomed in), like Google Maps.
+  static List<Map<String, dynamic>> _placeLayers(String lbl, String place, String halo, double hw) => [
+        {
+          'id': 'place-state', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 4, 'maxzoom': 8,
+          'filter': _cls(['state']),
+          'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': 12, 'text-transform': 'uppercase', 'text-letter-spacing': .1},
+          'paint': {'text-color': lbl, 'text-halo-color': halo, 'text-halo-width': hw}
+        },
+        {
+          'id': 'place-small', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 9,
+          'filter': _cls(['village', 'suburb', 'neighbourhood', 'quarter', 'hamlet', 'locality', 'isolated_dwelling']),
+          'layout': {
+            'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': _w([9, 10, 13, 12, 16, 14]), 'text-max-width': 8,
+            'symbol-sort-key': ['coalesce', ['get', 'rank'], 99]
+          },
+          'paint': {'text-color': lbl, 'text-halo-color': halo, 'text-halo-width': hw}
+        },
+        {
+          'id': 'place-town', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 4,
+          'filter': _cls(['city', 'town']),
+          'layout': {'text-field': _name, 'text-font': Cfg.fontBold, 'text-size': _w([5, 11, 10, 14, 14, 17]), 'text-max-width': 8},
+          'paint': {'text-color': place, 'text-halo-color': halo, 'text-halo-width': hw + .3}
+        },
+      ];
+
   /// Google-Maps-like Satellite and Hybrid: photos, then (Hybrid) every road drawn clearly — highways yellow,
   /// main roads white, small roads faint — and white names with a dark outline that stay readable on any photo.
   /// Satellite shows the photos with only the main roads and the names of places, like Google's satellite view.
@@ -207,18 +303,9 @@ class MapStyle {
         'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': 11.5},
         'paint': {'text-color': '#bfe3ff', 'text-halo-color': halo, 'text-halo-width': 1.4}
       },
-      {
-        'id': 's-place-small', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 11,
-        'filter': _cls(['village', 'suburb', 'neighbourhood', 'quarter', 'hamlet']),
-        'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': _w([11, 11, 15, 14]), 'text-max-width': 8},
-        'paint': {'text-color': '#ffffff', 'text-halo-color': halo, 'text-halo-width': 1.6, 'text-halo-blur': .5}
-      },
-      {
-        'id': 's-place-town', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 4,
-        'filter': _cls(['city', 'town']),
-        'layout': {'text-field': _name, 'text-font': Cfg.fontBold, 'text-size': _w([5, 11.5, 10, 14.5, 14, 18]), 'text-max-width': 8},
-        'paint': {'text-color': '#ffffff', 'text-halo-color': halo, 'text-halo-width': 1.8, 'text-halo-blur': .5}
-      },
+      // Hybrid: shops, hotels, temples… like Google's hybrid view (Satellite keeps only the main names)
+      if (hybrid) ..._poiLayers(dark: true, sat: true),
+      ..._placeLayers('#ffffff', '#ffffff', halo, 1.6),
     ]);
     return {
       'version': 8,
@@ -326,18 +413,8 @@ class MapStyle {
         },
         'paint': {'text-color': dark ? '#0b1424' : '#ffffff', 'text-halo-color': dark ? '#7fa6e0' : '#5f6368', 'text-halo-width': 3}
       },
-      {
-        'id': 'place-small', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 11,
-        'filter': _cls(['village', 'suburb', 'neighbourhood', 'quarter', 'hamlet']),
-        'layout': {'text-field': _name, 'text-font': Cfg.fontRegular, 'text-size': _w([11, 10.5, 15, 13]), 'text-max-width': 8},
-        'paint': {'text-color': c['lbl'], 'text-halo-color': c['halo'], 'text-halo-width': 1.5}
-      },
-      {
-        'id': 'place-town', 'type': 'symbol', 'source': 'omt', 'source-layer': 'place', 'minzoom': 5,
-        'filter': _cls(['city', 'town']),
-        'layout': {'text-field': _name, 'text-font': Cfg.fontBold, 'text-size': _w([5, 11, 10, 14, 14, 17]), 'text-max-width': 8},
-        'paint': {'text-color': c['place'], 'text-halo-color': c['halo'], 'text-halo-width': 1.8}
-      },
+      ..._poiLayers(dark: dark),
+      ..._placeLayers(c['lbl']!, c['place']!, c['halo']!, 1.5),
     ]);
     final sources = <String, dynamic>{
       'omt': {'type': 'vector', 'url': _omt}

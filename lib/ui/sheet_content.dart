@@ -13,7 +13,10 @@ import 'detail_view.dart';
 /// The panel under the map: trip bar, routes, days, place lists and place details.
 class SheetContent extends StatelessWidget {
   final ScrollController sc;
-  const SheetContent({super.key, required this.sc});
+  final GestureDragUpdateCallback? onDrag;
+  final GestureDragEndCallback? onDragEnd;
+  final VoidCallback? onTap;
+  const SheetContent({super.key, required this.sc, this.onDrag, this.onDragEnd, this.onTap});
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -21,12 +24,19 @@ class SheetContent extends StatelessWidget {
         builder: (context, _) {
           final a = app;
           return ListView(controller: sc, padding: const EdgeInsets.fromLTRB(14, 0, 14, 120), children: [
-            Center(
-              child: Container(
-                  margin: const EdgeInsets.symmetric(vertical: 10),
-                  width: 42,
-                  height: 5,
-                  decoration: BoxDecoration(color: TG.bd, borderRadius: BorderRadius.circular(3))),
+            // the handle: drag it (or tap it) to move the panel up and down
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onVerticalDragUpdate: onDrag,
+              onVerticalDragEnd: onDragEnd,
+              onTap: onTap,
+              child: SizedBox(
+                height: 26,
+                child: Center(
+                  child: Container(
+                      width: 42, height: 5, decoration: BoxDecoration(color: TG.bd, borderRadius: BorderRadius.circular(3))),
+                ),
+              ),
             ),
             // Trip Mode off: no trip to save — just the road (like Google Maps)
             if (a.dest != null && a.tripMode) TripBar(a.dest!),
@@ -37,6 +47,7 @@ class SheetContent extends StatelessWidget {
               if (a.dest?.from != null && a.route != null && a.route!.pts.isNotEmpty) RoutesPanel(),
               if (!a.tripMode && a.dest != null) ...[
                 // Trip Mode off: just the road, like Google Maps
+                if (a.route == null || a.route!.pts.isEmpty) DestCard(a.dest!),
               ] else ...[
               DayBar(),
               Padding(
@@ -726,5 +737,44 @@ class _PickListState extends State<PickList> {
           controlAffinity: ListTileControlAffinity.leading,
         ),
     ]);
+  }
+}
+
+
+// ---------------- Trip Mode off, no road route (yet): the destination itself ----------------
+class DestCard extends StatelessWidget {
+  final Trip d;
+  const DestCard(this.d, {super.key});
+  @override
+  Widget build(BuildContext context) {
+    final a = app;
+    final f = d.from;
+    final km = f == null ? null : hav(f.lat, f.lng, d.lat, d.lng);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(14)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('📍 ${d.label.isNotEmpty ? d.label : d.name}',
+            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15), maxLines: 2, overflow: TextOverflow.ellipsis),
+        gap(4),
+        mu(f == null
+            ? 'Turn on location (or type a start) to get the road route.'
+            : a.busy
+                ? 'Finding the road route…'
+                : '${km! < 1 ? '${(km * 1000).round()} m' : '${km.toStringAsFixed(1)} km'} in a straight line from ${f.name} · no road route found',
+            size: 12.5),
+        if (f != null && !a.busy) ...[
+          gap(8),
+          Wrap(spacing: 8, children: [
+            FilledButton.icon(onPressed: a.search, icon: const Icon(Icons.refresh, size: 18), label: const Text('Try the route again')),
+            OutlinedButton.icon(
+                onPressed: () => openUrl('https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lng}'),
+                icon: const Icon(Icons.open_in_new, size: 18),
+                label: const Text('Google Maps')),
+          ]),
+        ],
+      ]),
+    );
   }
 }

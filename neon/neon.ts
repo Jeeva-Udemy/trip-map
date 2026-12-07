@@ -12,6 +12,8 @@ export default defineConfig({
         ADMIN_EMAILS: { value: process.env.ADMIN_EMAILS, required: true },
         GOOGLE_CLIENT_IDS: { value: process.env.GOOGLE_CLIENT_IDS, required: true },
         TOMTOM_KEY: { value: process.env.TOMTOM_KEY, required: false, onUndefined: 'skip' },
+        // optional: the web site your TomTom key is limited to (default: the GitHub Pages address)
+        TOMTOM_REFERER: { value: process.env.TOMTOM_REFERER || undefined, required: false, onUndefined: 'skip' },
         ALLOWED_ORIGINS: { value: process.env.ALLOWED_ORIGINS, required: false, onUndefined: 'skip' },
         // trip video subscriptions (Razorpay payment links) — optional until you want to take payments
         RAZORPAY_KEY_ID: { value: process.env.RAZORPAY_KEY_ID, required: false, onUndefined: 'skip' },

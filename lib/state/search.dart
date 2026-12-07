@@ -63,6 +63,7 @@ mixin SearchM on AppBase, TripsM {
     }));
   }
 
+  @override
   Future<void> reroute() async {
     final d = dest;
     if (d == null || d.from == null) return;
@@ -93,7 +94,7 @@ mixin SearchM on AppBase, TripsM {
       saveTrip(d);
       routeChanged();
       fitRoute();
-      toast('${n > 0 ? 'Route via $n stop${n > 1 ? 's' : ''} · ' : 'Stops removed · '}${fmt(route!.min)} · ${route!.km.toStringAsFixed(0)} km');
+      toast('${n > 0 ? 'Route via $n stop${n > 1 ? 's' : ''} · ' : 'Road route · '}${fmt(route!.min)} · ${route!.km.toStringAsFixed(0)} km');
     } catch (e) {
       toast(e is String ? e : 'Could not update the route. Try again.');
     } finally {
@@ -196,7 +197,9 @@ mixin SearchM on AppBase, TripsM {
       d.places = p;
       d.route = null;
       d.from = s == null ? null : Pt(s.name, s.lat, s.lng, s.label);
-      if (s != null && hav(s.lat, s.lng, d.lat, d.lng) >= 3) {
+      // Trip Mode: a start closer than 3 km means you are already there (the places around are listed).
+      // Trip Mode off: always the road to the destination, however near (like Google Maps).
+      if (s != null && hav(s.lat, s.lng, d.lat, d.lng) >= (tripMode ? 3 : .05)) {
         final ns = stp.where((x) => x.q.trim().isNotEmpty).length;
         say('Finding the road route…');
         loader(true, 'Planning the road route',
