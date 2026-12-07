@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import urllib.request
@@ -36,8 +37,32 @@ MIN_CONF = 0.45  # Overture's confidence that the place exists (0..1)
 
 
 def latest_release() -> str:
-    with urllib.request.urlopen("https://labs.overturemaps.org/data/releases.json", timeout=60) as r:
-        return json.load(r)["latest"]
+    """Newest Overture release, e.g. "2026-11-18.0". Three ways, in case one of them moves again."""
+    def get(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "trip-map-places/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.read()
+
+    # 1. the STAC catalog (current official place)
+    try:
+        v = json.loads(get("https://stac.overturemaps.org/catalog.json")).get("latest")
+        if v:
+            return v
+    except Exception as e:
+        print(f"STAC catalog: {e}", flush=True)
+    # 2. the old release list
+    try:
+        v = json.loads(get("https://labs.overturemaps.org/data/releases.json")).get("latest")
+        if v:
+            return v
+    except Exception as e:
+        print(f"releases.json: {e}", flush=True)
+    # 3. the folders in Overture's public storage: release/<version>/
+    xml = get("https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com/?list-type=2&prefix=release/&delimiter=/").decode()
+    vs = sorted(re.findall(r"<Prefix>release/([0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+)/</Prefix>", xml))
+    if not vs:
+        raise SystemExit("Could not find the latest Overture release. Run again with --release YYYY-MM-DD.N")
+    return vs[-1]
 
 
 def cols(con, path):
