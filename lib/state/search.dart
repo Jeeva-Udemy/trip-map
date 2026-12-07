@@ -105,11 +105,24 @@ mixin SearchM on AppBase, TripsM {
   }
 
   // ---- search ----
-  Future<void> search() async {
+  /// "Route" on a name tapped on the map: the road from your start (or your location) to exactly that point.
+  Future<void> routeToPick() async {
+    final p = mapPick;
+    if (p == null || busy) return;
+    mapPick = null;
+    focusPt = null;
+    qCtrl.text = p.n;
+    if (q0Ctrl.text.trim().isEmpty) q0Ctrl.text = 'My location';
+    stp = [];
+    await search(pre: GeoResult(p.n, p.ll.a, p.ll.o, p.kind.isNotEmpty ? '${p.n} · ${p.kind}' : p.n));
+  }
+
+  /// [pre]: the destination is already known (a place tapped on the map) — no look-up by name, and always a road route.
+  Future<void> search({GeoResult? pre}) async {
     if (busy) return;
     final fx = <String>[];
     bool me(String t) => t.trim().toLowerCase() == 'my location';
-    final fq = me(qCtrl.text) ? null : AC.fix(qCtrl.text.trim(), gpsPos),
+    final fq = pre != null || me(qCtrl.text) ? null : AC.fix(qCtrl.text.trim(), gpsPos),
         f0 = me(q0Ctrl.text) ? null : AC.fix(q0Ctrl.text.trim(), gpsPos);
     if (fq != null) {
       AC.use(fq);
@@ -123,7 +136,7 @@ mixin SearchM on AppBase, TripsM {
     }
     if (fx.isNotEmpty) toast('Showing results for ${fx.join(' and ')}');
     final q = qCtrl.text.trim(), q0 = q0Ctrl.text.trim();
-    if (dest != null && dest!.from != null && Net.online && dest!.q == q && dest!.q0 == q0 && stopSig() != dest!.stopSig) {
+    if (pre == null && dest != null && dest!.from != null && Net.online && dest!.q == q && dest!.q0 == q0 && stopSig() != dest!.stopSig) {
       await reroute();
       return;
     }
@@ -157,7 +170,9 @@ mixin SearchM on AppBase, TripsM {
     try {
       Trip d;
       GeoResult dr;
-      if (q.isNotEmpty && !(me(q) && gpsPos != null)) {
+      if (pre != null) {
+        dr = pre;
+      } else if (q.isNotEmpty && !(me(q) && gpsPos != null)) {
         dr = await Geo.geocode(q, null, gpsPos);
         if (Geo.lastApprox.isNotEmpty) {
           toast('Couldn’t find “$q” exactly — showing ${Geo.lastApprox}. Pick it from the suggestions while typing, '
@@ -199,7 +214,7 @@ mixin SearchM on AppBase, TripsM {
       d.from = s == null ? null : Pt(s.name, s.lat, s.lng, s.label);
       // Trip Mode: a start closer than 3 km means you are already there (the places around are listed).
       // Trip Mode off: always the road to the destination, however near (like Google Maps).
-      if (s != null && hav(s.lat, s.lng, d.lat, d.lng) >= (tripMode ? 3 : .05)) {
+      if (s != null && hav(s.lat, s.lng, d.lat, d.lng) >= (tripMode && pre == null ? 3 : .05)) {
         final ns = stp.where((x) => x.q.trim().isNotEmpty).length;
         say('Finding the road route…');
         loader(true, 'Planning the road route',

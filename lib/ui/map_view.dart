@@ -685,14 +685,58 @@ class TgMapState extends State<TgMap> {
         if (kind == 'place' && place == null) place = toI(p['i']);
       }
       if (alt != null && a.route != null && alt != a.route!.sel) {
+        a.clearPick();
         a.pickAlt(alt);
+        return;
       } else if (place != null) {
+        a.clearPick();
         if (a.tab != 'todo') a.setTab('todo');
         a.selected = place;
         a.render();
         a.showDetail(place);
+        return;
       }
     } catch (_) {}
+    // a name drawn by the map itself (shop, hospital, temple, village, park…): card with a Route button
+    final hit = await _nameAt(m, pt, ll);
+    if (hit != null) {
+      a.pickOnMap(hit.n, hit.kind, hit.ll);
+    } else {
+      a.clearPick();
+    }
+  }
+
+  static const _nameLayers = [
+    'poi-name-14', 'poi-name-15', 'poi-name-16', 'poi-dot-14', 'poi-dot-15', 'poi-dot-16',
+    'park-name', 'peak-name', 'airport-name', 'water-name', 'place-town', 'place-small', 'place-state',
+  ];
+
+  Future<({String n, String kind, LL ll})?> _nameAt(MapLibreMapController m, math.Point<double> pt, LatLng ll) async {
+    List<dynamic> f = const [];
+    final r = Rect.fromCenter(center: Offset(pt.x, pt.y), width: 44, height: 44);
+    try {
+      f = await m.queryRenderedFeaturesInRect(r, _nameLayers, null);
+    } catch (_) {
+      // a style without some of these layers (e.g. Satellite): just the town and village names
+      try {
+        f = await m.queryRenderedFeaturesInRect(r, ['place-town', 'place-small'], null);
+      } catch (_) {}
+    }
+    for (final x in f) {
+      final o = asMap(x);
+      final p = asMap(o['properties']);
+      final n = toS(p['name:en']).isNotEmpty ? toS(p['name:en']) : (toS(p['name:latin']).isNotEmpty ? toS(p['name:latin']) : toS(p['name']));
+      if (n.isEmpty) continue;
+      final g = asMap(o['geometry']);
+      var at = LL(ll.latitude, ll.longitude);
+      if (toS(g['type']) == 'Point') {
+        final c = asList(g['coordinates']);
+        if (c.length >= 2) at = LL(toD(c[1]), toD(c[0]));
+      }
+      final k = (toS(p['subclass']).isNotEmpty ? toS(p['subclass']) : toS(p['class'])).replaceAll('_', ' ');
+      return (n: n, kind: k, ll: at);
+    }
+    return null;
   }
 
   @override

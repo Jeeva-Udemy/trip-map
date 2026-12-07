@@ -189,6 +189,22 @@ abstract class AppBase extends ChangeNotifier {
   String tab = 'todo';
   LL? focusPt;
   Pin? pinPt;
+
+  /// A name tapped on the map (shop, temple, village…): shown in a small card with a Route button.
+  ({String n, String kind, LL ll})? mapPick;
+
+  void pickOnMap(String n, String kind, LL ll) {
+    mapPick = (n: n, kind: kind, ll: ll);
+    focusPt = ll;
+    notifyListeners();
+  }
+
+  void clearPick() {
+    if (mapPick == null) return;
+    mapPick = null;
+    focusPt = null;
+    notifyListeners();
+  }
   bool sugMode = false;
   final trk = Trk();
   Map<String, Viewed> viewed = {};

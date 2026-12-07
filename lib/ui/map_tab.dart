@@ -217,6 +217,13 @@ class _MapTabState extends State<MapTab> {
                 right: 10,
                 top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200) + 48,
                 child: PinBar()),
+          // a name tapped on the map: what it is, how far, and a Route button
+          if (a.mapPick != null && !a.sugMode && a.pinPt == null)
+            Positioned(
+                left: 10,
+                right: 60,
+                top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200) + (a.trk.on && a.trk.navTo.isNotEmpty ? 110 : 48),
+                child: _PickCard(a.mapPick!)),
           // the panel: stays where it is when the keyboard opens (the keyboard simply covers it)
           Positioned.fill(child: DraggableScrollableSheet(
             controller: sheetCtl,
@@ -529,6 +536,43 @@ class _MapTabState extends State<MapTab> {
         onChanged: (v) => setTheme(v ?? 'dark'),
       ),
     ]);
+  }
+}
+
+/// A place name tapped on the map.
+class _PickCard extends StatelessWidget {
+  final ({String n, String kind, LL ll}) p;
+  const _PickCard(this.p);
+
+  @override
+  Widget build(BuildContext context) {
+    final a = app;
+    final g = a.trk.pos != null ? LL(a.trk.pos!.a, a.trk.pos!.o) : (a.gpsPos != null ? LL(a.gpsPos!.lat, a.gpsPos!.lng) : null);
+    final km = g == null ? null : havLL(g, p.ll);
+    final kind = p.kind.isEmpty ? '' : '${p.kind[0].toUpperCase()}${p.kind.substring(1)}';
+    final far = km == null ? '' : (km < 1 ? '${(km * 1000).round()} m away' : '${km.toStringAsFixed(km < 10 ? 1 : 0)} km away');
+    return Material(
+      color: TG.card,
+      elevation: 8,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text(p.n, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+              if (kind.isNotEmpty || far.isNotEmpty) mu([kind, far].where((x) => x.isNotEmpty).join(' · '), size: 12.5),
+            ]),
+          ),
+          gap(6),
+          FilledButton.icon(
+              onPressed: a.busy ? null : a.routeToPick,
+              icon: const Icon(Icons.directions, size: 18),
+              label: const Text('Route')),
+          IconButton(tooltip: 'Close', onPressed: a.clearPick, icon: const Icon(Icons.close, size: 20)),
+        ]),
+      ),
+    );
   }
 }
 

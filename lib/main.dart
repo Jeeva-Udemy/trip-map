@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
-import 'package:maplibre_gl/maplibre_gl.dart';
 
 import 'services/auth.dart';
 import 'services/autocomplete.dart';
@@ -17,10 +16,6 @@ import 'ui/trip_tab.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Android: draw the map into a TextureView. The default GLSurfaceView went black when the map's
-  // picture changed or the panel / buttons on top of it changed, until the app was reopened.
-  // ignore: deprecated_member_use
-  MapLibreMap.useHybridComposition = true;
   await Store.init();
   await Net.init();
   Auth.init();
