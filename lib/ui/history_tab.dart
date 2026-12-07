@@ -4,6 +4,7 @@ import '../core/util.dart';
 import '../services/net.dart';
 import 'common.dart';
 import 'trip_tab.dart';
+import 'trip_video_3d_sheet.dart';
 import 'trip_video_sheet.dart';
 
 class HistoryTab extends StatelessWidget {
@@ -77,6 +78,17 @@ class HistoryTab extends StatelessWidget {
                         },
                         icon: const Icon(Icons.movie_creation_outlined, size: 18),
                         label: const Text('Trip video'),
+                      ),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: TG.rt, foregroundColor: Colors.white),
+                        onPressed: () {
+                          a.openTrip(t);
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (context.mounted) openTripVideo3D(context);
+                          });
+                        },
+                        icon: const Icon(Icons.view_in_ar, size: 18),
+                        label: const Text('3D view'),
                       ),
                       OutlinedButton(onPressed: () => a.reopenTrip(t), child: const Text('↺ Reopen')),
                       OutlinedButton(onPressed: () => a.delTrip(t), child: const Text('Delete')),

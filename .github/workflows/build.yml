@@ -30,6 +30,7 @@ env:
     --dart-define=PLACES_URL=${{ vars.PLACES_URL }}
     --dart-define=GOOGLE_WEB_CLIENT_ID=${{ vars.GOOGLE_WEB_CLIENT_ID }}
     --dart-define=GOOGLE_IOS_CLIENT_ID=${{ vars.GOOGLE_IOS_CLIENT_ID }}
+    --dart-define=MAPILLARY_TOKEN=${{ secrets.MAPILLARY_TOKEN }}
 
 jobs:
   android-and-web:

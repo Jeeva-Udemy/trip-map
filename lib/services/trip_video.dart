@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -7,6 +8,8 @@ import 'package:http/http.dart' as http;
 
 import '../core/util.dart';
 import 'video_sink.dart';
+
+part 'trip_video_3d.dart'; // the separate "3D view" video (street views at the places)
 
 /// A place shown in the trip video. [s] = how far along the path (world units), set by [TripVideo].
 class VStop {

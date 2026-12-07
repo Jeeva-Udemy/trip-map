@@ -10,6 +10,7 @@ import 'ac_field.dart';
 import 'friends_sheet.dart';
 import '../services/friends.dart';
 import 'trip_video_sheet.dart';
+import 'trip_video_3d_sheet.dart';
 import 'common.dart';
 import 'help_sheet.dart';
 import 'map_view.dart';
@@ -44,8 +45,14 @@ class _MapTabState extends State<MapTab> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && app.pendVideo && Auth.signedIn) {
         app.pendVideo = false;
-        openTripVideo(context);
+        if (pendVideo3d) {
+          pendVideo3d = false;
+          openTripVideo3D(context);
+        } else {
+          openTripVideo(context);
+        }
       }
+      if (!app.pendVideo) pendVideo3d = false;
     });
   }
 
@@ -160,6 +167,9 @@ class _MapTabState extends State<MapTab> {
               if (a.dest != null && a.dest!.done) ...[
                 gap(8),
                 _round(Icons.movie_creation_outlined, 'Make a trip video', () => openTripVideo(context), on: true),
+                gap(8),
+                // separate 3D video (street views at the places) — same sign-in / free video / subscription rules
+                _round(Icons.view_in_ar, '3D view: trip video with street views', () => openTripVideo3D(context), on: true),
               ],
             ]),
           ),
