@@ -114,12 +114,18 @@ mixin SearchM on AppBase, TripsM {
     qCtrl.text = p.n;
     if (q0Ctrl.text.trim().isEmpty) q0Ctrl.text = 'My location';
     stp = [];
-    await search(pre: GeoResult(p.n, p.ll.a, p.ll.o, p.kind.isNotEmpty ? '${p.n} · ${p.kind}' : p.n));
+    await search(pre: GeoResult(p.n, p.ll.a, p.ll.o, p.kind == 'Dropped pin' ? 'Dropped pin' : (p.kind.isNotEmpty ? '${p.n} · ${p.kind}' : p.n)));
   }
 
   /// [pre]: the destination is already known (a place tapped on the map) — no look-up by name, and always a road route.
   Future<void> search({GeoResult? pre}) async {
     if (busy) return;
+    // "12.12345, 78.12345" in the destination box (a dropped pin): go to exactly that point
+    final cm = RegExp(r'^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$').firstMatch(qCtrl.text);
+    if (pre == null && cm != null) {
+      final la = double.parse(cm.group(1)!), lo = double.parse(cm.group(2)!);
+      if (la.abs() <= 90 && lo.abs() <= 180) pre = GeoResult(qCtrl.text.trim(), la, lo, 'Dropped pin');
+    }
     final fx = <String>[];
     bool me(String t) => t.trim().toLowerCase() == 'my location';
     final fq = pre != null || me(qCtrl.text) ? null : AC.fix(qCtrl.text.trim(), gpsPos),

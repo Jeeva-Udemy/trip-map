@@ -16,6 +16,16 @@ import 'ui/trip_tab.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // A part of the screen that fails to draw shows as a see-through grey box in the APK, with no clue why.
+  // Show a small card with the error instead, so a screenshot tells us what broke.
+  ErrorWidget.builder = (d) => Material(
+        color: const Color(0xFF3B0D0D),
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text('⚠ ${d.exceptionAsString()}'.split('\n').take(4).join('\n'),
+              maxLines: 6, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 11)),
+        ),
+      );
   await Store.init();
   await Net.init();
   Auth.init();

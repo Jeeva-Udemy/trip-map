@@ -122,10 +122,13 @@ class _MapTabState extends State<MapTab> {
             if (!did && app.navOn) app.exitNavigation();
           },
           child: Stack(children: [
-          Positioned.fill(child: TgMap(key: mapKey, bottomPad: a.navOn ? h * .2 : h * .46)),
-          if (a.navOn) NavOverlay() else ...[
+          Positioned.fill(key: const ValueKey('map'), child: TgMap(key: mapKey, bottomPad: a.navOn ? h * .2 : h * .46)),
+          if (a.navOn) KeyedSubtree(key: const ValueKey('nav'), child: NavOverlay()) else ...[
           // right-hand buttons
+          // (every layer has a key: layers come and go — Add place, the Route card, the Start banner — and without
+          //  keys Flutter matched them by position, throwing the panel away and making a new one each time)
           Positioned(
+            key: const ValueKey('btns'),
             right: 10,
             top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200),
             child: Column(children: [
@@ -163,6 +166,7 @@ class _MapTabState extends State<MapTab> {
           // add place (Trip Mode only)
           if (a.tripMode)
             Positioned(
+              key: const ValueKey('add'),
               left: 10,
               top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200),
               child: FilledButton.icon(
@@ -181,6 +185,7 @@ class _MapTabState extends State<MapTab> {
           // tracking with a place to go to: offer the full-screen navigation (like Google Maps' Start)
           if (a.trk.on && a.trk.navTo.isNotEmpty)
             Positioned(
+              key: const ValueKey('start'),
               left: 10,
               right: 60,
               top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200) + 48,
@@ -213,6 +218,7 @@ class _MapTabState extends State<MapTab> {
           // pin bar (suggest a place / admin review)
           if (a.sugMode || (a.pinPt != null && a.pinPt!.review))
             Positioned(
+                key: const ValueKey('pin'),
                 left: 10,
                 right: 10,
                 top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200) + 48,
@@ -220,12 +226,13 @@ class _MapTabState extends State<MapTab> {
           // a name tapped on the map: what it is, how far, and a Route button
           if (a.mapPick != null && !a.sugMode && a.pinPt == null)
             Positioned(
+                key: const ValueKey('pick'),
                 left: 10,
                 right: 60,
                 top: MediaQuery.paddingOf(context).top + (barMin ? 70 : 200) + (a.trk.on && a.trk.navTo.isNotEmpty ? 110 : 48),
                 child: _PickCard(a.mapPick!)),
           // the panel: stays where it is when the keyboard opens (the keyboard simply covers it)
-          Positioned.fill(child: DraggableScrollableSheet(
+          Positioned.fill(key: const ValueKey('sheet'), child: DraggableScrollableSheet(
             controller: sheetCtl,
             initialChildSize: .16,
             minChildSize: .1,
@@ -243,10 +250,11 @@ class _MapTabState extends State<MapTab> {
             },
           )),
           // search bar
-          Positioned(left: 0, right: 0, top: 0, child: SafeArea(bottom: false, child: _searchBar(context))),
+          Positioned(key: const ValueKey('search'), left: 0, right: 0, top: 0, child: SafeArea(bottom: false, child: _searchBar(context))),
           ],
           // map data credit: at the very bottom of the page
           Positioned(
+            key: const ValueKey('credit'),
             left: 0,
             right: 0,
             bottom: 2,
@@ -260,6 +268,7 @@ class _MapTabState extends State<MapTab> {
           ),
           if (a.busyN > 0)
             Positioned(
+                key: const ValueKey('busy'),
                 left: 0,
                 right: 0,
                 top: MediaQuery.paddingOf(context).top,

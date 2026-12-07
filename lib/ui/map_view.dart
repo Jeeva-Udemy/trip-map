@@ -701,9 +701,18 @@ class TgMapState extends State<TgMap> {
     final hit = await _nameAt(m, pt, ll);
     if (hit != null) {
       a.pickOnMap(hit.n, hit.kind, hit.ll);
+    } else if (a.mapPick != null) {
+      a.clearPick(); // a tap on the map closes the open card…
     } else {
-      a.clearPick();
+      _dropPin(ll); // …otherwise it drops a pin there, with a Route button
     }
+  }
+
+  /// A point anywhere on the map (tap on an empty spot, or long-press anywhere).
+  void _dropPin(LatLng ll) {
+    final a = app;
+    if (a.sugMode || a.picking || a.navOn) return;
+    a.pickOnMap('${ll.latitude.toStringAsFixed(5)}, ${ll.longitude.toStringAsFixed(5)}', 'Dropped pin', LL(ll.latitude, ll.longitude));
   }
 
   static const _nameLayers = [
@@ -755,6 +764,13 @@ class TgMapState extends State<TgMap> {
       onPointerUp: (_) => _down = null,
       child: MapLibreMap(
         key: ValueKey(_mapGen),
+        // Android: the map is a real Android view placed under Flutter's panel and buttons (Hybrid Composition).
+        // Flutter's default copies the map through a hidden screen ("Virtual Display"); on this phone that left
+        // a black map, old copies of the panel while dragging, and a grey veil until the app was reopened.
+        androidView: const AndroidMapView(
+          surface: AndroidMapSurface.surfaceView,
+          composition: AndroidComposition.hybridComposition,
+        ),
         styleString: _created,
         initialCameraPosition: _lastCam ?? const CameraPosition(target: LatLng(22.5, 79), zoom: 3.8),
         trackCameraPosition: true,
@@ -770,6 +786,7 @@ class TgMapState extends State<TgMap> {
         },
         onStyleLoadedCallback: _onStyle,
         onMapClick: _onClick,
+        onMapLongClick: (pt, ll) => _dropPin(ll),
         onCameraIdle: () {
           _saveCam();
           if (app.trk.on || app.pinPt != null) _sync();
