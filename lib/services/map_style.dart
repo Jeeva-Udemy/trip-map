@@ -44,12 +44,13 @@ class MapStyle {
     return false; // Esri street map is always light
   }
 
-  /// The vector map needs the internet; offline the saved Esri street map is shown instead.
-  static bool vector() => lyr() == 'map' && !Net.ttTiles() && Net.online;
+  /// The vector map — online, and offline too: "Save offline" stores this same map on the phone, so it keeps
+  /// drawing from there. (Switching to a different map when offline showed an empty map: that one wasn't saved.)
+  static bool vector() => lyr() == 'map' && !Net.ttTiles();
 
   /// Satellite / Hybrid drawn like Google Maps: sharp photos with the app's own crisp roads and names on top
   /// (online; offline the saved Esri pictures are used).
-  static bool satVector() => (lyr() == 'sat' || lyr() == 'hyb') && !Net.ttTiles() && Net.online;
+  static bool satVector() => (lyr() == 'sat' || lyr() == 'hyb') && !Net.ttTiles();
 
   /// Changes when the map has to be drawn again (map colours, vector ↔ offline pictures).
   static String key(bool appLight) => '${dark(appLight)}|${vector()}|${satVector()}';
@@ -94,8 +95,9 @@ class MapStyle {
   static String build({required bool light, bool forOffline = false}) {
     final l = lyr();
     final dk = dark(light);
-    if (!forOffline && vector()) return jsonEncode(_vector(dk));
-    if (!forOffline && satVector()) return jsonEncode(_satellite(l == 'hyb'));
+    // the offline copy is the same map as on screen (TomTom tiles and traffic can't be saved)
+    if (forOffline ? l == 'map' || l == 'classic' : vector()) return jsonEncode(_vector(dk));
+    if (forOffline ? l == 'sat' || l == 'hyb' : satVector()) return jsonEncode(_satellite(l == 'hyb'));
     final t = tiles(l, !dk, forOffline: forOffline);
     final sources = <String, dynamic>{};
     final layers = <Map<String, dynamic>>[

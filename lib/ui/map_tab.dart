@@ -317,7 +317,7 @@ class _MapTabState extends State<MapTab> {
               gap(10),
               mu(Net.online
                   ? 'Map: clean vector map from OpenStreetMap — bridges and flyovers have a darker outline.'
-                  : 'Offline: the saved street map is shown until you are back online.',
+                  : 'Offline: the map saved with “Save offline” is shown until you are back online.',
                   size: 12),
             ]),
           );

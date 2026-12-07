@@ -238,9 +238,16 @@ class TgMapState extends State<TgMap> {
       await m.addSymbolLayer(
           'me',
           's-me',
-          const SymbolLayerProperties(
+          SymbolLayerProperties(
               iconImage: ['get', 'ic'],
-              iconSize: .5,
+              // the walking arrow stays small; car, bike, bus, train and flight are drawn bigger (were too small)
+              // and grow a little more as you zoom in, like Google Maps
+              iconSize: [
+                'interpolate', ['linear'], ['zoom'],
+                10, ['match', ['get', 'ic'], 'nav-arrow', .45, .8],
+                16, ['match', ['get', 'ic'], 'nav-arrow', .5, 1.0],
+                19, ['match', ['get', 'ic'], 'nav-arrow', .55, 1.2],
+              ],
               iconRotate: ['get', 'h'],
               iconRotationAlignment: 'map',
               iconPitchAlignment: 'map',

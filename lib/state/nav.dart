@@ -124,9 +124,18 @@ mixin NavM on AppBase, TripsM {
     return 16.8;
   }
 
+  /// How you travel: Bike / Train / Bus picked in the route options (car · train · bus · bike) wins,
+  /// else the way picked in a place's details, else car. (Only the details choice was read before, so
+  /// picking Bike still showed — and routed — a car.)
+  String? travelBy() {
+    if (rcMode == 'bike') return 'moto';
+    if (rcMode == 'train' || rcMode == 'bus') return rcMode;
+    return detChosen;
+  }
+
   /// The vehicle drawn for you while navigating: car, bike, bus, train, flight (walking = arrow).
   String navIcon() {
-    final m = detChosen;
+    final m = travelBy();
     if (m == 'moto' || m == 'bike') return 'nav-bike';
     if (m == 'train') return 'nav-train';
     if (m == 'bus') return 'nav-bus';
@@ -343,7 +352,7 @@ mixin NavM on AppBase, TripsM {
 
   /// Travel mode used for navigation: the one chosen in the place details (car when it was train/bus).
   String navMode() {
-    final m = detChosen;
+    final m = travelBy();
     return m == 'bike' || m == 'foot' || m == 'moto' ? m! : 'car';
   }
 
