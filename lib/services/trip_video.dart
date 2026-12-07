@@ -7,9 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/util.dart';
+import 'gunzip.dart';
 import 'video_sink.dart';
 
 part 'trip_video_3d.dart'; // the separate "3D view" video (street views at the places)
+part 'trip_video_city.dart'; // 3D buildings for the "3D view" video
 
 /// A place shown in the trip video. [s] = how far along the path (world units), set by [TripVideo].
 class VStop {

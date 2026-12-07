@@ -231,8 +231,9 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
               },
               icon: const Icon(Icons.close)),
         ]),
-        mu('The 3D map follows your vehicle along the road; at each place the camera dives in to a street-level view '
-            'of it (or circles it in 3D where there are no street photos), with a mini-map of the route in the corner.'),
+        mu('The 3D map follows your vehicle along the highway; near each place the camera comes down behind the vehicle '
+            'and drives through the streets with 3D buildings around it, then dives in to a street-level photo of the place '
+            '(or circles it in 3D where there are no street photos), with a mini-map of the route in the corner.'),
         if (!StreetView.on) ...[
           gap(8),
           Text('Street photos are not switched on in this build — every place gets a 3D orbit instead.',
