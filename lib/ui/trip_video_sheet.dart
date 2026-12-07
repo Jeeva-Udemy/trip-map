@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -18,6 +17,16 @@ import '../state/app_state.dart';
 import 'common.dart';
 
 String _short(String s) => s.length > 42 ? '${s.substring(0, 41)}…' : s;
+
+/// A name for every place in the video (never an empty label): the saved name, else the planned place's
+/// name, else "Place N".
+String _placeName(AppState a, String key, String name, int n) {
+  if (name.trim().isNotEmpty) return _short(name.trim());
+  for (final o in a.order) {
+    if (o.p.key == key && o.p.n.trim().isNotEmpty) return _short(o.p.n.trim());
+  }
+  return 'Place $n';
+}
 
 int _nearest(List<LL> pts, LL p, [int from = 0, int? to]) {
   var bi = from;
@@ -78,14 +87,14 @@ VTrip? videoTrip(AppState a, {List<LL>? back}) {
     for (final e in d.visitedList) {
       final v = e.value, p = LL(v.a, v.o);
       final i = _nearest(t, p);
-      if (havLL(t[i], p) <= 2) hits.add((n: v.n, p: p, i: i, tm: v.t));
+      if (havLL(t[i], p) <= 2) hits.add((n: _placeName(a, e.key, v.n, hits.length + 1), p: p, i: i, tm: v.t));
     }
     hits.sort((x, y) => x.i != y.i ? x.i.compareTo(y.i) : x.tm.compareTo(y.tm));
     var last = 0;
     for (final h in hits) {
       if (h.i <= last) continue;
       legs.add(t.sublist(last, h.i + 1));
-      stops.add(VStop(_short(h.n), h.p, 1));
+      stops.add(VStop(h.n, h.p, 1));
       last = h.i;
     }
     if (t.length - 1 > last && havLL(t[last], t.last) > .3) {
@@ -128,7 +137,7 @@ VTrip? videoTrip(AppState a, {List<LL>? back}) {
         final seg = l != null && !l.straight ? l.pts : [prev, o.p.ll];
         legs.add(carry.length > 1 ? [...carry, ...seg] : seg);
         carry = <LL>[];
-        stops.add(VStop(_short(o.p.n), o.p.ll, 1));
+        stops.add(VStop(_placeName(a, o.p.key, o.p.n, stops.length), o.p.ll, 1));
         km += l != null && !l.straight ? l.km : havLL(prev, o.p.ll);
         if (l != null) min += l.min;
         prev = o.p.ll;
@@ -137,15 +146,16 @@ VTrip? videoTrip(AppState a, {List<LL>? back}) {
   }
   if (back != null && back.length >= 2 && stops.isNotEmpty) {
     legs.add(back);
-    stops.add(VStop('🏠 ${_short(home)}', back.last, 2));
+    stops.add(VStop('🏠 ${_short(home)}', back.last, 2, home: true));
     km += _len(back);
   }
   if (stops.length < 2) return null;
   // the last stop gets the "finish" look
   final ls = stops.removeLast();
-  stops.add(VStop(ls.name, ls.p, 2));
+  stops.add(VStop(ls.name, ls.p, 2, home: ls.home));
   final title = d.name.isNotEmpty ? 'Trip to ${_short(d.name)}' : 'My trip';
-  final places = math.max(0, stops.length - 1 - (back != null ? 1 : 0));
+  // same count as the outro and the sheet: the start and the way back home are not places
+  final places = stops.where((s) => s.kind != 0 && !s.home).length;
   final sub = d.dFrom.isNotEmpty
       ? '${d.dFrom}${d.dTo.isNotEmpty && d.dTo != d.dFrom ? ' – ${d.dTo}' : ''} · $places place${places == 1 ? '' : 's'}'
       : '${stops.first.name} → ${stops.last.name}';
@@ -543,7 +553,8 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
   }
 
   /// Each TripVideo writes positions into the stops, so give it its own copy.
-  VTrip _copy(VTrip t) => VTrip(t.title, t.sub, t.legs, [for (final s in t.stops) VStop(s.name, s.p, s.kind)], t.km, t.min);
+  VTrip _copy(VTrip t) =>
+      VTrip(t.title, t.sub, t.legs, [for (final s in t.stops) VStop(s.name, s.p, s.kind, home: s.home)], t.km, t.min);
 
   /// May this user make a video now? Shows the subscribe dialog when the free video is used.
   Future<bool> _allowed() async {
@@ -658,7 +669,7 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
           ),
         ),
         gap(6),
-        Center(child: mu('${t.title} · ${t.stops.length - 1} place${t.stops.length == 2 ? '' : 's'}', size: 12)),
+        Center(child: mu('${t.title} · ${t.places} place${t.places == 1 ? '' : 's'}', size: 12)),
         _chips<String>('Travel by', o.vehicle, const [('car', '🚗 Car'), ('bike', '🏍️ Bike'), ('plane', '✈️ Plane'), ('walk', '🚶 Walk')],
             (v) => _set(() => o.vehicle = v)),
         _chips<String>('Map', o.map, const [('sat', '🛰️ Satellite'), ('map', '🗺️ Map')], (v) => _set(() => o.map = v)),
@@ -674,6 +685,13 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
           subtitle: mu(o.fullHd ? 'Sharper, takes longer to make' : 'HD 720p — quicker to make, fine for social media', size: 12),
           value: o.fullHd,
           onChanged: busy ? null : (v) => _set(() => o.fullHd = v),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Music & sound effects'),
+          subtitle: mu(o.sound ? 'Soft music, a whoosh on camera moves, a pop at each place' : 'Silent video', size: 12),
+          value: o.sound,
+          onChanged: busy ? null : (v) => setState(() => o.sound = v),
         ),
         gap(8),
         if (busy) ...[

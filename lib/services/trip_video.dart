@@ -13,9 +13,10 @@ class VStop {
   final String name;
   final LL p;
   final int kind; // 0 = start, 1 = stop on the way, 2 = last place
+  final bool home; // the end of the road back home (not counted as a place)
   double s = 0;
   int idx = 0;
-  VStop(this.name, this.p, this.kind);
+  VStop(this.name, this.p, this.kind, {this.home = false});
 }
 
 /// What the video shows: the path (in order) and the places along it.
@@ -25,6 +26,12 @@ class VTrip {
   final List<VStop> stops;
   final double km, min;
   VTrip(this.title, this.sub, this.legs, this.stops, this.km, this.min);
+
+  /// Places counted in the intro, the outro and the sheet: everything except the start and the way back home.
+  int get places => stops.where((s) => s.kind != 0 && !s.home).length;
+
+  /// True when the last leg is the road back home.
+  bool get hasReturn => stops.length > 2 && stops.last.home;
 }
 
 class VOpts {
@@ -33,6 +40,7 @@ class VOpts {
   int secs = 15;
   String shape = 'portrait'; // portrait 9:16 (Reels / Shorts / Status), square 1:1, landscape 16:9
   bool fullHd = false;
+  bool sound = true; // background music + whoosh / pop sound effects
 
   (int, int) size() {
     final b = fullHd ? 1080 : 720, l = fullHd ? 1920 : 1280;
@@ -52,21 +60,70 @@ Offset _w(LL p) {
   return Offset((p.o + 180) / 360 * 256, (.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi)) * 256);
 }
 
-double _ease(double t) => t <= 0 ? 0 : (t >= 1 ? 1 : t * t * (3 - 2 * t));
 double _lerp(double a, double b, double t) => a + (b - a) * t;
 double _clamp01(double t) => t < 0 ? 0 : (t > 1 ? 1 : t);
 
-double _popScale(double t) {
-  // quick "pop" in, with a little overshoot
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  return 1 + math.sin(t * math.pi * 1.15) * .35 * (1 - t) - (1 - t) * (1 - t) * (1 - t);
+/// Smoothstep: used for the vehicle's speed along each leg.
+double _ease(double t) => t <= 0 ? 0 : (t >= 1 ? 1 : t * t * (3 - 2 * t));
+
+/// easeInOutCubic: used for every camera move and text move.
+double _cubic(double t) {
+  t = _clamp01(t);
+  return t < .5 ? 4 * t * t * t : 1 - math.pow(-2 * t + 2, 3).toDouble() / 2;
+}
+
+double _outCubic(double t) {
+  final v = 1 - _clamp01(t);
+  return 1 - v * v * v;
+}
+
+/// Pin "drop": 0.8 → 1.15 → 1.0 in 0.45 s.
+double _bounce(double e) {
+  const d = .45;
+  if (e <= 0) return .8;
+  if (e >= d) return 1;
+  final p = e / d;
+  return p < .45 ? _lerp(.8, 1.15, _outCubic(p / .45)) : _lerp(1.15, 1.0, _cubic((p - .45) / .55));
+}
+
+/// Smooths a list in both directions (no lag): [tau] = smoothing time in seconds, [hz] = samples per second.
+void _smooth(Float64List a, double tau, double hz) {
+  if (a.length < 2 || tau <= 0) return;
+  final k = 1 - math.exp(-1 / (tau * hz));
+  for (var i = 1; i < a.length; i++) {
+    a[i] = a[i - 1] + k * (a[i] - a[i - 1]);
+  }
+  for (var i = a.length - 2; i >= 0; i--) {
+    a[i] = a[i + 1] + k * (a[i] - a[i + 1]);
+  }
 }
 
 class _Cam {
   final Offset c; // world centre
   final double z;
-  const _Cam(this.c, this.z);
+  final double pitch, bearing; // radians: 3D tilt of the map, and its rotation
+  const _Cam(this.c, this.z, [this.pitch = 0, this.bearing = 0]);
+}
+
+/// The camera's 3D projection: flat map coordinates (as if seen from straight above) → the tilted screen.
+class _View {
+  final _Cam c;
+  final Float64List m; // 4x4, column-major
+  _View(this.c, this.m);
+
+  Offset proj(Offset q) {
+    final w = m[3] * q.dx + m[7] * q.dy + m[15];
+    return Offset((m[0] * q.dx + m[4] * q.dy + m[12]) / w, (m[1] * q.dx + m[5] * q.dy + m[13]) / w);
+  }
+
+  /// Screen point → flat map point (the ground under that pixel).
+  Offset? unproj(Offset s) {
+    final a1 = m[0] - s.dx * m[3], b1 = m[4] - s.dx * m[7], c1 = s.dx * m[15] - m[12];
+    final a2 = m[1] - s.dy * m[3], b2 = m[5] - s.dy * m[7], c2 = s.dy * m[15] - m[13];
+    final det = a1 * b2 - a2 * b1;
+    if (det.abs() < 1e-12) return null;
+    return Offset((c1 * b2 - c2 * b1) / det, (a1 * c2 - a2 * c1) / det);
+  }
 }
 
 /// Map tiles (Esri, free) for the video, downloaded once before drawing.
@@ -124,7 +181,7 @@ class _Tiles {
       }
     }
 
-    await Future.wait(List.generate(8, (_) => worker()));
+    await Future.wait(List.generate(10, (_) => worker()));
   }
 
   void dispose() {
@@ -135,13 +192,15 @@ class _Tiles {
   }
 }
 
-/// Makes a Travel-Animator-style video of a trip: the route draws itself on the map while a car / bike / plane
-/// travels along it, places pop up as they are reached, then the camera zooms out to the whole trip with a summary.
+/// Makes a Travel-Animator / Relive-style video of a trip: the route draws itself on a tilted 3D map while a car /
+/// bike / plane travels along it, the camera zooms in where places are close together and out on long roads,
+/// places drop in as they are reached, then the camera glides out to the whole trip with a summary.
 class TripVideo {
   final VTrip trip;
   final VOpts o;
   final int W, H;
   static const fps = 30;
+  static const _hz = 60.0; // camera / heading tables: samples per second
   late final double u = math.min(W, H) / 1080; // size unit (1 at 1080 px)
   late final double S = math.min(W, H) / 540; // map scale: tiles drawn 2x for sharp pictures
   late final _Tiles tiles = _Tiles(o.map);
@@ -157,13 +216,21 @@ class TripVideo {
   final List<(double t0, double t1, double s0, double s1)> legT = []; // time & path span of each leg
   final List<double> reachT = []; // when each stop is reached
   late _Cam over;
-  late double zFollow;
+  double get tEnd => tIntro + tTravel;
+  static const camIn0 = 1.0; // the camera starts flying in from the overview
+  late final double camIn1 = tIntro + .9; // … and is following the vehicle from here
+  static const camOut = 1.6; // fly-out to the whole trip at the end
+
+  // camera tables (one value every 1/60 s)
+  late Float64List _zoom, _headV, _bear;
+  late double pitchMax;
 
   TripVideo(this.trip, this.o)
       : W = o.size().$1,
         H = o.size().$2 {
     _buildPath();
     _buildTimeline();
+    _buildCamera();
   }
 
   // ---------------- path ----------------
@@ -257,11 +324,11 @@ class TripVideo {
     return _lerp(cumKm[i], cumKm[i + 1], _clamp01(f));
   }
 
-  // ---------------- timeline & camera ----------------
-  double _fitZoom(Rect b, double fw, double fh) {
-    final zw = b.width <= 0 ? 20.0 : math.log(fw / S / b.width) / math.ln2;
-    final zh = b.height <= 0 ? 20.0 : math.log(fh / S / b.height) / math.ln2;
-    return math.min(zw, zh).clamp(2.0, 15.0);
+  // ---------------- timeline ----------------
+  double _fitZoom(Rect b, double fw, double fh, {double maxZ = 15}) {
+    final zw = b.width <= 0 ? 30.0 : math.log(fw / S / b.width) / math.ln2;
+    final zh = b.height <= 0 ? 30.0 : math.log(fh / S / b.height) / math.ln2;
+    return math.min(zw, zh).clamp(2.0, maxZ);
   }
 
   void _buildTimeline() {
@@ -271,14 +338,22 @@ class TripVideo {
     tTravel = math.max(3.0, secs - tIntro - tOutro);
     final k = trip.stops.length - 1; // legs
     final mids = math.max(0, k - 1);
-    dwell = mids == 0 ? 0 : math.min(.8, tTravel * .3 / mids);
+    // short, snappy pauses at the places (clusters of close places don't drag)
+    dwell = mids == 0 ? 0 : math.min(.45, tTravel * .14 / mids);
     final move = tTravel - dwell * mids;
+    // time per leg grows with its length, but less than in proportion (power 0.7): long highways get enough
+    // time to be seen, short hops between nearby places still get a moment each
+    final wts = <double>[];
+    for (var i = 0; i < k; i++) {
+      final share = total > 0 ? (trip.stops[i + 1].s - trip.stops[i].s) / total : 1 / k;
+      wts.add(math.pow(math.max(share, 1e-6), .7).toDouble() + .03);
+    }
+    final sum = wts.fold<double>(0, (a, b) => a + b);
     var t = tIntro;
     reachT.add(tIntro);
     for (var i = 0; i < k; i++) {
       final s0 = trip.stops[i].s, s1 = trip.stops[i + 1].s;
-      final share = total > 0 ? (s1 - s0) / total : 1 / k;
-      final d = move * (.65 * share + .35 / k);
+      final d = move * wts[i] / sum;
       legT.add((t, t + d, s0, s1));
       t += d;
       reachT.add(t);
@@ -290,10 +365,6 @@ class TripVideo {
       b = b.expandToInclude(Rect.fromPoints(q, q));
     }
     over = _Cam(b.center, _fitZoom(b, W * .78, H * (W > H ? .62 : .55)));
-    // follow zoom: closer than the overview, so the road / landscape is visible
-    final gain = o.vehicle == 'plane' ? 1.4 : 2.4;
-    zFollow = math.min(over.z + gain, o.vehicle == 'walk' ? 16.0 : 14.5);
-    if (zFollow < over.z + .6) zFollow = over.z + .6;
   }
 
   /// Position along the path (world units) at time t, plus the leg (or -1) being travelled.
@@ -311,9 +382,83 @@ class TripVideo {
     return (s: total, leg: -1, lp: 0.0);
   }
 
-  Offset _smoothCenter(double s) {
+  // ---------------- camera ----------------
+  double _tab(Float64List a, double t) {
+    final x = (t * _hz).clamp(0.0, a.length - 1.0);
+    final i = x.floor();
+    if (i >= a.length - 1) return a.last;
+    return _lerp(a[i], a[i + 1], x - i);
+  }
+
+  /// Pre-computes, for every 1/60 s: the follow zoom, the vehicle heading and the camera bearing.
+  void _buildCamera() {
+    final n = (o.secs * _hz).ceil() + 2;
+    final zMax = switch (o.vehicle) { 'walk' => 16.5, 'plane' => 13.0, _ => 15.0 };
+    final zMin = math.min(over.z + .4, zMax);
+    pitchMax = switch (o.vehicle) { 'plane' => .44, 'walk' => .52, _ => .62 }; // ≈ 25°, 30°, 35°
+
+    // 1) dynamic zoom: fit the stretch of road travelled in the next/previous 0.6 s. Where places are close
+    //    together (slow progress) this zooms in so each pin has room; on long highways it zooms out.
+    _zoom = Float64List(n);
+    final fw = W * .62, fh = H * (W > H ? .50 : .42);
+    for (var i = 0; i < n; i++) {
+      final tc = (i / _hz).clamp(tIntro, tEnd);
+      final sA = travel(tc - .6).s, sB = travel(tc + .6).s;
+      var b = Rect.fromCenter(center: at(sA).p, width: 0, height: 0);
+      for (var j = 1; j <= 20; j++) {
+        final q = at(_lerp(sA, sB, j / 20)).p;
+        b = b.expandToInclude(Rect.fromCenter(center: q, width: 0, height: 0));
+      }
+      // keep the neighbouring places in the picture as well
+      for (final st in trip.stops) {
+        if (st.s >= sA - 1e-12 && st.s <= sB + 1e-12) {
+          final q = _w(st.p);
+          b = b.expandToInclude(Rect.fromCenter(center: q, width: 0, height: 0));
+        }
+      }
+      _zoom[i] = _fitZoom(b, fw, fh, maxZ: zMax).clamp(zMin, zMax);
+    }
+    _smooth(_zoom, .55, _hz);
+
+    // 2) vehicle heading (unwrapped, so a hairpin is a smooth turn and never a jump)
+    _headV = Float64List(n);
+    var prev = 0.0;
+    for (var i = 0; i < n; i++) {
+      final s = travel(i / _hz).s;
+      final d = 30 / (math.pow(2, _zoom[i]) * S);
+      final a = at(math.max(0, s - d)).p, b = at(math.min(total, s + d)).p;
+      var h = (b - a).distance > 1e-12 ? math.atan2(b.dy - a.dy, b.dx - a.dx) : prev;
+      if (i > 0) {
+        while (h - prev > math.pi) {
+          h -= 2 * math.pi;
+        }
+        while (h - prev < -math.pi) {
+          h += 2 * math.pi;
+        }
+      }
+      _headV[i] = h;
+      prev = h;
+    }
+    // camera bearing: a slow, subtle turn with the road (a part of the heavily smoothed heading)
+    _bear = Float64List.fromList(_headV);
+    _smooth(_bear, 1.3, _hz);
+    final b0 = _tab(_bear, tIntro);
+    final gain = o.vehicle == 'plane' ? .2 : .35;
+    for (var i = 0; i < n; i++) {
+      final r = gain * (_bear[i] - b0);
+      _bear[i] = .6 * _tanh(r / .6); // at most ≈ 34°
+    }
+    _smooth(_headV, .12, _hz); // the vehicle turns fluidly through bends
+  }
+
+  static double _tanh(double x) {
+    final e = math.exp(2 * x.clamp(-20.0, 20.0));
+    return (e - 1) / (e + 1);
+  }
+
+  Offset _smoothCenter(double s, double z) {
     // average the path around the vehicle so the camera glides instead of shaking on every bend
-    final span = W / S / math.pow(2, zFollow) * .35;
+    final span = W / S / math.pow(2, z) * .35;
     var acc = Offset.zero;
     const n = 9;
     for (var i = 0; i < n; i++) {
@@ -322,19 +467,43 @@ class TripVideo {
     return acc / n.toDouble();
   }
 
-  _Cam cam(double t) {
+  _Cam _follow(double t) {
     final tr = travel(t);
-    final tEnd = tIntro + tTravel;
-    if (t < tIntro) return _Cam(over.c, over.z + .25 * _ease(t / tIntro));
-    final fc = _smoothCenter(tr.s);
-    final fz = o.vehicle == 'plane' && tr.leg >= 0 ? zFollow - .7 * math.sin(math.pi * tr.lp) : zFollow;
-    if (t < tIntro + 1.0) {
-      final f = _ease((t - tIntro) / 1.0);
-      return _Cam(Offset.lerp(over.c, fc, f)!, _lerp(over.z + .25, fz, f));
-    }
-    if (t < tEnd) return _Cam(fc, fz);
-    final f = _ease((t - tEnd) / 1.4);
-    return _Cam(Offset.lerp(_smoothCenter(total), over.c, f)!, _lerp(zFollow, over.z, f));
+    var z = _tab(_zoom, t);
+    if (o.vehicle == 'plane' && tr.leg >= 0) z -= .7 * math.sin(math.pi * tr.lp);
+    // a bit more tilt when close to the ground (ghat roads, hairpins)
+    final pitch = pitchMax * (.65 + .35 * _clamp01((z - over.z - .4) / 2.5));
+    return _Cam(_smoothCenter(tr.s, z), z, pitch, _tab(_bear, t));
+  }
+
+  /// Glide between two cameras. The centre moves with the change of view size, so a zoom-in / zoom-out
+  /// looks like flying towards / away from the target instead of sliding sideways.
+  _Cam _mix(_Cam a, _Cam b, double g) {
+    final z = _lerp(a.z, b.z, g);
+    final wa = math.pow(2, -a.z).toDouble(), wb = math.pow(2, -b.z).toDouble(), w = math.pow(2, -z).toDouble();
+    final h = (wa - wb).abs() < 1e-12 ? g : _clamp01((wa - w) / (wa - wb));
+    return _Cam(Offset.lerp(a.c, b.c, h)!, z, _lerp(a.pitch, b.pitch, g), _lerp(a.bearing, b.bearing, g));
+  }
+
+  _Cam cam(double t) {
+    final ov = _Cam(over.c, over.z + .15 * _cubic(t / camIn0));
+    if (t < camIn0) return ov;
+    if (t < camIn1) return _mix(ov, _follow(t), _cubic((t - camIn0) / (camIn1 - camIn0)));
+    if (t < tEnd) return _follow(t);
+    return _mix(_follow(t), over, _cubic((t - tEnd) / camOut));
+  }
+
+  /// 3D view of a camera: tilt (pitch) and rotation (bearing) around the screen centre; when tilted the
+  /// vehicle sits a little lower so more of the road ahead is visible.
+  _View view(_Cam c) {
+    final f = pitchMax > 0 ? _clamp01(c.pitch / pitchMax) : 0.0;
+    final ys = H * .10 * f;
+    final m = Matrix4.translationValues(W / 2, H / 2 + ys, 0)
+      ..multiply(Matrix4.identity()..setEntry(3, 2, 1 / (1.3 * H)))
+      ..multiply(Matrix4.rotationX(-c.pitch))
+      ..multiply(Matrix4.rotationZ(-c.bearing))
+      ..multiply(Matrix4.translationValues(-W / 2, -H / 2, 0));
+    return _View(c, m.storage);
   }
 
   Offset toScreen(Offset w, _Cam c) {
@@ -342,19 +511,46 @@ class TripVideo {
     return Offset((w.dx - c.c.dx) * k + W / 2, (w.dy - c.c.dy) * k + H / 2);
   }
 
-  int _tz(double z) => z.round().clamp(1, 16);
+  int _tz(double z) => z.round().clamp(1, 17);
 
-  Iterable<(int, int, int)> _visible(_Cam c) sync* {
+  /// Tiles under the (tilted, rotated) screen: the ground area seen by the camera.
+  Iterable<(int, int, int)> _visible(_View v) sync* {
+    final c = v.c;
     final tz = _tz(c.z);
     final n = 1 << tz;
-    final k = math.pow(2, c.z - tz) * S; // screen px per tile-level px
-    final cx = c.c.dx * n, cy = c.c.dy * n;
-    final hw = W / 2 / k, hh = H / 2 / k;
-    final x0 = ((cx - hw) / 256).floor(), x1 = ((cx + hw) / 256).floor();
-    final y0 = math.max(0, ((cy - hh) / 256).floor()), y1 = math.min(n - 1, ((cy + hh) / 256).floor());
-    for (var y = y0; y <= y1; y++) {
-      for (var x = x0; x <= x1; x++) {
-        yield (tz, x, y);
+    final k = (math.pow(2, c.z) * S).toDouble(); // screen px per world unit
+    const mg = 6.0;
+    final q = <Offset>[];
+    for (final s in [Offset(-mg, -mg), Offset(W + mg, -mg), Offset(W + mg, H + mg), Offset(-mg, H + mg)]) {
+      final f = v.unproj(s) ?? s;
+      q.add((c.c + (f - Offset(W / 2, H / 2)) / k) * (n / 256)); // in tiles
+    }
+    var x0 = q[0].dx, x1 = x0, y0 = q[0].dy, y1 = y0;
+    for (final p in q) {
+      x0 = math.min(x0, p.dx);
+      x1 = math.max(x1, p.dx);
+      y0 = math.min(y0, p.dy);
+      y1 = math.max(y1, p.dy);
+    }
+    var area = 0.0;
+    for (var i = 0; i < 4; i++) {
+      final a = q[i], b = q[(i + 1) % 4];
+      area += a.dx * b.dy - b.dx * a.dy;
+    }
+    final sg = area >= 0 ? 1.0 : -1.0;
+    for (var y = math.max(0, y0.floor()); y <= math.min(n - 1, y1.floor()); y++) {
+      for (var x = x0.floor(); x <= x1.floor(); x++) {
+        // keep the tile when its centre is inside the footprint, or less than half a tile outside
+        final p = Offset(x + .5, y + .5);
+        var inside = true;
+        for (var i = 0; i < 4 && inside; i++) {
+          final a = q[i], b = q[(i + 1) % 4], e = b - a;
+          final len = e.distance;
+          if (len < 1e-9) continue;
+          final cr = (e.dx * (p.dy - a.dy) - e.dy * (p.dx - a.dx)) * sg / len;
+          if (cr < -.75) inside = false;
+        }
+        if (inside) yield (tz, x, y);
       }
     }
   }
@@ -363,7 +559,7 @@ class TripVideo {
     final need = <String>{};
     final n = (o.secs * fps).round();
     for (var i = 0; i < n; i += 2) {
-      for (final (z, x, y) in _visible(cam(i / fps))) {
+      for (final (z, x, y) in _visible(view(cam(i / fps)))) {
         final m = 1 << z;
         need.add(_Tiles.key(z, ((x % m) + m) % m, y));
       }
@@ -372,12 +568,13 @@ class TripVideo {
   }
 
   // ---------------- drawing ----------------
-  void _drawTiles(Canvas cv, _Cam c) {
+  void _drawTiles(Canvas cv, _View v) {
+    final c = v.c;
     final pnt = Paint()..filterQuality = FilterQuality.medium;
-    for (final (z, x, y) in _visible(c)) {
+    for (final (z, x, y) in _visible(v)) {
       final m = 1 << z;
       final xx = ((x % m) + m) % m;
-      // screen rectangle of this tile
+      // flat-screen rectangle of this tile (the canvas does the 3D tilt)
       final tl = toScreen(Offset(x * 256 / m, y * 256 / m), c);
       final br = toScreen(Offset((x + 1) * 256 / m, (y + 1) * 256 / m), c);
       final dst = Rect.fromPoints(tl, br).inflate(.6);
@@ -411,34 +608,42 @@ class TripVideo {
   }
 
   Color get _routeCol => o.map == 'map' ? const Color(0xFF1A73E8) : const Color(0xFFFFC928);
+  Color get _backCol => o.map == 'map' ? const Color(0xFFE8710A) : const Color(0xFFFF8A3D);
+
+  /// Where the road back home starts (world units along the path), or null.
+  double? get _sBack => trip.hasReturn ? trip.stops[trip.stops.length - 2].s : null;
+
+  Paint _st(double w, Color col, {double blur = 0}) => Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = w
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..color = col
+    ..maskFilter = blur > 0 ? MaskFilter.blur(BlurStyle.normal, blur) : null;
 
   void _drawRoute(Canvas cv, _Cam c, double s) {
-    final all = _path(0, total, c);
-    cv.drawPath(
-        all,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 7 * u
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round
-          ..color = Colors.white.withValues(alpha: .45));
+    cv.drawPath(_path(0, total, c), _st(7 * u, Colors.white.withValues(alpha: .45))); // the road still to come
     if (s <= 0) return;
-    final done = _path(0, s, c);
-    Paint st(double w, Color col, {double blur = 0}) => Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..color = col
-      ..maskFilter = blur > 0 ? MaskFilter.blur(BlurStyle.normal, blur) : null;
-    cv.drawPath(done, st(26 * u, _routeCol.withValues(alpha: .45), blur: 9 * u)); // glow
-    cv.drawPath(done, st(15 * u, const Color(0xCC000000)));
-    cv.drawPath(done, st(10 * u, _routeCol));
+    final sb = _sBack;
+    final outEnd = sb == null ? s : math.min(s, sb);
+    // on the way back, the outbound line fades a little so the return progress stands out
+    final fade = sb == null || s <= sb ? 1.0 : 1 - .45 * _clamp01((s - sb) / math.max(1e-12, (total - sb) * .2));
+    final done = _path(0, outEnd, c);
+    cv.drawPath(done, _st(28 * u, _routeCol.withValues(alpha: .45 * fade), blur: 10 * u)); // glow
+    cv.drawPath(done, _st(17 * u, Color.fromRGBO(0, 0, 0, .8 * fade))); // dark casing
+    cv.drawPath(done, _st(10 * u, _routeCol.withValues(alpha: fade)));
+    if (sb != null && s > sb) {
+      // the road home: warm orange, drawn on top
+      final back = _path(sb, s, c);
+      cv.drawPath(back, _st(26 * u, _backCol.withValues(alpha: .45), blur: 10 * u));
+      cv.drawPath(back, _st(15 * u, const Color(0xCC000000)));
+      cv.drawPath(back, _st(9 * u, _backCol));
+    }
   }
 
   void _text(Canvas cv, String s, Offset center, double size,
       {FontWeight w = FontWeight.w700, Color color = Colors.white, double? maxW, double alpha = 1, bool shadow = true}) {
-    if (alpha <= 0 || s.isEmpty) return;
+    if (alpha <= 0 || s.trim().isEmpty) return;
     final tp = TextPainter(
       text: TextSpan(
           text: s,
@@ -456,9 +661,9 @@ class TripVideo {
     tp.paint(cv, center - Offset(tp.width / 2, tp.height / 2));
   }
 
-  /// Rounded label with an optional coloured badge on the left.
+  /// Rounded label with an optional coloured badge on the left. Nothing is drawn for an empty label.
   void _pill(Canvas cv, String s, Offset center, double size, {double alpha = 1, Color? badge, String badgeTxt = ''}) {
-    if (alpha <= 0) return;
+    if (alpha <= 0 || s.trim().isEmpty) return;
     final tp = TextPainter(
       text: TextSpan(
           text: s,
@@ -484,43 +689,58 @@ class TripVideo {
     tp.paint(cv, Offset(left + bw, center.dy - tp.height / 2));
   }
 
-  Color _stopCol(VStop st) =>
-      st.kind == 0 ? const Color(0xFF1F8A55) : (st.kind == 2 ? const Color(0xFFE2493E) : const Color(0xFF1A73E8));
-  String _stopTxt(VStop st) => st.kind == 0 ? 'S' : '${st.idx}';
+  Color _stopCol(VStop st) => st.home
+      ? _backCol
+      : (st.kind == 0 ? const Color(0xFF1F8A55) : (st.kind == 2 ? const Color(0xFFE2493E) : const Color(0xFF1A73E8)));
+  String _stopTxt(VStop st) => st.kind == 0 ? 'S' : (st.home ? 'H' : '${st.idx}');
 
-  void _drawStops(Canvas cv, _Cam c, double t) {
+  void _drawStops(Canvas cv, _View v, double t) {
+    final c = v.c;
     for (final st in trip.stops) {
-      final p = toScreen(_w(st.p), c);
+      final p = v.proj(toScreen(_w(st.p), c));
+      if (p.dx < -100 || p.dy < -100 || p.dx > W + 100 || p.dy > H + 100) continue;
       final rt = reachT[st.idx];
       if (t < rt) {
         cv.drawCircle(p, 8 * u, Paint()..color = Colors.white.withValues(alpha: .85));
         cv.drawCircle(p, 4.5 * u, Paint()..color = _stopCol(st).withValues(alpha: .85));
         continue;
       }
-      final k = _popScale(_clamp01((t - rt) / .45));
+      final e = t - rt;
+      final col = _stopCol(st);
+      // a ring ripples out as the pin drops
+      if (e < .6) {
+        final q = e / .6;
+        cv.drawCircle(
+            p,
+            24 * u * (1 + 1.3 * _outCubic(q)),
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 5 * u * (1 - q)
+              ..color = col.withValues(alpha: .75 * (1 - q)));
+      }
+      final k = _bounce(e);
+      final a = _clamp01(e / .08);
       final r = 24 * u * k;
-      if (r <= 0) continue;
-      // a pin: circle on a short stem
       cv.drawCircle(p + Offset(0, 3 * u), r + 6 * u,
           Paint()
-            ..color = Colors.black.withValues(alpha: .35)
+            ..color = Colors.black.withValues(alpha: .35 * a)
             ..maskFilter = MaskFilter.blur(BlurStyle.normal, 6 * u));
-      cv.drawCircle(p, r + 5 * u, Paint()..color = Colors.white);
-      cv.drawCircle(p, r, Paint()..color = _stopCol(st));
-      _text(cv, _stopTxt(st), p, 22 * u * k, shadow: false);
+      cv.drawCircle(p, r + 5 * u, Paint()..color = Colors.white.withValues(alpha: a));
+      cv.drawCircle(p, r, Paint()..color = col.withValues(alpha: a));
+      _text(cv, _stopTxt(st), p, 22 * u * k, alpha: a, shadow: false);
     }
   }
 
-  void _drawVehicle(Canvas cv, _Cam c, double t) {
+  void _drawVehicle(Canvas cv, _View v, double t) {
+    final c = v.c;
     final tr = travel(t);
-    final s = tr.s;
-    final p = toScreen(at(s).p, c);
-    // direction: from a little behind to a little ahead (on screen), so it turns smoothly on bends
-    final d = 18 / (math.pow(2, c.z) * S);
-    final a = toScreen(at(s - d).p, c), b = toScreen(at(math.max(s + d, s + 1e-9)).p, c);
-    var ang = (b - a).distance > .01 ? math.atan2(b.dy - a.dy, b.dx - a.dx) + math.pi / 2 : _lastAng;
-    if (s >= total) ang = _lastAng;
-    _lastAng = ang;
+    final w0 = at(tr.s).p;
+    final p = v.proj(toScreen(w0, c));
+    // smoothed heading (no snapping on hairpins), turned into a screen angle through the 3D view
+    final h = _tab(_headV, t);
+    final eps = 12 / (math.pow(2, c.z) * S);
+    final q = v.proj(toScreen(w0 + Offset(math.cos(h), math.sin(h)) * eps, c));
+    final ang = (q - p).distance > 1e-6 ? math.atan2(q.dy - p.dy, q.dx - p.dx) + math.pi / 2 : 0.0;
     final lift = o.vehicle == 'plane' && tr.leg >= 0 ? math.sin(math.pi * tr.lp) : 0.0;
     final sc = u * (1 + .45 * lift);
     cv.save();
@@ -551,8 +771,6 @@ class TripVideo {
     }
     cv.restore();
   }
-
-  double _lastAng = 0;
 
   // Vehicles are drawn pointing up (north); the canvas is rotated to the direction of travel.
   void _car(Canvas cv, double k) {
@@ -638,7 +856,17 @@ class TripVideo {
     cv.drawLine(Offset(-1 * k, -3 * k), Offset(-9 * k, 0), w);
   }
 
-  void _shade(Canvas cv) {
+  void _shade(Canvas cv, double pitch) {
+    if (pitch > .01) {
+      // soft haze towards the far edge when the map is tilted (gives depth)
+      final hz = Rect.fromLTWH(0, 0, W.toDouble(), H * .30);
+      final a = .45 * _clamp01(pitch / math.max(.01, pitchMax));
+      cv.drawRect(
+          hz,
+          Paint()
+            ..shader = ui.Gradient.linear(hz.topCenter, hz.bottomCenter,
+                [Color.fromRGBO(196, 214, 230, a), const Color(0x00C4D6E6)]));
+    }
     final top = Rect.fromLTWH(0, 0, W.toDouble(), H * .26);
     cv.drawRect(
         top,
@@ -659,45 +887,84 @@ class TripVideo {
 
   String _km(double k) => k >= 100 ? '${k.round()} km' : '${k.toStringAsFixed(1)} km';
 
+  /// Until when the name of stop [i] stays on screen: until the next place replaces it, at most 2.2 s, and
+  /// shortly after the vehicle leaves when the next road is long (it never sticks during a long drive).
+  double _labelEnd(int i) {
+    var end = reachT[i] + 2.2;
+    if (i < legT.length) {
+      final l = legT[i];
+      if (l.$2 - l.$1 > 1.2) end = math.min(end, l.$1 + .5);
+    }
+    return end;
+  }
+
   void paint(Canvas cv, double t) {
     final c = cam(t);
+    final v = view(c);
     cv.drawRect(Rect.fromLTWH(0, 0, W.toDouble(), H.toDouble()), Paint()..color = const Color(0xFF1B2A22));
-    _drawTiles(cv, c);
     final tr = travel(t);
+    // the ground (map + route) is drawn flat and tilted by the canvas
+    cv.save();
+    cv.transform(v.m);
+    _drawTiles(cv, v);
     _drawRoute(cv, c, tr.s);
-    _drawStops(cv, c, t);
-    if (t >= tIntro - .3) _drawVehicle(cv, c, t);
-    _shade(cv);
+    cv.restore();
+    // pins and the vehicle stand upright on the tilted map
+    _drawStops(cv, v, t);
+    if (t >= tIntro - .3) _drawVehicle(cv, v, t);
+    _shade(cv, c.pitch);
 
-    final tEnd = tIntro + tTravel;
     final topY = H * (W > H ? .11 : .09);
-    // intro: big title
-    final ia = t < tIntro + .6 ? _clamp01(t / .5) * _clamp01((tIntro + .6 - t) / .5) : 0.0;
-    _text(cv, trip.title, Offset(W / 2, H * .40), 66 * u, alpha: ia);
-    _text(cv, trip.sub, Offset(W / 2, H * .40 + 80 * u), 34 * u, w: FontWeight.w500, alpha: ia);
-    // while travelling: small title at the top + distance counter + the place just reached
-    final ta = t > tIntro ? _clamp01((t - tIntro) / .5) * _clamp01((tEnd + .4 - t) / .4) : 0.0;
-    _text(cv, trip.title, Offset(W / 2, topY), 40 * u, alpha: ta);
+    // ONE title layer: big in the middle for the intro, glides up to the top, grows a little for the outro.
+    // (Never two copies on screen, so no ghosting while it moves.)
+    final tA = tIntro - .25, tB = tIntro + .55;
+    final double ty, ts;
+    if (t < tA) {
+      ty = H * .40;
+      ts = 66 * u;
+    } else if (t < tB) {
+      final g = _cubic((t - tA) / (tB - tA));
+      ty = _lerp(H * .40, topY, g);
+      ts = _lerp(66, 40, g) * u;
+    } else {
+      final g = _cubic((t - tEnd - .5) / .6);
+      ty = topY + 6 * u * g;
+      ts = _lerp(40, 52, g) * u;
+    }
+    final fadeIn = _clamp01(t / .5);
+    _text(cv, trip.title, Offset(W / 2, ty), ts, alpha: fadeIn);
+    _text(cv, trip.sub, Offset(W / 2, H * .40 + 80 * u), 34 * u, w: FontWeight.w500, alpha: fadeIn * _clamp01((tA - t) / .3));
+
+    // while travelling: distance counter + the place just reached
+    final ta = t > tB - .2 ? _clamp01((t - tB + .2) / .4) * _clamp01((tEnd + .4 - t) / .4) : 0.0;
     if (ta > 0) {
-      final km = kmAt(tr.s);
-      _pill(cv, _km(km), Offset(W / 2, topY + 62 * u), 26 * u, alpha: ta);
-      // label of the latest place reached (shown for 2.2 s)
-      for (var i = trip.stops.length - 1; i >= 0; i--) {
+      _pill(cv, _km(kmAt(tr.s)), Offset(W / 2, topY + 62 * u), 26 * u, alpha: ta);
+      final py = H * (W > H ? .86 : .84);
+      final last = trip.stops.length - 1;
+      for (var i = last; i >= 0; i--) {
         final rt = reachT[i];
-        if (t >= rt && t < rt + 2.2) {
-          final la = _clamp01((t - rt) / .3) * _clamp01((rt + 2.2 - t) / .4);
+        if (t < rt) continue;
+        final end = _labelEnd(i);
+        if (t < end) {
+          final la = _clamp01((t - rt) / .3) * _clamp01((end - t) / .35);
           final st = trip.stops[i];
-          _pill(cv, st.name, Offset(W / 2, H * (W > H ? .86 : .84)), 30 * u,
-              alpha: la * ta, badge: _stopCol(st), badgeTxt: _stopTxt(st));
-          break;
+          _pill(cv, st.name, Offset(W / 2, py), 30 * u, alpha: la * ta, badge: _stopCol(st), badgeTxt: _stopTxt(st));
+        }
+        break;
+      }
+      // on the road back home: "Heading home" instead of the last place's name
+      if (trip.hasReturn) {
+        final h0 = _labelEnd(last - 1), h1 = reachT[last];
+        if (t >= h0 && t < h1) {
+          final ha = _clamp01((t - h0) / .3) * _clamp01((h1 - t) / .3);
+          _pill(cv, '🏠 Heading home', Offset(W / 2, py), 30 * u, alpha: ha * ta);
         }
       }
     }
     // outro: summary
     final oa = _clamp01((t - tEnd - .9) / .6);
     if (oa > 0) {
-      _text(cv, trip.title, Offset(W / 2, topY + 6 * u), 52 * u, alpha: oa);
-      final places = trip.stops.length - 1;
+      final places = trip.places;
       final parts = [
         _km(trip.km > 0 && o.vehicle != 'plane' ? trip.km : cumKm.last),
         if (o.vehicle != 'plane' && trip.min > 0) _hm(trip.min),
@@ -720,7 +987,14 @@ class TripVideo {
       await tiles.fetch(need, (p) => onProgress('Downloading the map…', p * .3), cancelled);
       if (cancelled()) throw VideoCancelled();
       final n = (o.secs * fps).round();
-      await sink.start(W, H, fps, o.bitrate());
+      Uint8List? pcm;
+      if (o.sound) {
+        onProgress('Adding music…', .3);
+        await Future<void>.delayed(Duration.zero);
+        pcm = TripAudio(this).render(n);
+      }
+      await sink.start(W, H, fps, o.bitrate(), audioRate: pcm != null ? TripAudio.rate : 0);
+      final bpf = TripAudio.rate ~/ fps * 2; // audio bytes per video frame (16-bit mono)
       final rect = Rect.fromLTWH(0, 0, W.toDouble(), H.toDouble());
       for (var i = 0; i < n; i++) {
         if (cancelled()) {
@@ -734,7 +1008,8 @@ class TripVideo {
         pic.dispose();
         final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
         img.dispose();
-        await sink.add(bd!.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes));
+        await sink.add(bd!.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes),
+            pcm != null && sink.audioOn ? Uint8List.sublistView(pcm, i * bpf, (i + 1) * bpf) : null);
         if (i % 3 == 0) onProgress('Making your video…', .3 + .68 * i / n);
       }
       onProgress('Saving…', .99);
@@ -747,9 +1022,9 @@ class TripVideo {
 
   /// One still picture (for the preview in the options sheet).
   Future<Uint8List?> poster(double t, bool Function() cancelled) async {
-    final c = cam(t);
+    final v = view(cam(t));
     final need = <String>{};
-    for (final (z, x, y) in _visible(c)) {
+    for (final (z, x, y) in _visible(v)) {
       final m = 1 << z;
       need.add(_Tiles.key(z, ((x % m) + m) % m, y));
     }
@@ -762,5 +1037,111 @@ class TripVideo {
     img.dispose();
     tiles.dispose();
     return bd?.buffer.asUint8List();
+  }
+}
+
+/// The video's sound, made in code (no audio files, nothing to license): light ambient music, a soft whoosh on
+/// the camera's fly-in and fly-out, a "pop" (rising notes) as each place drops in, and a chime for the summary.
+class TripAudio {
+  static const rate = 48000; // 1600 samples per video frame at 30 fps
+  final TripVideo v;
+  TripAudio(this.v);
+
+  /// 16-bit little-endian mono PCM for [frames] video frames.
+  Uint8List render(int frames) {
+    final n = rate ~/ TripVideo.fps * frames;
+    final b = Float64List(n);
+    _music(b);
+    _whoosh(b, TripVideo.camIn0 - .15, v.camIn1 - TripVideo.camIn0 + .3, 11);
+    _whoosh(b, v.tEnd - .1, TripVideo.camOut + .3, 23);
+    for (var i = 1; i < v.reachT.length; i++) {
+      _pop(b, v.reachT[i], i);
+    }
+    _chime(b, v.tEnd + .9);
+    final out = ByteData(n * 2);
+    for (var i = 0; i < n; i++) {
+      final x = TripVideo._tanh(b[i] * 1.1) * .92; // soft limiter: never clips
+      out.setInt16(i * 2, (x * 32767).round(), Endian.little);
+    }
+    return out.buffer.asUint8List();
+  }
+
+  void _music(Float64List b) {
+    final n = b.length, dur = n / rate;
+    const chords = [
+      [130.81, 164.81, 196.00, 246.94], // Cmaj7
+      [110.00, 130.81, 164.81, 196.00], // Am7
+      [87.31, 130.81, 174.61, 220.00], // Fmaj7
+      [98.00, 146.83, 196.00, 246.94], // G6
+    ];
+    const bar = 2.4, tw = 2 * math.pi;
+    // warm pad, chords cross-fading into each other
+    for (var ci = 0; ci * bar < dur; ci++) {
+      final ch = chords[ci % 4];
+      final t0 = ci * bar - .5, t1 = (ci + 1) * bar + .7;
+      final i0 = math.max(0, (t0 * rate).floor()), i1 = math.min(n, (t1 * rate).ceil());
+      for (final f in ch) {
+        for (var i = i0; i < i1; i++) {
+          final t = i / rate;
+          final env = math.min(1.0, (t - t0) / .9) * math.min(1.0, (t1 - t) / .9);
+          final s = math.sin(tw * f * t) + .5 * math.sin(tw * f * 1.004 * t) + .22 * math.sin(tw * 2 * f * t);
+          b[i] += .02 * env * s;
+        }
+      }
+    }
+    // soft bell arpeggio over it
+    const step = .3, pat = [0, 2, 1, 3, 2, 1, 3, 2];
+    for (var j = 0; j * step < dur - .4; j++) {
+      final t0 = j * step;
+      final f = chords[(t0 / bar).floor() % 4][pat[j % 8]] * 4;
+      final g = j % 4 == 0 ? .045 : .03;
+      final i0 = (t0 * rate).floor(), i1 = math.min(n, ((t0 + 1.0) * rate).ceil());
+      for (var i = i0; i < i1; i++) {
+        final l = i / rate - t0;
+        final env = math.min(1.0, l / .004) * math.exp(-l / .28);
+        b[i] += g * env * (math.sin(tw * f * l) + .3 * math.sin(tw * 2.01 * f * l) * math.exp(-l / .12));
+      }
+    }
+    // music fades in and out
+    for (var i = 0; i < n; i++) {
+      final t = i / rate;
+      b[i] *= math.min(1.0, t / .8) * _clamp01((dur - t) / 1.5);
+    }
+  }
+
+  void _whoosh(Float64List b, double t0, double len, int seed) {
+    final r = math.Random(seed);
+    final i0 = math.max(0, (t0 * rate).floor()), i1 = math.min(b.length, ((t0 + len) * rate).ceil());
+    var lp1 = 0.0, lp2 = 0.0;
+    for (var i = i0; i < i1; i++) {
+      final q = _clamp01((i / rate - t0) / len);
+      final sw = math.sin(math.pi * q);
+      final a = .015 + .2 * sw; // the "air" gets brighter in the middle of the move
+      lp1 += a * (r.nextDouble() * 2 - 1 - lp1);
+      lp2 += a * .3 * (lp1 - lp2);
+      b[i] += 1.1 * sw * sw * (lp1 - lp2);
+    }
+  }
+
+  void _pop(Float64List b, double t0, int k) {
+    const pent = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
+    final base = 620 * math.pow(2, pent[(k - 1) % pent.length] / 12).toDouble();
+    final i0 = math.max(0, (t0 * rate).floor()), i1 = math.min(b.length, ((t0 + .18) * rate).ceil());
+    var ph = 0.0;
+    for (var i = i0; i < i1; i++) {
+      final l = i / rate - t0;
+      final f = base * (1 + .7 * math.exp(-l / .02)); // quick downward "bloop"
+      ph += 2 * math.pi * f / rate;
+      b[i] += .3 * math.min(1.0, l / .002) * math.exp(-l / .05) * math.sin(ph);
+    }
+  }
+
+  void _chime(Float64List b, double t0) {
+    final i0 = math.max(0, (t0 * rate).floor()), i1 = math.min(b.length, ((t0 + 1.6) * rate).ceil());
+    for (var i = i0; i < i1; i++) {
+      final l = i / rate - t0;
+      final e = math.min(1.0, l / .005) * math.exp(-l / .5);
+      b[i] += .09 * e * (math.sin(2 * math.pi * 1046.5 * l) + .7 * math.sin(2 * math.pi * 1568.0 * l));
+    }
   }
 }

@@ -6,8 +6,14 @@ import 'video_sink_io.dart' if (dart.library.js_interop) 'video_sink_web.dart' a
 ///  - Android / iOS: the phone's own H.264 encoder (flutter_quick_video_encoder), file saved in the app's temp folder.
 ///  - Web: the browser's WebCodecs encoder (web/trip_video.js); the MP4 is downloaded.
 abstract class VideoSink {
-  Future<void> start(int w, int h, int fps, int bitrate);
-  Future<void> add(Uint8List rgba);
+  /// [audioRate] > 0 adds a mono 16-bit audio track at that sample rate (when the device can encode it).
+  Future<void> start(int w, int h, int fps, int bitrate, {int audioRate = 0});
+
+  /// True when the video being made has a sound track.
+  bool get audioOn;
+
+  /// One video frame, plus its sound ([pcm] = sampleRate / fps samples, 16-bit little-endian mono).
+  Future<void> add(Uint8List rgba, [Uint8List? pcm]);
 
   /// Returns the file path on phones, '' on the web (the file is downloaded by the browser).
   Future<String> finish(String fileName);
