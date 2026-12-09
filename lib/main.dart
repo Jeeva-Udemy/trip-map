@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
+import 'package:package_info_plus/package_info_plus.dart';
+
+import 'core/config.dart';
+import 'core/log.dart';
 import 'services/auth.dart';
+import 'services/backend.dart';
 import 'services/autocomplete.dart';
 import 'services/friends.dart';
 import 'services/live_share.dart';
@@ -11,6 +16,7 @@ import 'services/voice.dart';
 import 'core/store.dart';
 import 'ui/admin_tab.dart';
 import 'ui/common.dart';
+import 'ui/help_sheet.dart';
 import 'ui/history_tab.dart';
 import 'ui/login_page.dart';
 import 'ui/map_tab.dart';
@@ -28,9 +34,15 @@ Future<void> main() async {
               maxLines: 6, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 11)),
         ),
       );
+  Log.install(backend: Backend.burl, token: () => Auth.tokValid() ? Backend.token?.call() : null, device: devInfoSafe);
+  try {
+    final pi = await PackageInfo.fromPlatform();
+    AppInfo.version = '${pi.version}+${pi.buildNumber}';
+  } catch (_) {}
   await Store.init();
   await Net.init();
   Auth.init();
+  Net.refreshPass(); // app pass for the TomTom proxy and private photos (renewed by itself)
   AC.refreshNames();
   PlaceFiles.ensureManifest(); // offline place search: the list of areas (refreshed once a day)
   // photos saved for offline use go into the image cache

@@ -96,7 +96,7 @@ mixin SearchM on AppBase, TripsM {
       fitRoute();
       toast('${n > 0 ? 'Route via $n stop${n > 1 ? 's' : ''} · ' : 'Road route · '}${fmt(route!.min)} · ${route!.km.toStringAsFixed(0)} km');
     } catch (e) {
-      toast(e is String ? e : 'Could not update the route. Try again.');
+      toast(errMsg(e, 'Could not update the route. Try again.'));
     } finally {
       busy = false;
       loader(false);
@@ -253,7 +253,7 @@ mixin SearchM on AppBase, TripsM {
       barMinReq.value = true;
       if (d.places.isEmpty && tripMode) say('No tourist places in our database around ${d.name} yet. Try a bigger radius (⋯), or suggest a place with “Add place”.');
     } catch (e) {
-      final m = e is String ? e : 'Search failed. Check your internet connection and tap Go again.';
+      final m = errMsg(e, 'Search failed. Check your internet connection and tap Go again.');
       final sd = findSaved(q);
       if (sd != null) {
         note = '$m Showing your saved copy.';
@@ -324,7 +324,7 @@ mixin SearchM on AppBase, TripsM {
       sheet('half');
       if (p.isEmpty) say('No tourist places in our database around ${d.name} yet. Try a bigger radius (⋯), or suggest a place with “Add place”.');
     } catch (e) {
-      say(e is String ? e : 'Could not load the tourist places. Check your internet and try again.');
+      say(errMsg(e, 'Could not load the tourist places. Check your internet and try again.'));
     } finally {
       busy = false;
       loader(false);
@@ -512,7 +512,7 @@ mixin SearchM on AppBase, TripsM {
     } catch (e) {
       tpLive = false;
       tpShown = tpD != null;
-      tpMsg = e is String ? e : 'Search failed. Check your connection and try again.';
+      tpMsg = errMsg(e, 'Search failed. Check your connection and try again.');
     } finally {
       loader(false);
       busyOff();

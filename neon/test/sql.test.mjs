@@ -1,0 +1,90 @@
+// Runs the migrations and the security-critical SQL of functions/api.ts against an in-memory Postgres (PGlite).
+// The SQL is read from api.ts itself, so these tests check the exact statements the server runs.
+// npm test
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, test } from 'vitest';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const src = readFileSync(join(root, 'functions', 'api.ts'), 'utf8');
+/** The first `...` SQL string after [start] in api.ts. */
+const sqlAfter = (start) => {
+  const i = src.indexOf(start);
+  if (i < 0) throw new Error('not found in api.ts: ' + start);
+  const a = src.indexOf('`', i), b = src.indexOf('`', a + 1);
+  return src.slice(a + 1, b);
+};
+
+let db;
+const q = (s, p = []) => db.query(s, p);
+
+beforeAll(async () => {
+  db = new PGlite();
+  const files = readdirSync(join(root, 'sql')).filter((f) => f.endsWith('.sql')).sort();
+  for (let i = 0; i < 2; i++) for (const f of files) await db.exec(readFileSync(join(root, 'sql', f), 'utf8')); // twice: must be repeatable
+});
+
+describe('trip video counting', () => {
+  const count = async (email, admin = false) => (await q(sqlAfter('async function countVideo'), [email, admin])).rows[0]?.kind || '';
+
+  test('the free video can be used once', async () => {
+    expect(await count('a@x')).toBe('free');
+    expect(await count('a@x')).toBe('');
+  });
+  test('two videos started at the same time use the free one only once', async () => {
+    const r = await Promise.all([count('race@x'), count('race@x')]);
+    expect(r.sort()).toEqual(['', 'free']);
+  });
+  test('subscribers, free access and admins are not limited', async () => {
+    await q(`insert into video_access (email, paid_until, free_used_at) values ('p@x', now() + interval '1 day', now())`);
+    await q(`insert into video_access (email, comp, free_used_at) values ('c@x', true, now())`);
+    expect(await count('p@x')).toBe('paid');
+    expect(await count('c@x')).toBe('comp');
+    expect(await count('admin@x', true)).toBe('comp');
+    expect((await q(`select free_used_at from video_access where email='admin@x'`)).rows[0].free_used_at).toBeNull();
+  });
+  test('a paid link extends the subscription once, even when settled twice', async () => {
+    await q(`insert into video_payments (id, email, amount, days) values ('plink_t','pay@x',99,30)`);
+    const mark = sqlAfter('async function markPaid');
+    expect((await q(mark, ['plink_t', 'pay_1'])).rows).toHaveLength(1);
+    expect((await q(mark, ['plink_t', 'pay_1'])).rows).toHaveLength(0);
+  });
+});
+
+describe('place candidates', () => {
+  const ins = `insert into place_candidates (key, email, name, category, lat, lng, source) values ($1,$2,$3,$4,$5,$6,$7)
+    on conflict (key, email) do nothing`;
+  test('one person sending a place twice counts once; promotion moves it into place_db', async () => {
+    for (const e of ['1@x', '2@x', '2@x', '3@x']) await q(ins, ['falls@1.000,2.000', e, 'Falls', 'nature', 1, 2, 'osm']);
+    expect((await q(`select count(*)::int c from place_candidates where key='falls@1.000,2.000'`)).rows[0].c).toBe(3);
+    const r = await q(sqlAfter('async function promote'), ['falls@1.000,2.000', 'Dtest', 'auto (3 users)']);
+    expect(r.rows).toEqual([{ id: 'Dtest' }]);
+    expect((await q(`select count(*)::int c from place_candidates where key='falls@1.000,2.000'`)).rows[0].c).toBe(0);
+    expect((await q(sqlAfter('async function promote'), ['missing', 'Dx', 'a'])).rows.length).toBe(0);
+  });
+});
+
+describe('private photos', () => {
+  test('only approved places are public; owners see their own', async () => {
+    await q(`insert into places (id, name, media, active) values ('P1','x','[{"id":"n:requests/R1/a.jpg","type":"image"}]', true)`);
+    await q(`insert into requests (id, email, media) values ('R2','o@x','[{"id":"n:requests/R2/b.jpg","type":"image"}]')`);
+    const m = (k) => JSON.stringify([{ id: 'n:' + k }]);
+    const pub = (k) => q('select 1 from places where coalesce(active,true) and media @> $1::jsonb limit 1', [m(k)]);
+    const own = (e, k) => q('select 1 from requests where email=$1 and media @> $2::jsonb limit 1', [e, m(k)]);
+    expect((await pub('requests/R1/a.jpg')).rows.length).toBe(1);
+    expect((await pub('requests/R2/b.jpg')).rows.length).toBe(0);
+    expect((await own('o@x', 'requests/R2/b.jpg')).rows.length).toBe(1);
+    expect((await own('z@x', 'requests/R2/b.jpg')).rows.length).toBe(0);
+  });
+});
+
+describe('TomTom proxy counters', () => {
+  test('counts per pass and minute', async () => {
+    const sql = sqlAfter('async function ttLimited');
+    expect((await q(sql, ['a:1', 5])).rows[0].n).toBe(1);
+    expect((await q(sql, ['a:1', 5])).rows[0].n).toBe(2);
+    expect((await q(sql, ['a:2', 5])).rows[0].n).toBe(1);
+  });
+});

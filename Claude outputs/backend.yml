@@ -1,0 +1,96 @@
+name: Deploy backend (Neon)
+
+# Runs when anything in neon/ changes, or by hand (Actions → Deploy backend → Run workflow).
+# Settings → Secrets and variables → Actions:
+#   Secrets:   NEON_API_KEY       (Neon Console → Account settings → API keys)
+#              TOMTOM_KEY         (optional — stays on the server, the app never sees it)
+#              APP_SECRET         (a long random string, e.g. `openssl rand -hex 32`; signs app passes and video tickets.
+#                                  If missing, a new one is made on every deploy: passes then end at each deploy.)
+#              RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET / RAZORPAY_WEBHOOK_SECRET (optional, trip video payments)
+#   Variables: NEON_PROJECT_ID    (Neon Console → Settings → General → Project ID)
+#              ADMIN_EMAILS       (admin Gmail addresses, comma separated)
+#              GOOGLE_CLIENT_IDS  (web, Android and iOS OAuth client IDs, comma separated)
+
+on:
+  push:
+    branches: [main]
+    paths: ['neon/**']
+  workflow_dispatch:
+    inputs:
+      import:
+        description: 'Import the CSV files in neon/data into the database (safe to repeat)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: neon
+    env:
+      NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: neon/package-lock.json
+
+      - run: npm ci
+
+      - name: Check the code
+        run: npm run check
+
+      - name: Test the SQL (in-memory Postgres)
+        run: npm test
+
+      - name: Get a database connection (never stored in GitHub)
+        run: |
+          URL=$(npx neon connection-string --project-id "$NEON_PROJECT_ID")
+          echo "::add-mask::$URL"
+          echo "DATABASE_URL=$URL" >> "$GITHUB_ENV"
+
+      - name: Create / update tables
+        run: npm run migrate
+
+      - name: Import data
+        if: ${{ inputs.import }}
+        run: npm run import
+
+      - name: Deploy the function
+        env:
+          ADMIN_EMAILS: ${{ vars.ADMIN_EMAILS }}
+          GOOGLE_CLIENT_IDS: ${{ vars.GOOGLE_CLIENT_IDS }}
+          TOMTOM_KEY: ${{ secrets.TOMTOM_KEY }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+          RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+          VIDEO_PRICE_INR: ${{ vars.VIDEO_PRICE_INR }}
+          VIDEO_DAYS: ${{ vars.VIDEO_DAYS }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ -z "$APP_SECRET" ]; then
+            echo "::warning::Add the APP_SECRET secret (openssl rand -hex 32). Using a new random one for this deploy."
+            APP_SECRET=$(openssl rand -hex 32); echo "::add-mask::$APP_SECRET"; export APP_SECRET
+          fi
+          for v in RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET VIDEO_PRICE_INR VIDEO_DAYS; do
+            [ -n "${!v}" ] || unset "$v"
+          done
+          export ALLOWED_ORIGINS="https://$(echo "$OWNER" | tr '[:upper:]' '[:lower:]').github.io"
+          echo "Web app allowed from: $ALLOWED_ORIGINS"
+          npx neon deploy -y --project-id "$NEON_PROJECT_ID"
+
+      - name: Show the function URL (put it in the BACKEND_URL variable)
+        run: npx neon functions get api --project-id "$NEON_PROJECT_ID"

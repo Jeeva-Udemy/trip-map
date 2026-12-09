@@ -33,7 +33,7 @@ class _AdminTabState extends State<AdminTab> {
   }
 
   void _load() {
-    if (st == 'db' || st == 'video' || st == 'reviews' || st == 'tpl') {
+    if (const {'db', 'video', 'reviews', 'tpl', 'cand', 'crash'}.contains(st)) {
       setState(() => fut = null);
       return;
     }
@@ -62,6 +62,8 @@ class _AdminTabState extends State<AdminTab> {
       ('video', '🎬 Free videos'),
       ('reviews', '⭐ Reviews'),
       ('tpl', '📋 Ready-made trips'),
+      ('cand', '🧩 Place candidates'),
+      ('crash', '🐞 Crashes'),
     ];
     return RefreshIndicator(
       onRefresh: () async => _load(),
@@ -107,6 +109,8 @@ class _AdminTabState extends State<AdminTab> {
     if (st == 'video') return [const VideoFreeAdmin()];
     if (st == 'reviews') return [const ReviewsAdmin()];
     if (st == 'tpl') return [const TemplatesAdmin()];
+    if (st == 'cand') return [const CandidatesAdmin()];
+    if (st == 'crash') return [const CrashAdmin()];
     return [
       if (st == 'support')
         Padding(
@@ -208,7 +212,8 @@ class _AdminTabState extends State<AdminTab> {
           tilePadding: EdgeInsets.zero,
           title: const Text('Device and app details', style: TextStyle(fontSize: 13)),
           children: [
-            Text('${toS(r['page']).isNotEmpty ? 'Where: ${toS(r['page'])}\n' : ''}${toS(r['device']).isNotEmpty ? toS(r['device']) : '(not shared)'}',
+            Text('${toS(r['page']).isNotEmpty ? 'Where: ${toS(r['page'])}\n' : ''}${toS(r['device']).isNotEmpty ? toS(r['device']) : '(not shared)'}'
+                '${toS(r['log']).isNotEmpty ? '\n\nRecent log:\n${toS(r['log'])}' : ''}',
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5)),
           ],
         ),
@@ -734,4 +739,114 @@ class _VideoFreeAdminState extends State<VideoFreeAdmin> {
       ),
     ]);
   }
+}
+
+/// Places sent by the app wait here until an admin approves them (or 3 different people sent the same place).
+class CandidatesAdmin extends StatefulWidget {
+  const CandidatesAdmin({super.key});
+  @override
+  State<CandidatesAdmin> createState() => _CandidatesAdminState();
+}
+
+class _CandidatesAdminState extends State<CandidatesAdmin> {
+  Future<Map<String, dynamic>>? fut;
+  final done = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    fut = Backend.api('candList');
+  }
+
+  Future<void> _decide(String key, bool ok) async {
+    try {
+      await Backend.api('candReview', {'key': key, 'decision': ok ? 'approve' : 'reject'});
+      setState(() => done.add(key));
+      app.toast(ok ? 'Added to the place database' : 'Rejected');
+    } catch (e) {
+      app.toast(errMsg(e, 'Could not save. Try again.'));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
+        future: fut,
+        builder: (context, snap) {
+          if (snap.connectionState != ConnectionState.done) return const Skel(3);
+          if (snap.hasError) return mu(errMsg(snap.error, 'Could not load the candidates.'));
+          final l = asList(snap.data?['items']).map(asMap).where((r) => !done.contains(toS(r['key']))).toList();
+          if (l.isEmpty) return mu('No places waiting 🎉');
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            mu('Places people sent from search results. 3 different people sending the same place adds it automatically.', size: 12.5),
+            gap(8),
+            for (final r in l)
+              TgCard(
+                child: Row(children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(toS(r['name']), style: const TextStyle(fontWeight: FontWeight.w600)),
+                      mu('${toS(r['category'])} · sent by ${toI(r['users'])} '
+                          '${toI(r['users']) == 1 ? 'person' : 'people'} · ${toD(r['lat']).toStringAsFixed(4)}, ${toD(r['lng']).toStringAsFixed(4)}',
+                          size: 12),
+                    ]),
+                  ),
+                  IconButton(
+                      tooltip: 'Show on map',
+                      icon: const Icon(Icons.map_outlined),
+                      onPressed: () {
+                        app.go('map');
+                        app.pinPt = Pin(toD(r['lat']), toD(r['lng']), review: true, n: toS(r['name']));
+                        app.focusOn(toD(r['lat']), toD(r['lng']));
+                      }),
+                  IconButton(tooltip: 'Approve', icon: Icon(Icons.check, color: TG.ok), onPressed: () => _decide(toS(r['key']), true)),
+                  IconButton(tooltip: 'Reject', icon: Icon(Icons.close, color: TG.coral), onPressed: () => _decide(toS(r['key']), false)),
+                ]),
+              ),
+          ]);
+        },
+      );
+}
+
+/// Crashes and errors the app reported, with the log lines from just before.
+class CrashAdmin extends StatefulWidget {
+  const CrashAdmin({super.key});
+  @override
+  State<CrashAdmin> createState() => _CrashAdminState();
+}
+
+class _CrashAdminState extends State<CrashAdmin> {
+  Future<Map<String, dynamic>>? fut;
+
+  @override
+  void initState() {
+    super.initState();
+    fut = Backend.api('crashList', {'limit': 50});
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
+        future: fut,
+        builder: (context, snap) {
+          if (snap.connectionState != ConnectionState.done) return const Skel(3);
+          if (snap.hasError) return mu(errMsg(snap.error, 'Could not load the crash reports.'));
+          final l = asList(snap.data?['items']).map(asMap).toList();
+          if (l.isEmpty) return mu('No crash reports 🎉');
+          return Column(children: [
+            for (final r in l)
+              TgCard(
+                child: ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text(toS(r['error']).split('\n').first, maxLines: 2, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                  subtitle: mu('${toS(r['created']).replaceFirst('T', ' ').split('.').first} · v${toS(r['appVer'])}'
+                      '${toS(r['email']).isNotEmpty ? ' · ${toS(r['email'])}' : ''}', size: 12),
+                  children: [
+                    SelectableText('${toS(r['device'])}\n\n${toS(r['stack'])}\n\n${toS(r['log'])}',
+                        style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
+                  ],
+                ),
+              ),
+          ]);
+        },
+      );
 }

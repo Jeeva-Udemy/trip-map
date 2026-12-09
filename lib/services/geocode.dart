@@ -321,7 +321,7 @@ class Geo {
       return keep(r);
     } catch (e) {
       if (gc[k] != null) return GeoResult.fromJson(gc[k]);
-      if (e is String) rethrow;
+      if (e is String || e is AppErr) rethrow;
       throw 'Could not reach the place-search service for “$q”. Check your connection and try again.';
     }
   }

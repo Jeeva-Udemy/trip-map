@@ -4,9 +4,21 @@ analyzer:
   errors:
     unused_import: warning
     unused_element: ignore
+    # CI runs `flutter analyze --no-fatal-infos`: warnings fail the build
 linter:
   rules:
     prefer_const_constructors: false
     prefer_const_literals_to_create_immutables: false
     use_build_context_synchronously: false
     curly_braces_in_flow_control_structures: false
+    # stricter than flutter_lints
+    avoid_print: true
+    cancel_subscriptions: true
+    close_sinks: true
+    unawaited_futures: false
+    always_declare_return_types: true
+    avoid_empty_else: true
+    avoid_returning_null_for_void: true
+    prefer_final_fields: true
+    test_types_in_equals: true
+    unnecessary_statements: true

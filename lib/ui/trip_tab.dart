@@ -459,7 +459,7 @@ class _SeasonalSheetState extends State<SeasonalSheet> {
     return ListView(padding: const EdgeInsets.all(16), children: [
       Row(children: [
         const Expanded(child: Text('🌦️ Seasonal ideas', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
-        IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
+        IconButton(tooltip: 'Close', onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
       ]),
       Wrap(spacing: 6, runSpacing: 6, children: [
         for (final x in seas)

@@ -166,11 +166,25 @@ class _SuggestPageState extends State<SuggestPage> {
     };
     final size = s.files.fold<int>(0, (t, f) => t + f.bytes.length);
     Future<void> queue(String why) async {
-      if (size > 4 * 1024 * 1024) {
-        setState(() => msg = 'The photos/videos are too big to keep on the phone. Connect to the internet and send again.');
-        return;
+      // photos / videos are kept as files; the queue item only keeps their ids
+      final files = <Map<String, dynamic>>[];
+      try {
+        for (var i = 0; i < s.files.length; i++) {
+          final id = '${item['qid']}_$i';
+          await Store.putBlob(id, s.files[i].bytes);
+          files.add({'name': s.files[i].name, 'type': s.files[i].type, 'blob': id});
+        }
+      } catch (_) {
+        // no file storage (very old browser): small files can still wait inside the item
+        if (size > 4 * 1024 * 1024) {
+          setState(() => msg = 'The photos/videos are too big to keep on this device. Connect to the internet and send again.');
+          return;
+        }
+        files
+          ..clear()
+          ..addAll([for (final f in s.files) {'name': f.name, 'type': f.type, 'data': base64Encode(f.bytes)}]);
       }
-      await Store.put('q', toS(item['qid']), item);
+      await Store.put('q', toS(item['qid']), {...item, 'files': files});
       _done('Saved on this phone — it will be sent automatically $why.');
     }
 
@@ -195,7 +209,7 @@ class _SuggestPageState extends State<SuggestPage> {
         }
       }
     } catch (e) {
-      if (mounted) setState(() => msg = e is String ? e : 'Could not send. Please try again.');
+      if (mounted) setState(() => msg = errMsg(e, 'Could not send. Please try again.'));
     } finally {
       app.loader(false);
       if (mounted) setState(() => sending = false);

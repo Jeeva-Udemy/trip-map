@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../core/util.dart';
 import '../core/store.dart';
 import '../services/net.dart';
 import '../services/place_disk.dart';
 import '../services/place_files.dart';
-import '../state/app_state.dart';
 import 'common.dart';
 
 String _mb(int b) => b < 1e6 ? '${(b / 1e3).round()} KB' : '${(b / 1e6).toStringAsFixed(b < 1e7 ? 1 : 0)} MB';
@@ -65,7 +65,7 @@ class _PlacesSheetState extends State<_PlacesSheet> {
           });
       app.toast('Done — $n areas saved. Place search now works here without internet.');
     } catch (e) {
-      app.toast(e is String ? e : 'Download stopped. Check your internet and try again.');
+      app.toast(errMsg(e, 'Download stopped. Check your internet and try again.'));
     }
     if (mounted) setState(() => busy = false);
     _load();
@@ -81,7 +81,7 @@ class _PlacesSheetState extends State<_PlacesSheet> {
       child: ListView(children: [
         Row(children: [
           const Expanded(child: Text('📌 Offline place search', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
-          IconButton(onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
+          IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         mu('Shops, colleges, grounds, temples and more are searched on your phone, with spelling mistakes allowed. '
             'The app downloads only the areas you search and keeps them for next time.'),

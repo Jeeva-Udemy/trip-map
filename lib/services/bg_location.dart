@@ -13,14 +13,19 @@ class BgLocation {
   static bool get enabled => Store.ls('bgNav') != 'off';
   static set enabled(bool v) => Store.lsSet('bgNav', v ? null : 'off');
 
+  /// GPS fixes every 5 m while navigating (turns, re-routing), every 25 m otherwise (tracking a trip / showing
+  /// where you are) — far fewer wake-ups and map redraws when nobody needs metre-level updates.
+  static int filter(bool navigating) => navigating ? 5 : 25;
+
   static LocationSettings settings({required bool navigating}) {
     final bg = navigating && enabled;
-    if (kIsWeb) return const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 0);
+    final df = filter(navigating);
+    if (kIsWeb) return LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: df);
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
         return AndroidSettings(
           accuracy: LocationAccuracy.best,
-          distanceFilter: 0,
+          distanceFilter: df,
           intervalDuration: const Duration(seconds: 1),
           foregroundNotificationConfig: bg
               ? const ForegroundNotificationConfig(
@@ -34,15 +39,15 @@ class BgLocation {
         );
       case TargetPlatform.iOS:
         return AppleSettings(
-          accuracy: LocationAccuracy.bestForNavigation,
-          distanceFilter: 0,
+          accuracy: navigating ? LocationAccuracy.bestForNavigation : LocationAccuracy.best,
+          distanceFilter: df,
           activityType: ActivityType.automotiveNavigation,
           pauseLocationUpdatesAutomatically: false,
           showBackgroundLocationIndicator: bg,
           allowBackgroundLocationUpdates: bg,
         );
       default:
-        return const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 0);
+        return LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: df);
     }
   }
 }

@@ -1273,7 +1273,7 @@ abstract class AppBase extends ChangeNotifier {
       }).catchError((_) => Journey()..err = 'No motorbike route found.');
     } else {
       pr = (m == 'train' ? Transit.trainRes(o, p, Places.overpass) : Transit.busRes(o, p))
-          .catchError((e) => Journey()..err = e is String ? e : 'Not available for this trip.');
+          .catchError((e) => Journey()..err = errMsg(e, 'Not available for this trip.'));
     }
     pr = pr.then((r) {
       rcTr[key] = r;

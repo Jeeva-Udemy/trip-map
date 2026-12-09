@@ -1,0 +1,46 @@
+name: Generate platform folders (run once, then commit them)
+
+# Actions → "Generate platform folders" → Run workflow. Download the "platform-folders" artifact, unzip it in the
+# project folder and commit android/, ios/ and pubspec.lock. From then on builds use the committed folders
+# (tool/setup_platforms.sh only adds what is missing and its patches are safe to repeat).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: macos-latest   # macOS so the iOS Info.plist settings (PlistBuddy) are applied too
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate android/, ios/ and web/
+        env:
+          GOOGLE_IOS_CLIENT_ID: ${{ vars.GOOGLE_IOS_CLIENT_ID }}
+        run: bash tool/setup_platforms.sh android,ios,web
+
+      - name: Resolve packages (writes pubspec.lock)
+        run: flutter pub get
+
+      - name: Leave out build output and machine-specific files
+        run: |
+          rm -rf android/.gradle android/local.properties android/app/upload.jks android/key.properties \
+                 ios/Pods ios/.symlinks ios/Flutter/Generated.xcconfig ios/Flutter/flutter_export_environment.sh \
+                 ios/Flutter/ephemeral
+          find android ios -name '*.iml' -delete
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: platform-folders
+          path: |
+            android/
+            ios/
+            pubspec.lock
+          include-hidden-files: true

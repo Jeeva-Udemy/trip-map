@@ -470,12 +470,12 @@ class _MapTabState extends State<MapTab> {
                             if (a.dest != null && !a.busy) a.search();
                           },
                           onSubmit: a.search)),
-                  IconButton(visualDensity: VisualDensity.compact, onPressed: i == 0 ? null : () => a.moveStop(i, i - 1), icon: const Icon(Icons.arrow_upward, size: 18)),
-                  IconButton(
+                  IconButton(tooltip: 'Move up', visualDensity: VisualDensity.compact, onPressed: i == 0 ? null : () => a.moveStop(i, i - 1), icon: const Icon(Icons.arrow_upward, size: 18)),
+                  IconButton(tooltip: 'Move down', 
                       visualDensity: VisualDensity.compact,
                       onPressed: i == a.stp.length - 1 ? null : () => a.moveStop(i, i + 1),
                       icon: const Icon(Icons.arrow_downward, size: 18)),
-                  IconButton(visualDensity: VisualDensity.compact, onPressed: () => a.removeStop(i), icon: const Icon(Icons.close, size: 18)),
+                  IconButton(tooltip: 'Close', visualDensity: VisualDensity.compact, onPressed: () => a.removeStop(i), icon: const Icon(Icons.close, size: 18)),
                 ]),
               ),
             gap(6),

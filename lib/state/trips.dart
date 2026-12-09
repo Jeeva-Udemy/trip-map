@@ -51,6 +51,7 @@ mixin TripsM on AppBase {
   void saveTrip(Trip t) {
     if (t.draft) return;
     t.updated = nowMs();
+    t.rev++;
     storeTrip(t);
     schedSync();
     notifyListeners();
@@ -68,6 +69,7 @@ mixin TripsM on AppBase {
       ..id = '__myplaces'
       ..kind = 'myplaces'
       ..list = l
+      ..rev = (tr['__myplaces']?.rev ?? 0) + 1
       ..updated = nowMs());
     schedSync();
     notifyListeners();
@@ -82,12 +84,14 @@ mixin TripsM on AppBase {
     storeTrip(Trip()
       ..id = t.id
       ..deleted = true
+      ..rev = t.rev + 1
       ..updated = nowMs());
     schedSync();
     if (dest != null && dest!.id == t.id) unloadMap();
     notifyListeners();
     toast('Trip deleted', btn: 'Undo', ms: 7000, fn: () {
       keep.updated = nowMs();
+      keep.rev = (tr[keep.id]?.rev ?? keep.rev) + 1;
       storeTrip(keep);
       schedSync();
       notifyListeners();
@@ -240,6 +244,7 @@ mixin TripsM on AppBase {
         storeTrip(Trip()
           ..id = t.id
           ..deleted = true
+          ..rev = t.rev + 1
           ..updated = nowMs());
       }
     }
@@ -340,7 +345,7 @@ mixin TripsM on AppBase {
       final rm = asMap(rv);
       if (toS(rm['id']).isEmpty) continue;
       final l = tr[toS(rm['id'])];
-      if (l != null && l.updated >= toI(rm['updated'])) continue;
+      if (l != null && (l.rev > toI(rm['rev']) || (l.rev == toI(rm['rev']) && l.updated >= toI(rm['updated'])))) continue;
       final m = Trip.fromJson(rm);
       if (l != null && !l.deleted && !m.deleted) {
         if (l.det.isNotEmpty) m.det = l.det;
@@ -407,19 +412,37 @@ mixin TripsM on AppBase {
         id = fs.isNotEmpty ? toS(asMap(fs.first)['id']) : null;
       }
       syFid = id;
-      Map<String, dynamic>? remote;
-      if (id != null) remote = asMap(jsonDecode(utf8.decode((await Auth.gf('$d/$id?alt=media')).bodyBytes)));
-      if (u != uid) throw 'switched';
-      final ch = mergeRemote(asList(remote?['trips']));
-      final body = jsonEncode({
-        'app': 'tour-guide',
-        'v': 1,
-        'updated': nowMs(),
-        'trips': tr.values.map((t) => t.toJson(slim: true)).toList()
-      });
-      if (syFid != null) {
-        await Auth.gf('$up/$syFid?uploadType=media', method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: body);
-      } else {
+      // Another phone may write the backup between our read and our write. The write only goes through when the
+      // file is still the one we read (If-Match with its ETag); otherwise Drive answers 412 and we read, merge and
+      // try again (up to 3 times).
+      final ch = <String>[];
+      String body = '';
+      for (var attempt = 0;; attempt++) {
+        Map<String, dynamic>? remote;
+        String etag = '';
+        if (id != null) {
+          final r = await Auth.gf('$d/$id?alt=media');
+          etag = r.headers['etag'] ?? '';
+          remote = asMap(jsonDecode(utf8.decode(r.bodyBytes)));
+        }
+        if (u != uid) throw 'switched';
+        ch.addAll(mergeRemote(asList(remote?['trips'])));
+        body = jsonEncode({
+          'app': 'tour-guide',
+          'v': 2,
+          'updated': nowMs(),
+          'trips': tr.values.map((t) => t.toJson(slim: true)).toList()
+        });
+        if (syFid == null) break;
+        try {
+          await Auth.gf('$up/$syFid?uploadType=media',
+              method: 'PATCH', headers: {'Content-Type': 'application/json', if (etag.isNotEmpty) 'If-Match': etag}, body: body);
+          break;
+        } catch (e) {
+          if (e != 'conflict' || attempt >= 2) rethrow;
+        }
+      }
+      if (syFid == null) { // first backup: create the file
         final b = 'tg${nowMs()}';
         final r = await Auth.gf('$up?uploadType=multipart&fields=id',
             method: 'POST',
@@ -475,12 +498,16 @@ mixin TripsM on AppBase {
     for (var i = 0; i < files.length; i++) {
       final f = asMap(files[i]);
       prog?.call('Uploading ${toS(f['type']).startsWith('video') ? 'video' : 'photo'} ${i + 1} of ${files.length}…');
-      await Backend.api('upload', {
-        'id': id,
-        'file': {'name': f['name'], 'type': f['type'], 'data': f['data']}
-      });
+      final Uint8List? bytes =
+          toS(f['blob']).isNotEmpty ? await Store.readBlob(toS(f['blob'])) : base64Decode(toS(f['data']));
+      if (bytes == null || bytes.isEmpty) continue; // the file is gone: send the rest
+      await Backend.upload(id, toS(f['name']), toS(f['type']), bytes);
     }
     await Backend.api('finish', {'id': id});
+    for (final f in files) {
+      final b = toS(asMap(f)['blob']);
+      if (b.isNotEmpty) await Store.delBlob(b);
+    }
     return id;
   }
 
@@ -533,7 +560,7 @@ mixin TripsM on AppBase {
     supBusy = true;
     final it = q.first;
     try {
-      await Backend.api('support', {'item': it['item']});
+      await Backend.api('support', {'item': it['item']}, 60);
       Store.lsSet('supQ', supQ().where((x) => x['at'] != it['at']).toList());
       supBusy = false;
       toast('Your saved support message was sent');

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../core/config.dart';
+import '../core/log.dart';
 import '../core/store.dart';
 import '../core/util.dart';
 import '../services/auth.dart';
@@ -45,7 +46,7 @@ String devInfo() {
   final s = mq.physicalSize / mq.devicePixelRatio;
   final d = app.dest;
   return [
-    'App: Tour Guide ${Cfg.appVer}',
+    'App: Tour Guide ${AppInfo.version}',
     'Platform: ${kIsWeb ? 'web' : defaultTargetPlatform.name}',
     'Screen: ${s.width.round()}×${s.height.round()} · ${mq.devicePixelRatio}x',
     'Online: ${Net.online ? 'yes' : 'no'} · Account: ${Auth.signedIn ? 'Google' : 'guest'}',
@@ -53,6 +54,15 @@ String devInfo() {
     'Map: ${MapStyle.lyr()} · ${Net.ttTiles() ? 'TomTom' : 'Esri/OpenStreetMap'} · TomTom: ${Net.ttAvail() ? 'yes' : 'no'}',
     'Time zone: ${DateTime.now().timeZoneName}',
   ].join('\n');
+}
+
+/// [devInfo] for crash reports: never throws (the crash may have happened before the app was ready).
+String devInfoSafe() {
+  try {
+    return devInfo();
+  } catch (_) {
+    return 'App: Tour Guide ${AppInfo.version} · ${kIsWeb ? 'web' : defaultTargetPlatform.name}';
+  }
 }
 
 void openHelp(BuildContext context, [String? type]) {
@@ -115,6 +125,7 @@ class _HelpSheetState extends State<HelpSheet> {
       'name': Auth.sess?.name ?? '',
       'message': m,
       'device': dev ? devInfo() : '',
+      'log': dev ? Log.tail(4000) : '', // what the app did just before (only with "send device details")
       'page': '${app.curTab}${app.dest != null ? ' · ${app.dest!.titleText}' : ''}',
     };
     if (!Net.online || !Backend.on) {
@@ -129,11 +140,11 @@ class _HelpSheetState extends State<HelpSheet> {
     try {
       if (shot != null) item['file'] = {'name': shot!.name, 'type': shot!.type, 'data': base64Encode(shot!.bytes)};
       await Auth.withTok();
-      await Backend.api('support', {'item': item});
+      await Backend.api('support', {'item': item}, 60);
       _done('Thanks! Your message reached us. You will see our reply under “Your messages”.');
       await app.loadMineSup();
     } catch (e) {
-      setState(() => err = e is String ? e : 'Could not send. Please check your connection and try again.');
+      setState(() => err = errMsg(e, 'Could not send. Please check your connection and try again.'));
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -195,7 +206,7 @@ class _HelpSheetState extends State<HelpSheet> {
       builder: (_, __) => ListView(padding: const EdgeInsets.all(16), children: [
         Row(children: [
           const Expanded(child: Text('Help & Support', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
-          IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
+          IconButton(tooltip: 'Close', onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
         ]),
         mu('Something not working, or an idea to make Tour Guide better? Tell us here — we read every message and reply in this screen.'),
         gap(12),

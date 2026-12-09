@@ -13,7 +13,9 @@
  *   ADMIN_EMAILS          admin Gmail addresses, comma separated
  *   GOOGLE_CLIENT_IDS     your OAuth client IDs (web, Android, iOS), comma separated
  *   TOMTOM_KEY            optional, TomTom API key used by the proxy
- *   ALLOWED_ORIGINS       optional, e.g. https://jeeva-udemy.github.io (web app origin); empty = any
+ *   ALLOWED_ORIGINS       required, e.g. https://jeeva-udemy.github.io (web app origins; other web sites are refused)
+ *   APP_SECRET            required, a long random string: signs app passes and video tickets
+ *   RAZORPAY_WEBHOOK_SECRET optional, the secret of the Razorpay webhook (event payment_link.paid → <BACKEND_URL>/rzp-webhook)
  *   RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET   optional, trip video subscriptions (Razorpay payment links)
  *   VIDEO_PRICE_INR / VIDEO_DAYS            optional, subscription price (₹, default 99) and length (default 30 days)
  */
@@ -21,8 +23,8 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { attachDatabasePool } from '@neon/functions';
 import { Pool } from 'pg';
-import { randomUUID } from 'node:crypto';
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 // ---------------------------------------------------------------- setup
@@ -56,7 +58,7 @@ const str = (v: unknown, n = 500) => String(v == null ? '' : v).slice(0, n);
 const num = (v: unknown) => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) ? n : NaN; };
 const pick = (v: unknown, ok: string[]) =>
   String(v || '').toLowerCase().split(/[\s,;]+/).filter((x, i, a) => ok.includes(x) && a.indexOf(x) === i).join(',');
-const newId = (p: string) => p + Date.now().toString(36) + Math.floor(Math.random() * 1e4);
+const newId = (p: string) => p + randomUUID(); // unguessable ids (no time + Math.random)
 function hav(a: number, b: number, c: number, d: number) {
   const p = Math.PI / 180, x = Math.sin((c - a) * p / 2), y = Math.sin((d - b) * p / 2);
   return 12742 * Math.asin(Math.sqrt(x * x + Math.cos(a * p) * Math.cos(c * p) * y * y));
@@ -101,6 +103,32 @@ async function who(token: unknown): Promise<User> {
   return u;
 }
 const needAdmin = (u: User) => { if (!u.admin) throw 'Admins only.'; };
+
+// ---------------------------------------------------------------- signed tokens (app passes, video tickets)
+// "<payload>.<HMAC-SHA256 of payload>", payload = base64url of fields joined by "|". Signed with APP_SECRET.
+function secret() {
+  const s = process.env.APP_SECRET || '';
+  if (s.length < 16) throw 'The server is not set up yet (APP_SECRET).';
+  return s;
+}
+const mac = (p: string) => createHmac('sha256', secret()).update(p).digest('base64url');
+function seal(fields: (string | number)[]) {
+  const p = Buffer.from(fields.join('|')).toString('base64url');
+  return p + '.' + mac(p);
+}
+function unseal(tok: unknown, kind: string): string[] | null {
+  const [p, sig] = str(tok, 600).split('.');
+  if (!p || !sig) return null;
+  const want = Buffer.from(mac(p)), got = Buffer.from(sig);
+  if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
+  const f = Buffer.from(p, 'base64url').toString().split('|');
+  if (f[0] !== kind || !(+f[2] > Date.now())) return null; // [kind, subject, expires(ms), ...]
+  return f;
+}
+const PASS_MS = 12 * 3600 * 1000;
+/** A short-lived app pass: needed by the TomTom proxy and for private photos (subject u:<email> or a:<random>). */
+const makePass = (subject: string) => { const exp = Date.now() + PASS_MS; return { pass: seal(['pass', subject, exp]), exp }; };
+const passWho = (tok: unknown) => unseal(tok, 'pass')?.[1] || '';
 
 // ---------------------------------------------------------------- media (Neon Object Storage)
 // Media items keep the old shape {id, type}; ids starting with "n:" live in Neon storage,
@@ -210,19 +238,38 @@ async function addPlaces(u: User, input: unknown) {
     Math.min(...clean.map((p) => p.a)) - pad, Math.max(...clean.map((p) => p.a)) + pad,
     Math.min(...clean.map((p) => p.o)) - pad, Math.max(...clean.map((p) => p.o)) + pad]);
   const have: [string, number, number][] = box.rows.map((r) => [r.n, +r.lat, +r.lng]);
-  const now = Date.now();
   let added = 0;
   for (const p of clean) {
     const ln = p.n.toLowerCase();
     if (have.some((h) => { const d = hav(p.a, p.o, h[1], h[2]); return d < 0.04 || (h[0] === ln && d < 1); })) continue;
-    have.push([ln, p.a, p.o]);
-    await q(`insert into place_db (id, name, category, lat, lng, source, added_by, added, active)
-      values ($1,$2,$3,$4,$5,$6,$7,current_date,true) on conflict do nothing`,
-    ['D' + now.toString(36) + added, p.n, p.t, p.a, p.o, p.s, u.email]);
-    added++;
+    if (u.admin) { // an admin's places go straight in
+      await q(`insert into place_db (id, name, category, lat, lng, source, added_by, added, active)
+        values ($1,$2,$3,$4,$5,$6,$7,current_date,true) on conflict do nothing`, [newId('D'), p.n, p.t, p.a, p.o, p.s, u.email]);
+      have.push([ln, p.a, p.o]);
+      added++;
+      continue;
+    }
+    // everyone else's wait as candidates until 3 different people sent the same place, or an admin approves
+    const key = feeKey(p.n, p.a, p.o);
+    await q(`insert into place_candidates (key, email, name, category, lat, lng, source) values ($1,$2,$3,$4,$5,$6,$7)
+      on conflict (key, email) do nothing`, [key, u.email, p.n, p.t, p.a, p.o, p.s]);
+    if (+(await q('select count(*) c from place_candidates where key=$1', [key])).rows[0].c >= 3 && await promote(key, 'auto')) {
+      have.push([ln, p.a, p.o]);
+      added++;
+    }
   }
   if (added) dbChanged();
   return added;
+}
+
+/** Moves a candidate into the place database (atomically: the candidate rows are deleted in the same statement). */
+async function promote(key: string, by: string) {
+  const r = await q(`with c as (delete from place_candidates where key=$1 returning name, category, lat, lng, source, email, created),
+      one as (select * from c order by created limit 1)
+    insert into place_db (id, name, category, lat, lng, source, added_by, added, active)
+    select $2, name, category, (select avg(lat) from c), (select avg(lng) from c), source, $3, current_date, true from one
+    on conflict do nothing returning id`, [key, newId('D'), by === 'auto' ? 'auto (3 users)' : by]);
+  return !!r.rowCount;
 }
 
 const feeKey = (n: string, lat: number, lng: number) => String(n).toLowerCase().trim() + '@' + (+lat).toFixed(3) + ',' + (+lng).toFixed(3);
@@ -257,38 +304,60 @@ async function rzp(path: string, body?: unknown) {
   return j;
 }
 
-/** Checks the user's unpaid payment links with Razorpay and extends the subscription for any that are now paid. */
+/** A payment link was paid: extend that person's subscription (only once per link, even when the webhook and a check race). */
+async function markPaid(linkId: string, paymentId: string) {
+  const c = await pool.connect();
+  try {
+    await c.query('begin');
+    const p = (await c.query(`update video_payments set status='paid', paid_at=now(), payment_id=$2 where id=$1 and status='created'
+      returning email, days`, [linkId, paymentId])).rows[0];
+    if (p) {
+      await c.query(`insert into video_access (email, paid_until, updated) values ($1, now() + make_interval(days => $2), now())
+        on conflict (email) do update set paid_until = greatest(coalesce(video_access.paid_until, now()), now()) + make_interval(days => $2),
+        updated = now()`, [p.email, +p.days]);
+    }
+    await c.query('commit');
+    return !!p;
+  } catch (e) {
+    await c.query('rollback').catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+const webhookOn = () => !!process.env.RAZORPAY_WEBHOOK_SECRET;
+const lastPoll = new Map<string, number>();
+/** Fallback when a webhook is missed: asks Razorpay about the user's unpaid links (at most every 2 minutes per user;
+ * with the webhook set up, only links older than 3 minutes, which the webhook should have settled already). */
 async function settlePayments(email: string) {
   if (!payOn()) return;
-  const { rows } = await q(`select id, days from video_payments where email=$1 and status='created'
-    and created > now() - interval '7 days' order by created limit 5`, [email]);
+  if (Date.now() - (lastPoll.get(email) || 0) < 120000) return;
+  lastPoll.set(email, Date.now());
+  if (lastPoll.size > 5000) lastPoll.clear();
+  const { rows } = await q(`select id from video_payments where email=$1 and status='created'
+    and created > now() - interval '7 days' and created < now() - make_interval(mins => $2) order by created limit 5`, [email, webhookOn() ? 3 : 0]);
   for (const p of rows) {
     let j: Record<string, any>;
     try { j = await rzp('payment_links/' + encodeURIComponent(p.id)); } catch { continue; }
     const st = String(j.status || '');
     if (st === 'paid') {
-      const pay = Array.isArray(j.payments) && j.payments.length ? String(j.payments[0].payment_id || '') : '';
-      const c = await pool.connect();
-      try {
-        await c.query('begin');
-        // only once per payment, even if two checks run at the same time
-        const u = await c.query(`update video_payments set status='paid', paid_at=now(), payment_id=$2 where id=$1 and status='created'`, [p.id, pay]);
-        if (u.rowCount) {
-          await c.query(`insert into video_access (email, paid_until, updated) values ($1, now() + make_interval(days => $2), now())
-            on conflict (email) do update set paid_until = greatest(coalesce(video_access.paid_until, now()), now()) + make_interval(days => $2),
-            updated = now()`, [email, +p.days]);
-        }
-        await c.query('commit');
-      } catch (e) {
-        await c.query('rollback');
-        throw e;
-      } finally {
-        c.release();
-      }
+      await markPaid(p.id, Array.isArray(j.payments) && j.payments.length ? String(j.payments[0].payment_id || '') : '');
     } else if (st === 'expired' || st === 'cancelled') {
       await q(`update video_payments set status=$2 where id=$1`, [p.id, st]);
     }
   }
+}
+
+/** Counts one video in a single statement, so two videos started at the same time can't both use the free one.
+ * Returns why it was allowed (comp | paid | free), or '' when it isn't. */
+async function countVideo(u: User): Promise<string> {
+  const r = (await q(`insert into video_access (email, free_used_at, videos, updated) values ($1, case when $2 then null else now() end, 1, now())
+    on conflict (email) do update set videos = video_access.videos + 1, updated = now(),
+      free_used_at = case when video_access.comp or $2 or video_access.paid_until > now() then video_access.free_used_at else now() end
+    where video_access.comp or $2 or video_access.paid_until > now() or video_access.free_used_at is null
+    returning case when comp or $2 then 'comp' when paid_until > now() then 'paid' else 'free' end as kind`, [u.email, u.admin])).rows[0];
+  return r?.kind || '';
 }
 
 async function videoStatus(u: User) {
@@ -407,6 +476,19 @@ tick();
 </script></body></html>`;
 }
 
+// ---------------------------------------------------------------- crash reports (signed in or not)
+async function crash(b: Record<string, any>, ip: string) {
+  const h = Math.floor(Date.now() / 3600000);
+  const n = +(await q(`insert into pass_issued (ip, hour, n) values ($1, $2, 1)
+    on conflict (ip, hour) do update set n = pass_issued.n + 1 returning n`, ['crash:' + ip, h])).rows[0].n;
+  if (n > 30) return { ok: true }; // quietly drop floods
+  let email = '';
+  if (b.token) { try { email = (await who(b.token)).email; } catch { /* report anyway */ } }
+  await q(`insert into crash_reports (id, email, app_ver, device, error, stack, log) values ($1,$2,$3,$4,$5,$6,$7)`,
+    [newId('C'), email, str(b.ver, 40), str(b.device, 500), str(b.error, 2000), str(b.stack, 8000), str(b.log, 20000)]);
+  return { ok: true };
+}
+
 // ---------------------------------------------------------------- POST actions
 async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
   const u = await who(b.token);
@@ -427,19 +509,39 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       return { ok: true };
     }
 
-    case 'putCache': {
-      const k = str(b.k, 80), lst = b.list;
-      if (!/^pl2:-?\d{1,2}\.\d{2},-?\d{1,3}\.\d{2}:\d{3,6}$/.test(k)) throw 'Bad cache key.';
-      if (!Array.isArray(lst) || !lst.length || lst.length > 60) throw 'Bad list.';
-      const clean = lst.map((p: Record<string, unknown>) => ({ n: str(p.n, 120), a: +String(p.a), o: +String(p.o), t: str(p.t, 40), d: r2(+String(p.d) || 0) }))
-        .filter((p) => p.n && Number.isFinite(p.a) && Number.isFinite(p.o));
-      await q(`insert into place_cache (key, updated, json) values ($1, now(), $2)
-        on conflict (key) do update set updated=now(), json=excluded.json`, [k, JSON.stringify(clean)]);
-      return { ok: true };
+    // (putCache was removed: anyone signed in could overwrite the shared place cache. The cache is filled on the server only.)
+
+    case 'pass': // a short-lived app pass for this signed-in user (TomTom proxy, private photos)
+      return { ok: true, ...makePass('u:' + u.email) };
+
+    case 'addPlaces': // waits in place_candidates (see addPlaces)
+      return { ok: true, added: await addPlaces(u, b.list) };
+
+    case 'crashList': { // admin: the latest crash reports
+      needAdmin(u);
+      const { rows } = await q(`select id, created, email, app_ver, device, error, stack, log from crash_reports
+        order by created desc limit $1 offset $2`, [Math.min(200, +b.limit || 50), Math.max(0, +b.offset || 0)]);
+      return { ok: true, items: rows.map(camel) };
     }
 
-    case 'addPlaces':
-      return { ok: true, added: await addPlaces(u, b.list) };
+    case 'candList': { // admin: places waiting for review, with how many people sent each
+      needAdmin(u);
+      const { rows } = await q(`select key, min(name) as name, min(category) as category, avg(lat) as lat, avg(lng) as lng,
+          count(*)::int as users, min(created) as created from place_candidates group by key order by count(*) desc, min(created) limit 300`);
+      return { ok: true, items: rows };
+    }
+
+    case 'candReview': { // admin: approve (→ place database) or reject a candidate
+      needAdmin(u);
+      const key = str(b.key, 200);
+      if (b.decision === 'approve') {
+        if (!(await promote(key, u.email))) throw 'Candidate not found.';
+        dbChanged();
+      } else {
+        await q('delete from place_candidates where key=$1', [key]);
+      }
+      return { ok: true };
+    }
 
     case 'dbList': {
       needAdmin(u);
@@ -508,6 +610,37 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       return { ok: true, media: upd.rows[0].media };
     }
 
+    case 'uploadUrl': { // presigned PUT: the phone sends the file straight to storage (no base64 through the function)
+      const id = str(b.id, 40), type = str(b.type, 80);
+      const r = (await q('select email, status, media from requests where id=$1', [id])).rows[0];
+      if (!r || r.email !== u.email || r.status !== 'uploading') throw 'Request not found.';
+      if ((Array.isArray(r.media) ? r.media : []).length >= MAX_FILES) throw 'Too many files.';
+      if (!/^(image|video)\//.test(type)) throw 'Only photos and videos are allowed.';
+      const size = Math.round(num(b.size));
+      if (!(size > 0) || size > MAX_FILE_BYTES) throw 'File too large.';
+      const key = `requests/${id}/${randomUUID()}-${str(b.name, 60).replace(/[^\w.-]+/g, '_') || 'file'}`;
+      const url = await getSignedUrl(storage(), new PutObjectCommand({ Bucket: BUCKET, Key: key, ContentType: type, ContentLength: size }), { expiresIn: 900 });
+      return { ok: true, url, key };
+    }
+
+    case 'uploadDone': { // the presigned upload finished: check the file really is there, then add it to the request
+      const id = str(b.id, 40), key = str(b.key, 300);
+      if (!key.startsWith(`requests/${id}/`) || !/^requests\/[\w.-]+\/[\w.-]+$/.test(key)) throw 'Bad file.';
+      const r = (await q('select email, status, media from requests where id=$1', [id])).rows[0];
+      if (!r || r.email !== u.email || r.status !== 'uploading') throw 'Request not found.';
+      const media = Array.isArray(r.media) ? r.media : [];
+      if (media.length >= MAX_FILES) throw 'Too many files.';
+      let head;
+      try { head = await storage().send(new HeadObjectCommand({ Bucket: BUCKET, Key: key })); } catch { throw 'The upload did not arrive. Please try again.'; }
+      if ((head.ContentLength || 0) > MAX_FILE_BYTES) {
+        await storage().send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key })).catch(() => {});
+        throw 'File too large.';
+      }
+      const m = { id: 'n:' + key, type: String(head.ContentType || '').startsWith('video') ? 'video' : 'image' };
+      const upd = await q(`update requests set media = coalesce(media,'[]'::jsonb) || $2::jsonb where id=$1 returning media`, [id, JSON.stringify([m])]);
+      return { ok: true, media: upd.rows[0].media };
+    }
+
     case 'finish': {
       const r = await q(`update requests set status='pending' where id=$1 and email=$2`, [str(b.id, 40), u.email]);
       if (!r.rowCount) throw 'Request not found.';
@@ -523,15 +656,15 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       if (recent >= 10) throw 'Too many messages in the last hour. Please try again later.';
       const sid = newId('S');
       const media = it.file && it.file.data ? [await putFile('support/' + sid, it.file, true)] : [];
-      await q(`insert into support (id, email, name, type, message, device, page, media, status)
-        values ($1,$2,$3,$4,$5,$6,$7,$8,'open')`,
-      [sid, u.email, str(it.name, 80), ty, msg, str(it.device, 2000), str(it.page, 200), JSON.stringify(media)]);
+      await q(`insert into support (id, email, name, type, message, device, page, media, status, log)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,'open',$9)`,
+      [sid, u.email, str(it.name, 80), ty, msg, str(it.device, 2000), str(it.page, 200), JSON.stringify(media), str(it.log, 8000)]);
       return { ok: true, id: sid };
     }
 
     case 'mySupport': {
       const { rows } = await q(`select id, created, email, name, type, message, page, media, status, reply, replied_at
-        from support where email=$1 order by created desc`, [u.email]);
+        from support where email=$1 order by created desc limit 200`, [u.email]);
       return { ok: true, items: rows.map(camel) };
     }
 
@@ -554,7 +687,7 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
     }
 
     case 'mine': {
-      const { rows } = await q('select * from requests where email=$1 order by created desc', [u.email]);
+      const { rows } = await q('select * from requests where email=$1 order by created desc limit 300', [u.email]);
       return { ok: true, requests: rows.map(camel) };
     }
 
@@ -586,7 +719,7 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
             season: pick(val('season', rr.season), SEASONS), tod: pick(val('tod', rr.tod), TODS), tip: str(val('tip', rr.tip), 200),
           }, rr.email, u.email);
         } else if (b.decision === 'approve') {
-          pid = 'P' + Date.now().toString(36);
+          pid = newId('P');
           const drop: string[] = Array.isArray(b.drop) ? b.drop.map(String) : [];
           const media = (Array.isArray(rr.media) ? rr.media : []).filter((m: { id: string }) => !drop.includes(m.id));
           await db.query(`insert into places (id, name, category, description, lat, lng, media, added_by, approved_by, approved_at, active, fee, ownership, season, tod, tip)
@@ -630,14 +763,14 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
     case 'videoStatus':
       return await videoStatus(u);
 
-    case 'videoUse': { // a video was made: count it, and use up the free one when that was the reason
-      const s = await videoStatus(u);
-      if (s.kind === 'none') throw 'Your free video is used. Subscribe to make more videos.';
-      await q(`insert into video_access (email, free_used_at, videos, updated) values ($1, case when $2 then now() end, 1, now())
-        on conflict (email) do update set videos = video_access.videos + 1, updated = now(),
-        free_used_at = case when $2 then coalesce(video_access.free_used_at, now()) else video_access.free_used_at end`,
-        [u.email, s.kind === 'free']);
-      return await videoStatus(u);
+    case 'videoStart': // about to make a video: count it FIRST and get a ticket for it (Save / Share need the ticket)
+    case 'videoUse': { // (older apps call this after making the video: counted the same way)
+      await settlePayments(u.email);
+      const kind = await countVideo(u);
+      if (!kind) throw 'Your free video is used. Subscribe to make more videos.';
+      const nonce = randomUUID(), exp = Date.now() + 30 * 60 * 1000;
+      await q('insert into video_tickets (nonce, email, kind) values ($1,$2,$3)', [nonce, u.email, kind]);
+      return { ...(await videoStatus(u)), ticket: seal(['vt', u.email, exp, nonce]), ticketExp: exp, usedAs: kind };
     }
 
     case 'videoPay': { // a Razorpay payment link for one subscription period
@@ -730,7 +863,9 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       const { rows } = await q(`select email, name,
           case when sharing and at > now() - interval '1 hour' then lat end as lat,
           case when sharing and at > now() - interval '1 hour' then lng end as lng,
-          acc, heading as h, speed as spd,
+          case when sharing and at > now() - interval '1 hour' then acc end as acc,
+          case when sharing and at > now() - interval '1 hour' then heading end as h,
+          case when sharing and at > now() - interval '1 hour' then speed end as spd,
           case when sharing and at > now() - interval '1 hour' then (extract(epoch from at) * 1000)::bigint else 0 end as at
         from friend_members where code=$1 order by joined`, [code]);
       return { ok: true, members: rows.map((r) => ({ ...r, at: Number(r.at) || 0 })) };
@@ -956,27 +1091,53 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
 
 // ---------------------------------------------------------------- TomTom proxy (the key never leaves the server)
 const TT_PATHS = [/^search\/2\//, /^routing\/1\//, /^map\/1\/tile\//, /^traffic\/map\/4\/tile\//];
-const hits = new Map<string, { t: number; n: number }>();
-function limited(ip: string) { // ~600 requests a minute per address (a map screen loads many tiles)
-  const now = Date.now(), h = hits.get(ip);
-  if (!h || now - h.t > 60000) { hits.set(ip, { t: now, n: 1 }); if (hits.size > 5000) hits.clear(); return false; }
-  return ++h.n > 600;
+/** Counts one proxy request for this pass in Postgres (shared by every function instance): ~600 a minute
+ * (a map screen loads many tiles), 30 000 a day. Old rows are cleaned now and then. */
+async function ttLimited(whom: string) {
+  const m = Math.floor(Date.now() / 60000);
+  const n = +(await q(`insert into tt_usage (who, minute, n) values ($1, $2, 1)
+    on conflict (who, minute) do update set n = tt_usage.n + 1 returning n`, [whom, m])).rows[0].n;
+  if (n > 600) return true;
+  if (n === 1) {
+    if (Math.random() < 0.02) await q('delete from tt_usage where minute < $1', [m - 2 * 1440]);
+    const day = +(await q('select coalesce(sum(n),0) s from tt_usage where who=$1 and minute > $2', [whom, m - 1440])).rows[0].s;
+    if (day > 30000) return true;
+  }
+  return false;
 }
+/** Signed-out apps get an anonymous pass; at most 200 per network address and hour (mobile networks put many
+ * phones behind one address). */
+async function anonPass(ip: string) {
+  const h = Math.floor(Date.now() / 3600000);
+  const n = +(await q(`insert into pass_issued (ip, hour, n) values ($1, $2, 1)
+    on conflict (ip, hour) do update set n = pass_issued.n + 1 returning n`, [ip, h])).rows[0].n;
+  if (n === 1 && Math.random() < 0.05) await q('delete from pass_issued where hour < $1', [h - 48]);
+  if (n > 200) throw 'Too many requests. Please try again later.';
+  return makePass('a:' + randomUUID());
+}
+const ipOf = (h: string | undefined) => (h || '').split(',')[0].trim() || 'unknown';
 
 // ---------------------------------------------------------------- HTTP
 const app = new Hono();
 // Web origins allowed to call the API from a browser (compared without case: GitHub user names have capitals,
 // browsers send them in lower case). Phones don't send an Origin, so this only affects the web app.
+// ALLOWED_ORIGINS is required (neon.ts): with it empty, no web site may call the API from a browser.
 const origins = String(process.env.ALLOWED_ORIGINS || '').toLowerCase().split(/[\s,]+/).filter(Boolean)
   .map((o) => o.replace(/\/+$/, ''));
 app.use('*', cors({
-  origin: (o) => (!origins.length || origins.includes(String(o).toLowerCase()) ? o || '*' : null),
+  origin: (o) => (o && origins.includes(String(o).toLowerCase()) ? o : null),
   allowMethods: ['GET', 'POST', 'OPTIONS'],
   maxAge: 86400,
 }));
 
-const fail = (e: unknown) => ({ ok: false, error: typeof e === 'string' ? e : (e as Error)?.message || String(e) });
-// anything unexpected still answers with JSON (and the CORS headers), so the app can show the reason
+// Messages we throw on purpose are strings and are shown to the user. Anything else (a database or code error) is
+// logged on the server and the app only gets a generic message: no table names, SQL or stack traces leak out.
+const fail = (e: unknown) => {
+  if (typeof e === 'string') return { ok: false, error: e };
+  console.error(e);
+  return { ok: false, error: 'Something went wrong on the server. Please try again.' };
+};
+// anything unexpected still answers with JSON (and the CORS headers)
 app.onError((e, c) => c.json(fail(e), 500));
 
 // TomTom keys can be limited to some web sites ("domain whitelisting" in MyTomTom → Keys). A request from this
@@ -1002,9 +1163,10 @@ app.get('/tt/*', async (c) => {
   if (!key) return c.json({ ok: false, error: 'TomTom is not set up.' }, 404);
   const path = c.req.path.replace(/^\/tt\//, '');
   if (!TT_PATHS.some((p) => p.test(path))) return c.json({ ok: false, error: 'Not allowed.' }, 403);
-  const ip = (c.req.header('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
-  if (limited(ip)) return c.json({ ok: false, error: 'Too many requests.' }, 429);
   const u = new URL(c.req.url);
+  const whom = passWho(u.searchParams.get('p'));
+  if (!whom) return c.json({ ok: false, error: 'Please update the app (the map pass is missing or expired).' }, 401);
+  if (await ttLimited(whom)) return c.json({ ok: false, error: 'Too many requests.' }, 429);
   u.searchParams.delete('key');
   u.searchParams.delete('p');
   u.searchParams.set('key', key);
@@ -1031,6 +1193,7 @@ app.get('/', async (c) => {
         return c.json({ ok: true, fees: (await infoAll()).filter((x) => hav(lat, lng, +x[1], +x[2]) <= km).map(infoObj) });
       }
       case 'near': return c.json(await near(num(p('lat')), num(p('lng')), Math.min(50000, num(p('r')) || 10000), str(p('q'), 80)));
+      case 'appPass': return c.json({ ok: true, ...(await anonPass(ipOf(c.req.header('x-forwarded-for')))) });
       case 'cache': {
         const r = (await q('select updated, json from place_cache where key=$1', [str(p('k'), 80)])).rows[0];
         return c.json(r ? { ok: true, t: new Date(r.updated).getTime(), list: r.json } : { ok: true, miss: true });
@@ -1038,6 +1201,7 @@ app.get('/', async (c) => {
       case 'media': { // short-lived link to a photo / video in Neon storage
         const k = str(p('k'), 300);
         if (!/^(requests|support)\/[\w.-]+\/[\w.-]+$/.test(k)) return c.json({ ok: false, error: 'Bad file.' }, 400);
+        if (!(await mayView(k, passWho(p('a'))))) return c.json({ ok: false, error: 'Not allowed.' }, 403);
         const url = await getSignedUrl(storage(), new GetObjectCommand({ Bucket: BUCKET, Key: k }), { expiresIn: 3600 });
         return c.redirect(url, 302);
       }
@@ -1068,6 +1232,36 @@ app.get('/', async (c) => {
   }
 });
 
+/** Photos of approved places are public. Anything else (a suggestion still under review, a support screenshot)
+ * only for the person who sent it and for admins, who show it with their app pass (&a=). */
+async function mayView(key: string, whom: string) {
+  const m = JSON.stringify([{ id: 'n:' + key }]);
+  if ((await q('select 1 from places where coalesce(active,true) and media @> $1::jsonb limit 1', [m])).rowCount) return true;
+  if (!whom.startsWith('u:')) return false;
+  const email = whom.slice(2);
+  if (ADMINS().includes(email)) return true;
+  const tbl = key.startsWith('support/') ? 'support' : 'requests';
+  return !!(await q(`select 1 from ${tbl} where email=$1 and media @> $2::jsonb limit 1`, [email, m])).rowCount;
+}
+
+// Razorpay calls this when a payment link is paid (Dashboard → Webhooks → <BACKEND_URL>/rzp-webhook, event
+// payment_link.paid, secret = RAZORPAY_WEBHOOK_SECRET). The signature is checked on the exact body bytes.
+app.post('/rzp-webhook', async (c) => {
+  const sec = process.env.RAZORPAY_WEBHOOK_SECRET;
+  if (!sec) return c.json({ ok: false }, 404);
+  const raw = await c.req.text();
+  const want = Buffer.from(createHmac('sha256', sec).update(raw).digest('hex'));
+  const got = Buffer.from(str(c.req.header('x-razorpay-signature'), 200));
+  if (want.length !== got.length || !timingSafeEqual(want, got)) return c.json({ ok: false }, 401);
+  let ev: Record<string, any>;
+  try { ev = JSON.parse(raw); } catch { return c.json({ ok: false }, 400); }
+  if (ev.event === 'payment_link.paid') {
+    const link = str(ev.payload?.payment_link?.entity?.id, 60), pay = str(ev.payload?.payment?.entity?.id, 60);
+    if (link) await markPaid(link, pay);
+  }
+  return c.json({ ok: true }); // other events: nothing to do
+});
+
 // the page behind a "share live trip" link: a map with the person's position and ETA, refreshed every 15 s
 app.get('/live/:token', (c) => {
   const t = str(c.req.param('token'), 80);
@@ -1078,6 +1272,7 @@ app.get('/live/:token', (c) => {
 app.post('/', async (c) => {
   try {
     const b = JSON.parse((await c.req.text()) || '{}');
+    if (b.action === 'crash') return c.json(await crash(b, ipOf(c.req.header('x-forwarded-for'))));
     return c.json(await post(b));
   } catch (e) {
     return c.json(fail(e));

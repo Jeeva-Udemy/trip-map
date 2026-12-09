@@ -73,7 +73,8 @@ needs an Apple entitlement); the iOS home-screen widget needs a WidgetKit extens
 ### 2. Secrets and variables (Settings → Secrets and variables → Actions)
 | Type | Name | Value |
 |---|---|---|
-| Secret | `ANDROID_KEYSTORE_B64` | the text inside `keystore_base64.txt` (in your Map folder) |
+| Secret | `ANDROID_KEYSTORE_B64` | base64 of your **upload keystore** (.jks) — signs the Play Store bundle and the APK. The old `keystore_base64.txt` still works (read as a debug-style keystore) |
+| Secret | `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `ANDROID_STORE_PASSWORD` | the upload key's alias and passwords (leave out for the old keystore) |
 | Variable | `BACKEND_URL` | your Neon Function URL (from the backend workflow) |
 | Variable | `TT_PROXY` | `1` — TomTom goes through the backend, the key is not in the app |
 | Variable | `GOOGLE_WEB_CLIENT_ID` | your Google OAuth client ID (from `config.js`) |
@@ -89,7 +90,10 @@ needs an Apple entitlement); the iOS home-screen widget needs a WidgetKit extens
 
 ### 4. Backend on Neon (database + API)
 1. **Add file → Create new file** `.github/workflows/backend.yml`, paste the contents of `backend.yml`.
-2. Secrets: `NEON_API_KEY` (Neon Console → Account settings → API keys), `TOMTOM_KEY` (optional).
+2. Secrets: `NEON_API_KEY` (Neon Console → Account settings → API keys), `APP_SECRET` (a long random string,
+   e.g. the output of `openssl rand -hex 32`; signs the app passes and video tickets), `TOMTOM_KEY` (optional),
+   `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` (optional, trip video payments: Razorpay
+   Dashboard → Webhooks → URL `<BACKEND_URL>/rzp-webhook`, event `payment_link.paid`, the same secret).
    Variables: `NEON_PROJECT_ID` (Neon → Settings → General), `ADMIN_EMAILS`, `GOOGLE_CLIENT_IDS`
    (web + Android client IDs, comma separated).
 3. Actions → **Deploy backend (Neon)** → Run workflow → tick **Import** the first time
@@ -116,8 +120,22 @@ publishes them on the GitHub Pages of a **second, public repository**; the app d
 6. Variable `PLACES_URL` = `https://<your-user>.github.io/trip-map-places/` (lower-case user name), then re-run
    **Build Android, Web & iOS**. The job then refreshes the files on the 3rd of every month by itself.
 
+### 7. Platform folders and pubspec.lock (once)
+Actions → **Generate platform folders** → Run workflow. Download the `platform-folders` artifact, unzip it into
+this folder and commit `android/`, `ios/` and `pubspec.lock`. Builds then use the committed folders (the setup
+script only adds what is missing).
+
+### 8. Google Play
+- Make an upload key once (`keytool -genkey -v -keystore upload.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload`),
+  put `base64 -w0 upload.jks` in `ANDROID_KEYSTORE_B64` and the alias / passwords in the three secrets above.
+- Upload `app-release.aab` (artifact `tour-guide-android-aab`) in Play Console. The build number is the workflow
+  run number, so every build can be uploaded.
+- Google sign-in: add the SHA-1 of the upload key **and** of Play's *App signing key* (Play Console → Setup →
+  App integrity) to the Android OAuth client.
+
 ## Getting the apps
 Actions → latest run → **Artifacts**:
+- `tour-guide-android-aab` → the bundle for Google Play.
 - `tour-guide-android-apk` → unzip, copy `app-release.apk` to the phone, install.
 - `tour-guide-ios-unsigned` → proves iOS builds; installing on an iPhone needs an Apple Developer account.
 
@@ -139,7 +157,9 @@ If the **Check code** step shows errors, copy them from the log and send them to
   `live_share.dart`, `reviews.dart`, `photo_diary.dart`, `elevation.dart`, `home_widget_svc.dart`, `map_extras.dart`
 - `tool/places/build_places.py` + `.github/workflows/places.yml` – monthly offline place files (Overture Maps);
   `lib/services/place_files.dart` – on-phone place search; `picks.dart` – learning from what users pick
-- `backend/Code.gs` – the old Apps Script backend, commented out (reference only)
+- `lib/core/store.dart` + `kv_db*.dart` – storage: small settings in SharedPreferences, trips / routes / caches /
+  upload queue in SQLite (IndexedDB on the web), queued photos as files; `log.dart` – log ring buffer + crash reports
+- `test/` (Flutter unit tests) and `neon/test/` (SQL tests on an in-memory Postgres) — run in CI
 
 ## Where every secret lives
 | What | Where it is kept | In the app? |
@@ -148,10 +168,14 @@ If the **Check code** step shows errors, copy them from the log and send them to
 | `NEON_API_KEY` | GitHub secret | Never |
 | TomTom key | GitHub secret → function environment (`/tt/` proxy adds it) | Never |
 | Admin emails | GitHub variable → function environment | Never |
-| Android signing key | GitHub secret `ANDROID_KEYSTORE_B64` | Never |
+| Android upload key | GitHub secrets `ANDROID_KEYSTORE_B64` + alias / passwords (written to `android/key.properties` during the build, then deleted) | Never |
+| `APP_SECRET` (signs app passes and video tickets) | GitHub secret → function environment | Never |
 | Google OAuth client IDs | GitHub variables (public identifiers by design, not secrets) | Yes (by design) |
 | Backend URL | GitHub variable (public endpoint) | Yes (by design) |
 
 The function checks the Google sign-in token on every write, only accepts your client IDs, keeps admin
-actions server-side, uses parameterised SQL, rate-limits the TomTom proxy, and stores photos in a private
-bucket shown through 1-hour signed links.
+actions server-side and uses parameterised SQL. Trip videos are counted on the server before they are made
+(signed ticket; Save / Share need it), payments are confirmed by a signed Razorpay webhook. Places sent by the
+app wait as candidates (admin review or 3 different people). The TomTom proxy needs a signed 12-hour app pass and
+counts use in Postgres. Photos of approved places are public; suggestion and support photos only for their sender
+and admins. Browsers are only allowed from `ALLOWED_ORIGINS`, and unexpected errors return a generic message.

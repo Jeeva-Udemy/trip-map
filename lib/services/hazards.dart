@@ -95,7 +95,7 @@ class Hazards extends ChangeNotifier {
       }
       return null;
     } catch (e) {
-      return e is String ? e : 'Could not send the report.';
+      return errMsg(e, 'Could not send the report.');
     }
   }
 

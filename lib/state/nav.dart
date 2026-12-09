@@ -55,7 +55,7 @@ mixin NavM on AppBase, TripsM {
         notifyListeners();
       }).catchError((e) {
         if (detIdx != i || !detailOpen) return;
-        detRes[m] = Journey()..err = e is String ? e : '${modes[m]![1]} directions are not available for this place.';
+        detRes[m] = Journey()..err = errMsg(e, '${modes[m]![1]} directions are not available for this place.');
         detFails++;
         notifyListeners();
       });
@@ -665,7 +665,7 @@ mixin NavM on AppBase, TripsM {
     trk.pos = (a: c.latitude, o: c.longitude, acc: c.accuracy > 0 ? c.accuracy : 30.0, h: h);
     trk.spd = c.speed.isNaN || c.speed < 0 ? 0.0 : c.speed;
     gpsPos = Pt('My location', c.latitude, c.longitude);
-    Friends.i.gps(c.latitude, c.longitude);
+    Friends.i.gps(c.latitude, c.longitude, c);
     recTrack(c);
     navUpdate();
     updDist();

@@ -290,7 +290,7 @@ class _ModalState extends State<_Modal> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        err = e is String ? e : 'Something went wrong. Please try again.';
+        err = errMsg(e, 'Something went wrong. Please try again.');
         working = false;
       });
     }

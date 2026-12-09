@@ -26,7 +26,7 @@ class _LoginPageState extends State<LoginPage> {
       await Auth.signIn(another: another);
       await app.enterApp(adopt: was == null || was.guest);
     } catch (e) {
-      if (mounted) setState(() => err = e is String ? e : 'Google sign-in failed.');
+      if (mounted) setState(() => err = errMsg(e, 'Google sign-in failed.'));
     } finally {
       if (mounted) setState(() => busy = false);
     }

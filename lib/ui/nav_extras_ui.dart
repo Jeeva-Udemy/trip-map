@@ -198,7 +198,7 @@ class _FuelSheetState extends State<_FuelSheet> {
       child: ListView(children: [
         Row(children: [
           const Expanded(child: Text('⛽ Fuel & charging on the way', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
-          IconButton(onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
+          IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         Wrap(spacing: 8, children: [
           ChoiceChip(
@@ -346,7 +346,7 @@ class _LiveSheetState extends State<_LiveSheet> {
       await LiveShare.i.start(
           destName: t?.n ?? d?.name ?? '', dlat: t?.a ?? d?.lat, dlng: t?.o ?? d?.lng, hours: hours > 0 ? hours : _defHours());
     } catch (e) {
-      app.toast(e is String ? e : 'Could not start sharing. Try again.');
+      app.toast(errMsg(e, 'Could not start sharing. Try again.'));
     }
     if (mounted) setState(() => busy = false);
   }

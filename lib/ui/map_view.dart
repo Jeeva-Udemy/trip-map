@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -582,7 +581,7 @@ class TgMapState extends State<TgMap> {
     final src = {'lines': lines, 'pts': pts, 'bub': bub, 'cone': cone, 'me': me};
     for (final e in src.entries) {
       final fc = {'type': 'FeatureCollection', 'features': e.value};
-      final sig = jsonEncode(fc);
+      final sig = deepHash(fc); // a number per source, not the whole GeoJSON text kept in memory
       if (_sent[e.key] == sig) continue;
       try {
         await m.setGeoJsonSource(e.key, fc);
@@ -611,7 +610,7 @@ class TgMapState extends State<TgMap> {
   }
 
   /// What each map source currently shows (cleared when the style reloads).
-  final Map<String, String> _sent = {};
+  final Map<String, int> _sent = {};
 
   /// Where to put a route's time bubble: the point furthest from the other routes.
   LL? _bubbleAt(List<RouteAlt> al, int k) {

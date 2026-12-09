@@ -6,7 +6,8 @@
     "check": "tsc -p .",
     "migrate": "node scripts/migrate.mjs",
     "import": "node scripts/import.mjs",
-    "deploy": "neon deploy -y"
+    "deploy": "neon deploy -y",
+    "test": "vitest run"
   },
   "keywords": [],
   "author": "",
@@ -20,12 +21,14 @@
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.3.16",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "csv-parse": "^7.0.3",
     "esbuild": "^0.28.2",
     "neon": "^9.10.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^3.2.7"
   },
   "private": true,
   "type": "module",

@@ -4,6 +4,9 @@ name: Deploy backend (Neon)
 # Settings → Secrets and variables → Actions:
 #   Secrets:   NEON_API_KEY       (Neon Console → Account settings → API keys)
 #              TOMTOM_KEY         (optional — stays on the server, the app never sees it)
+#              APP_SECRET         (a long random string, e.g. `openssl rand -hex 32`; signs app passes and video tickets.
+#                                  If missing, a new one is made on every deploy: passes then end at each deploy.)
+#              RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET / RAZORPAY_WEBHOOK_SECRET (optional, trip video payments)
 #   Variables: NEON_PROJECT_ID    (Neon Console → Settings → General → Project ID)
 #              ADMIN_EMAILS       (admin Gmail addresses, comma separated)
 #              GOOGLE_CLIENT_IDS  (web, Android and iOS OAuth client IDs, comma separated)
@@ -49,6 +52,9 @@ jobs:
       - name: Check the code
         run: npm run check
 
+      - name: Test the SQL (in-memory Postgres)
+        run: npm test
+
       - name: Get a database connection (never stored in GitHub)
         run: |
           URL=$(npx neon connection-string --project-id "$NEON_PROJECT_ID")
@@ -67,8 +73,21 @@ jobs:
           ADMIN_EMAILS: ${{ vars.ADMIN_EMAILS }}
           GOOGLE_CLIENT_IDS: ${{ vars.GOOGLE_CLIENT_IDS }}
           TOMTOM_KEY: ${{ secrets.TOMTOM_KEY }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+          RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+          RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+          VIDEO_PRICE_INR: ${{ vars.VIDEO_PRICE_INR }}
+          VIDEO_DAYS: ${{ vars.VIDEO_DAYS }}
           OWNER: ${{ github.repository_owner }}
         run: |
+          if [ -z "$APP_SECRET" ]; then
+            echo "::warning::Add the APP_SECRET secret (openssl rand -hex 32). Using a new random one for this deploy."
+            APP_SECRET=$(openssl rand -hex 32); echo "::add-mask::$APP_SECRET"; export APP_SECRET
+          fi
+          for v in RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET VIDEO_PRICE_INR VIDEO_DAYS; do
+            [ -n "${!v}" ] || unset "$v"
+          done
           export ALLOWED_ORIGINS="https://$(echo "$OWNER" | tr '[:upper:]' '[:lower:]').github.io"
           echo "Web app allowed from: $ALLOWED_ORIGINS"
           npx neon deploy -y --project-id "$NEON_PROJECT_ID"

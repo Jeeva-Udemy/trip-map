@@ -76,7 +76,7 @@ class _FriendsSheetState extends State<FriendsSheet> {
     try {
       await job();
     } catch (e) {
-      app.toast(e is String ? e : 'Something went wrong. Try again.');
+      app.toast(errMsg(e, 'Something went wrong. Try again.'));
     } finally {
       if (mounted) setState(() => working = false);
     }

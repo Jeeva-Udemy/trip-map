@@ -39,6 +39,14 @@ class VideoStatus {
   }
 }
 
+/// The server's signed permission for one video (valid ~30 minutes to start it; kept with the finished video).
+class VideoTicket {
+  final String token;
+  final int exp; // ms since epoch
+  const VideoTicket(this.token, this.exp);
+  bool get valid => token.isNotEmpty && DateTime.now().millisecondsSinceEpoch < exp;
+}
+
 /// Real payments (Razorpay) are switched off for now: Subscribe opens a "coming soon" page.
 /// Set to true once Razorpay verification is done and the keys are in GitHub.
 const kPaymentsLive = false;
@@ -55,10 +63,16 @@ class VideoAccess {
     return last = VideoStatus.fromJson(await Backend.api('videoStatus'));
   }
 
-  /// A video was made: the server counts it (and uses up the free one).
-  static Future<VideoStatus> used() async {
+  /// About to make a video: the server counts it FIRST (using up the free one when that is the reason) and gives a
+  /// signed ticket for this one video. Save / Share only work with a ticket. Throws the server's message when the
+  /// user may not make a video.
+  static Future<VideoTicket> start() async {
     await _tok();
-    return last = VideoStatus.fromJson(await Backend.api('videoUse'));
+    final j = await Backend.api('videoStart');
+    last = VideoStatus.fromJson(j);
+    final t = VideoTicket(toS(j['ticket']), toI(j['ticketExp']));
+    if (!t.valid) throw 'Could not start the video. Please try again.';
+    return t;
   }
 
   /// A Razorpay payment page for one subscription period.

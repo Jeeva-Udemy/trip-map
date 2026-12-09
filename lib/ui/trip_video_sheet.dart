@@ -233,7 +233,7 @@ Future<List<LL>?> askReturn(BuildContext context, AppState a, VTrip out) async {
         d.ret = {'via': via.toJson(), 'pts': ptsTo(back!)};
         return null;
       } catch (e) {
-        return e is String ? e : 'Could not find “$q”. Check the spelling or leave it empty.';
+        return errMsg(e, 'Could not find “$q”. Check the spelling or leave it empty.');
       }
     }
     if (alt != null && r != null && alt! < r.alts.length) {
@@ -329,7 +329,7 @@ Future<void> openTripVideo(BuildContext context) async {
   try {
     st = await VideoAccess.status();
   } catch (e) {
-    app.toast(e is String ? e : 'Could not check your video access. Try again.');
+    app.toast(errMsg(e, 'Could not check your video access. Try again.'));
     return;
   } finally {
     app.busyOff();
@@ -399,7 +399,7 @@ class _PaywallState extends State<_Paywall> {
       await openUrl(u);
       opened = true;
     } catch (e) {
-      err = e is String ? e : 'Could not open the payment page.';
+      err = errMsg(e, 'Could not open the payment page.');
     }
     if (mounted) setState(() => busy = false);
   }
@@ -418,7 +418,7 @@ class _PaywallState extends State<_Paywall> {
       }
       if (!quiet) err = 'We have not received the payment yet. If you paid, wait a minute and tap “I have paid” again.';
     } catch (e) {
-      err = e is String ? e : 'Could not check the payment.';
+      err = errMsg(e, 'Could not check the payment.');
     }
     if (mounted) setState(() => busy = false);
   }
@@ -518,6 +518,9 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
   String msg = '';
   double prog = 0;
   String? out; // finished video: file path (phones) or '' (web, downloaded)
+  // the server's ticket for the next video (kept when a video failed or was cancelled, so trying again is not
+  // counted twice) and the ticket of the finished one: Save / Share stay disabled without it
+  VideoTicket? _tk, _outTk;
   String? err;
 
   @override
@@ -570,7 +573,7 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
     try {
       if (st == null || !st.canMake) st = await VideoAccess.status();
     } catch (e) {
-      setState(() => err = e is String ? e : 'Could not check your video access.');
+      setState(() => err = errMsg(e, 'Could not check your video access.'));
       return false;
     }
     if (st.canMake) return true;
@@ -582,7 +585,18 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
 
   Future<void> _make() async {
     if (!await _allowed() || !mounted) return;
+    // counted on the server BEFORE the video is made
+    if (_tk == null || !_tk!.valid) {
+      try {
+        _tk = await VideoAccess.start();
+      } catch (e) {
+        if (mounted) setState(() => err = errMsg(e, 'Could not check your video access.'));
+        return;
+      }
+      if (!mounted) return;
+    }
     setState(() {
+      _outTk = null;
       busy = true;
       cancel = false;
       out = null;
@@ -603,14 +617,12 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
         },
         cancelled: () => cancel,
       );
-      // count it on the server (this uses up the free video)
-      try {
-        await VideoAccess.used();
-      } catch (_) {}
       if (!mounted) return;
       setState(() {
         busy = false;
         out = r;
+        _outTk = _tk; // this video used the ticket; the next one needs a new ticket
+        _tk = null;
       });
     } on VideoCancelled {
       if (mounted) setState(() => busy = false);
@@ -618,7 +630,7 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
       if (!mounted) return;
       setState(() {
         busy = false;
-        err = e is String ? e : 'Could not make the video ($e).';
+        err = errMsg(e, 'Could not make the video ($e).');
       });
     }
   }
@@ -648,7 +660,7 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
         Row(children: [
           const Expanded(child: Text('🎬 Trip video', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700))),
-          IconButton(
+          IconButton(tooltip: 'Close', 
               onPressed: () {
                 cancel = true;
                 Navigator.pop(context);
@@ -723,13 +735,17 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
           if (!sink.isWeb)
             Wrap(spacing: 10, runSpacing: 8, children: [
               FilledButton.icon(
-                  onPressed: () => sink.share(out!, '${t.title} 🗺️ #TourGuide').catchError((_) {
-                        app.toast('Could not open sharing.');
-                      }),
+                  onPressed: _outTk == null
+                      ? null
+                      : () => sink.share(out!, '${t.title} 🗺️ #TourGuide').catchError((_) {
+                            app.toast('Could not open sharing.');
+                          }),
                   icon: const Icon(Icons.share),
                   label: const Text('Share / Post')),
               OutlinedButton.icon(
-                  onPressed: () async {
+                  onPressed: _outTk == null
+                      ? null
+                      : () async {
                     try {
                       // our pop-up before the phone asks for gallery access (the first time)
                       if (Store.ls('galAsked') == null) {

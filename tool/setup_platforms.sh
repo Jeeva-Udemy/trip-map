@@ -8,7 +8,8 @@ PLATFORMS="${1:-android,ios,web}"
 COMPILE_SDK=36   # plugins such as flutter_quick_video_encoder ship with compileSdk 33; AndroidX deps need >= 34
 
 flutter create . --platforms="$PLATFORMS" --org com.jeeva.tourguide --project-name flutter_map_app
-rm -rf test   # default counter-app test does not apply to this app
+# flutter create adds a counter-app test that does not apply to this app; our own tests in test/ stay
+if [ -f test/widget_test.dart ] && grep -q 'Counter increments smoke test' test/widget_test.dart; then rm -f test/widget_test.dart; fi
 
 # ---------------- Android ----------------
 if [ -f android/app/src/main/AndroidManifest.xml ]; then
@@ -174,6 +175,40 @@ EOF2
       sed -i.bak -E "s/compileSdk(Version)?( =)? flutter\.compileSdkVersion/compileSdk = $COMPILE_SDK/" "$G" && rm -f "$G.bak"
     fi
   done
+
+  # Release signing for Google Play: android/key.properties (written by CI from secrets, never committed) names the
+  # upload keystore. Without key.properties (a local build) the release build falls back to the debug key.
+  G=android/app/build.gradle.kts
+  if [ -f "$G" ] && ! grep -q 'keystoreProperties' "$G"; then
+    python3 - "$G" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+s = 'import java.io.FileInputStream\nimport java.util.Properties\n\n' + s
+s = s.replace('android {', '''val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+
+android {
+    signingConfigs {
+        create("release") {
+            if (keystorePropertiesFile.exists()) {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
+        }
+    }''', 1)
+s, n = re.subn(r'signingConfig = signingConfigs\.getByName\("debug"\)',
+    'signingConfig = if (keystorePropertiesFile.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")', s)
+if n == 0:
+    sys.exit('release signingConfig line not found in ' + p)
+open(p, 'w').write(s)
+print('Release signing (key.properties) added to', p)
+PY
+  elif [ -f android/app/build.gradle ]; then
+    echo "::warning::android/app/build.gradle (Groovy) is not patched for release signing"
+  fi
 
   # Plugin modules (e.g. flutter_quick_video_encoder, compileSdk 33) use their own compileSdk,
   # which makes :plugin:checkReleaseAarMetadata fail. Force a newer one on every subproject.

@@ -401,7 +401,7 @@ class Places {
       {bool live = false, String q = '', bool signedIn = false, List<dynamic> myPlaces = const []}) async {
     try {
       final o = await _fetchBase(lat, lng, r, prog, live: live, q: q, signedIn: signedIn);
-      return withCommunity(o, lat, lng, r, myPlaces);
+      return await withCommunity(o, lat, lng, r, myPlaces);
     } catch (e) {
       final c = await withCommunity([], lat, lng, r, myPlaces);
       if (c.isEmpty) rethrow;

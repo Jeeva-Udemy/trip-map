@@ -93,7 +93,7 @@ Future<void> writeReview(BuildContext context, Place p, {VoidCallback? then}) as
         builder: (c, set) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             for (var i = 1; i <= 5; i++)
-              IconButton(
+              IconButton(tooltip: '$i star${i > 1 ? 's' : ''}',
                   onPressed: () => set(() => stars = i),
                   icon: Icon(i <= stars ? Icons.star : Icons.star_border, color: const Color(0xFFF4B400), size: 32)),
           ]),
@@ -288,7 +288,7 @@ class _ReviewsAdminState extends State<ReviewsAdmin> {
       await Backend.api('rvReview', {'id': id, 'decision': ok ? 'approve' : 'reject'});
       app.toast(ok ? 'Review approved' : 'Review rejected');
     } catch (e) {
-      app.toast(e is String ? e : 'Could not save.');
+      app.toast(errMsg(e, 'Could not save.'));
     }
     _load();
   }
@@ -339,7 +339,7 @@ class _TemplatesAdminState extends State<TemplatesAdmin> {
                           try {
                             await Templates.remove(t.id);
                           } catch (e) {
-                            app.toast(e is String ? e : 'Could not remove it.');
+                            app.toast(errMsg(e, 'Could not remove it.'));
                           }
                           setState(() => f = Templates.list(force: true));
                         },

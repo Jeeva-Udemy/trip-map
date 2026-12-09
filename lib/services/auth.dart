@@ -112,7 +112,13 @@ class Auth {
         guest: false);
     save();
     Store.lsSet('lastUser', {'email': sess!.email, 'name': sess!.name, 'pic': sess!.pic});
+    if (!_hadPass) {
+      _hadPass = true;
+      Net.refreshPass(force: true); // a pass tied to this account (own photos; admins: all)
+    }
   }
+
+  static bool _hadPass = false;
 
   /// Interactive sign-in. Throws a friendly message.
   static Future<void> signIn({bool another = false}) async {
@@ -128,7 +134,7 @@ class Auth {
       if (acc == null) throw 'The Google window was closed before signing in finished.';
       await _fromAccount(acc);
     } catch (e) {
-      if (e is String) rethrow;
+      if (e is String || e is AppErr) rethrow;
       final s = e.toString();
       if (RegExp('popup_closed|canceled|cancelled|sign_in_canceled').hasMatch(s)) {
         throw 'The Google window was closed before signing in finished.';
@@ -177,6 +183,8 @@ class Auth {
     } catch (_) {}
     sess = null;
     save();
+    _hadPass = false;
+    Net.refreshPass(force: true); // back to an anonymous pass
   }
 
   static void guest() {
@@ -206,6 +214,7 @@ class Auth {
     }
     if (r.statusCode == 403) throw 'noscope';
     if (r.statusCode == 404) throw 'gone';
+    if (r.statusCode == 412) throw 'conflict'; // If-Match: the file changed since we read it
     if (r.statusCode < 200 || r.statusCode >= 300) throw 'http';
     return r;
   }

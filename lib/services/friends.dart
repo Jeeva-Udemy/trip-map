@@ -174,7 +174,8 @@ class Friends extends ChangeNotifier {
     final want = (show || _watchers > 0) && cur.isNotEmpty && Auth.signedIn;
     if (want && _poll == null) {
       pull();
-      _poll = Timer.periodic(const Duration(seconds: 15), (_) => pull());
+      // every 45 s (friends share every 30 s; faster polling only cost battery and server time)
+      _poll = Timer.periodic(const Duration(seconds: 45), (_) => pull());
     } else if (!want && _poll != null) {
       _poll!.cancel();
       _poll = null;
@@ -201,20 +202,27 @@ class Friends extends ChangeNotifier {
   }
 
   /// Called by the app with each GPS fix while tracking, so the shared position is fresh.
-  void gps(double a, double o) {
+  void gps(double a, double o, [Position? p]) {
     myLat = a;
     myLng = o;
+    if (p != null) _fix = p;
   }
+
+  /// The tracking GPS fix (when tracking / navigating): sharing reuses it instead of starting the GPS again.
+  Position? _fix;
 
   Future<void> _send() async {
     if (!sharing || !Auth.signedIn || !Net.online) return;
     try {
-      Position? p;
-      try {
-        p = await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 12)));
-      } catch (_) {
-        p = await Geolocator.getLastKnownPosition();
+      final f = _fix;
+      Position? p = f != null && DateTime.now().difference(f.timestamp).inSeconds < 60 ? f : null;
+      if (p == null) {
+        try {
+          p = await Geolocator.getCurrentPosition(
+              locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 12)));
+        } catch (_) {
+          p = await Geolocator.getLastKnownPosition();
+        }
       }
       if (p == null) return;
       myLat = p.latitude;

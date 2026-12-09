@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/config.dart';
@@ -10,7 +13,8 @@ import 'net.dart';
 /// Your backend (Neon Function in neon/functions/api.ts; formerly Google Apps Script): place database, community places,
 /// suggestions, admin review, entry fees, best times and support messages.
 class Backend {
-  static String burl() => (Store.ls('gburl')?.toString() ?? Cfg.backendUrl).trim();
+  // A different backend from settings only in debug builds; release builds always use the built-in BACKEND_URL.
+  static String burl() => ((kDebugMode ? Store.ls('gburl')?.toString() : null) ?? Cfg.backendUrl).trim();
   static bool get on => burl().isNotEmpty;
 
   /// Returns the current Google access token (set by Auth).
@@ -18,7 +22,9 @@ class Backend {
 
   // Photos / videos: ids starting with "n:" are in Neon Object Storage (served through a short-lived
   // signed link from the backend); older ids are Google Drive files from the Apps Script days.
-  static String _neon(String id) => '${burl()}?action=media&k=${Uri.encodeComponent(id.substring(2))}';
+  // Photos of approved places are public; others need the app pass (the owner's or an admin's).
+  static String _neon(String id) => '${burl()}?action=media&k=${Uri.encodeComponent(id.substring(2))}'
+      '${Net.pass.isNotEmpty ? '&a=${Uri.encodeQueryComponent(Net.pass)}' : ''}';
   static String dimg(String id, [int w = 1000]) =>
       id.startsWith('n:') ? _neon(id) : 'https://drive.google.com/thumbnail?id=${Uri.encodeComponent(id)}&sz=w$w';
   static String dvid(String id) =>
@@ -29,30 +35,49 @@ class Backend {
     return asMap(await Net.getJson('${burl()}?$query', ms: ms));
   }
 
-  /// POST an action. Apps Script reads the JSON body; text/plain avoids a CORS pre-flight on the web.
-  static Future<Map<String, dynamic>> api(String action, [Map<String, dynamic>? data]) async {
+  /// POST an action as JSON (text/plain avoids a CORS pre-flight on the web). 20 s, or [secs] for uploads.
+  static Future<Map<String, dynamic>> api(String action, [Map<String, dynamic>? data, int secs = 20]) async {
     if (!on) throw 'Community places are not set up yet (BACKEND_URL is empty).';
     final body = jsonEncode({'action': action, 'token': token?.call(), ...?data});
     http.Response r;
     try {
       r = await http
           .post(Uri.parse(burl()), headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: body)
-          .timeout(const Duration(seconds: 90));
-      // Apps Script answers with a redirect to googleusercontent.com on some platforms
-      if (r.statusCode == 302 || r.statusCode == 303) {
-        final loc = r.headers['location'];
-        if (loc != null) r = await http.get(Uri.parse(loc)).timeout(const Duration(seconds: 60));
-      }
+          .timeout(Duration(seconds: secs));
+    } on TimeoutException {
+      throw const NetErr('The server took too long to answer. Please try again.');
     } catch (e) {
-      throw 'Could not reach the server. Check your internet.';
+      throw const NetErr('Could not reach the server. Check your internet.');
     }
     Map<String, dynamic> j;
     try {
       j = asMap(jsonDecode(utf8.decode(r.bodyBytes)));
     } catch (_) {
-      throw 'Could not reach the server. Check your internet.';
+      throw ServerErr('The server answered something unexpected (HTTP ${r.statusCode}).', r.statusCode);
     }
-    if (j['ok'] != true) throw toS(j['error']).isNotEmpty ? toS(j['error']) : 'Request failed.';
+    if (j['ok'] != true) throw ServerErr(toS(j['error']).isNotEmpty ? toS(j['error']) : 'Request failed.', r.statusCode);
     return j;
+  }
+
+  /// Uploads one photo / video of request [id]: straight to storage with a presigned link when possible, else
+  /// through the function as base64 (older servers, or storage that refuses the browser's PUT).
+  static Future<void> upload(String id, String name, String type, Uint8List bytes) async {
+    try {
+      final u = await api('uploadUrl', {'id': id, 'name': name, 'type': type, 'size': bytes.length});
+      final put = await http
+          .put(Uri.parse(toS(u['url'])), headers: {'Content-Type': type}, body: bytes)
+          .timeout(const Duration(minutes: 5));
+      if (put.statusCode >= 200 && put.statusCode < 300) {
+        await api('uploadDone', {'id': id, 'key': u['key']});
+        return;
+      }
+    } on ServerErr catch (e) {
+      // a real refusal (too large, too many files…) is final; "unknown action" from an older server is not
+      if (!e.message.contains('Unknown action')) rethrow;
+    } catch (_) {}
+    await api('upload', {
+      'id': id,
+      'file': {'name': name, 'type': type, 'data': base64Encode(bytes)}
+    }, 180);
   }
 }

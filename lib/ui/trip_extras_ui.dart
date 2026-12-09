@@ -93,14 +93,14 @@ class _BudgetSheetState extends State<_BudgetSheet> {
       child: ListView(children: [
         Row(children: [
           const Expanded(child: Text('💰 Trip budget', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
-          IconButton(onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
+          IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         mu(t.titleText),
         gap(10),
         Row(children: [
           const Text('People', style: TextStyle(fontWeight: FontWeight.w600)),
           const Spacer(),
-          IconButton(
+          IconButton(tooltip: 'Less', 
               onPressed: b.people > 1
                   ? () {
                       b.people--;
@@ -109,7 +109,7 @@ class _BudgetSheetState extends State<_BudgetSheet> {
                   : null,
               icon: const Icon(Icons.remove_circle_outline)),
           Text('${b.people}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-          IconButton(
+          IconButton(tooltip: 'More', 
               onPressed: () {
                 b.people++;
                 _save();
@@ -215,7 +215,7 @@ class _StayEatState extends State<_StayEat> {
           Expanded(
               child: Text('Day ${widget.day + 1} · ${eat ? '🍽 Eat' : '🏨 Stay'} near ${e.n}',
                   style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
-          IconButton(onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
+          IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         Wrap(spacing: 8, children: [
           ChoiceChip(
@@ -439,7 +439,7 @@ class _DiaryState extends State<_Diary> {
       child: ListView(children: [
         Row(children: [
           const Expanded(child: Text('📷 Photo diary', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
-          IconButton(onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
+          IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         mu('Photos from this trip, pinned where you took them (from the GPS the camera saves in each photo). '
             'They show on the map and as stops in your trip video.${DiaryStore.persistent ? '' : ' In the browser, photos are kept only while the page is open.'}',

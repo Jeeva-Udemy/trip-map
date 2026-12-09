@@ -1,3 +1,5 @@
+export 'errors.dart';
+
 import 'dart:math' as math;
 
 /// A point: a = latitude, o = longitude (same short names as the web app).
@@ -149,31 +151,39 @@ String acNorm(String t) {
   return b.toString().replaceAll(RegExp(r'[^a-z0-9\u0B80-\u0BFF\u0900-\u097F]+'), ' ').trim();
 }
 
-/// Optimal-string-alignment distance with early exit (typo tolerance).
+/// Optimal-string-alignment distance with early exit (typo tolerance). Keeps only the rows it needs (the
+/// current one, the one before, and the one before that for swapped letters) instead of a whole m×n table —
+/// it runs for every word of every place while typing.
 int osa(String a, String b, int max) {
   final m = a.length, n = b.length;
   if ((m - n).abs() > max) return max + 1;
-  final d = List.generate(m + 1, (i) => List<int>.filled(n + 1, 0));
-  for (var i = 0; i <= m; i++) {
-    d[i][0] = i;
-  }
-  for (var j = 0; j <= n; j++) {
-    d[0][j] = j;
-  }
+  var p2 = List<int>.filled(n + 1, 0), p1 = List<int>.generate(n + 1, (j) => j), cur = List<int>.filled(n + 1, 0);
   for (var i = 1; i <= m; i++) {
+    cur[0] = i;
     var lo = max + 1;
     for (var j = 1; j <= n; j++) {
       final c = a[i - 1] == b[j - 1] ? 0 : 1;
-      var v = math.min(math.min(d[i - 1][j] + 1, d[i][j - 1] + 1), d[i - 1][j - 1] + c);
+      var v = math.min(math.min(p1[j] + 1, cur[j - 1] + 1), p1[j - 1] + c);
       if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
-        v = math.min(v, d[i - 2][j - 2] + 1);
+        v = math.min(v, p2[j - 2] + 1);
       }
-      d[i][j] = v;
+      cur[j] = v;
       if (v < lo) lo = v;
     }
     if (lo > max) return max + 1;
+    final t = p2;
+    p2 = p1;
+    p1 = cur;
+    cur = t;
   }
-  return d[m][n];
+  return p1[n];
+}
+
+/// A hash of nested maps / lists / values (same content → same number), e.g. to skip re-sending unchanged map data.
+int deepHash(Object? v) {
+  if (v is Map) return Object.hashAll([for (final e in v.entries) Object.hash(e.key, deepHash(e.value))]);
+  if (v is Iterable) return Object.hashAll(v.map(deepHash));
+  return v.hashCode;
 }
 
 Map<String, dynamic> asMap(dynamic v) =>

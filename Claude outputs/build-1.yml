@@ -1,0 +1,155 @@
+name: Build Android, Web & iOS
+
+# Settings → Secrets and variables → Actions:
+#   Secrets:   ANDROID_KEYSTORE_B64   (base64 of the upload keystore .jks — signs the Play Store bundle and the APK)
+#              ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD / ANDROID_STORE_PASSWORD
+#                                     (optional: without them the keystore is read as an old debug-style keystore,
+#                                      alias "androiddebugkey", passwords "android" — what keystore_base64.txt was)
+#   Google sign-in: add the SHA-1 of BOTH the upload key and Play's "App signing key" (Play Console → Setup →
+#   App integrity) to the Android OAuth client, or sign-in fails in the Play Store build.
+#   Variables: BACKEND_URL            (your Neon Function URL — shown at the end of the "Deploy backend" run)
+#              TT_PROXY               (1 = TomTom through the backend; the TomTom key is NOT built into the app)
+#              PLACES_URL             (offline place search files, e.g. https://<you>.github.io/trip-map-places/)
+#              GOOGLE_WEB_CLIENT_ID   (OAuth client, type Web application)
+#              GOOGLE_IOS_CLIENT_ID   (optional, OAuth client, type iOS)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['neon/**', 'backend/**', '**.md', 'tool/places/**', '.github/workflows/places.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEFINES: >-
+    --dart-define=TT_PROXY=${{ vars.TT_PROXY }}
+    --dart-define=BACKEND_URL=${{ vars.BACKEND_URL }}
+    --dart-define=PLACES_URL=${{ vars.PLACES_URL }}
+    --dart-define=GOOGLE_WEB_CLIENT_ID=${{ vars.GOOGLE_WEB_CLIENT_ID }}
+    --dart-define=GOOGLE_IOS_CLIENT_ID=${{ vars.GOOGLE_IOS_CLIENT_ID }}
+    --dart-define=MAPILLARY_TOKEN=${{ secrets.MAPILLARY_TOKEN }}
+
+jobs:
+  android-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate platform folders (only what is not committed yet; the patches are safe to repeat)
+        run: bash tool/setup_platforms.sh android,web
+
+      - run: flutter pub get
+
+      - name: Check code
+        run: flutter analyze --no-fatal-infos
+
+      - name: Unit tests
+        run: if [ -d test ]; then flutter test; else echo "no tests"; fi
+
+      - name: Release signing key (Google Play upload key)
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          if [ -z "$KS" ]; then
+            echo "::warning::ANDROID_KEYSTORE_B64 is not set: the build is signed with a throw-away debug key (not for the Play Store, no Google sign-in)."
+            exit 0
+          fi
+          echo "$KS" | base64 -d > android/app/upload.jks
+          {
+            echo "storeFile=upload.jks"
+            echo "keyAlias=${ALIAS:-androiddebugkey}"
+            echo "keyPassword=${KEY_PW:-android}"
+            echo "storePassword=${STORE_PW:-android}"
+          } > android/key.properties
+          echo "Release signing key installed (alias ${ALIAS:-androiddebugkey})."
+
+      - name: Build Android App Bundle (Google Play)
+        run: flutter build appbundle --release --build-number=${{ github.run_number }} $DEFINES
+
+      - name: Build Android APK (for testing outside the Play Store)
+        run: flutter build apk --release --build-number=${{ github.run_number }} $DEFINES
+
+      - name: Remove the key from the runner
+        if: always()
+        run: rm -f android/app/upload.jks android/key.properties
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tour-guide-android-aab
+          path: build/app/outputs/bundle/release/app-release.aab
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tour-guide-android-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Build Web
+        run: flutter build web --release --base-href "/${{ github.event.repository.name }}/" $DEFINES
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy-web:
+    needs: android-and-web
+    runs-on: ubuntu-latest
+    continue-on-error: true   # skipped gracefully if GitHub Pages isn't enabled yet
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  ios:
+    runs-on: macos-latest
+    continue-on-error: true   # unsigned build, just proves iOS compiles
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate platform folders
+        env:
+          GOOGLE_IOS_CLIENT_ID: ${{ vars.GOOGLE_IOS_CLIENT_ID }}
+        run: bash tool/setup_platforms.sh ios
+
+      - run: flutter pub get
+
+      - name: Build iOS (no code signing)
+        run: flutter build ios --release --no-codesign --build-number=${{ github.run_number }} $DEFINES
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr tour-guide-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tour-guide-ios-unsigned
+          path: tour-guide-unsigned.ipa

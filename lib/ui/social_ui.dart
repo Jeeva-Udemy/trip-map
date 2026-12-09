@@ -43,7 +43,7 @@ class _GroupExtrasState extends State<GroupExtras> {
     try {
       await f();
     } catch (e) {
-      app.toast(e is String ? e : 'Something went wrong. Try again.');
+      app.toast(errMsg(e, 'Something went wrong. Try again.'));
     }
     if (mounted) setState(() => busy = false);
   }
@@ -241,7 +241,7 @@ class _ExpensesState extends State<_Expenses> {
       ex = r.$1;
       mem = r.$2;
     } catch (e) {
-      app.toast(e is String ? e : 'Could not load the expenses.');
+      app.toast(errMsg(e, 'Could not load the expenses.'));
     }
     if (mounted) setState(() => busy = false);
   }
@@ -266,7 +266,7 @@ class _ExpensesState extends State<_Expenses> {
         Row(children: [
           const Expanded(child: Text('💸 Expenses', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
           if (busy) spin(16),
-          IconButton(onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
+          IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         mu('Who paid what during the trip — split equally among the ${mem.length} people in ${Friends.i.group?.name ?? 'the group'}.', size: 12.5),
         gap(10),
@@ -295,7 +295,7 @@ class _ExpensesState extends State<_Expenses> {
                         amt.clear();
                         note.clear();
                       } catch (e) {
-                        app.toast(e is String ? e : 'Could not add it.');
+                        app.toast(errMsg(e, 'Could not add it.'));
                       }
                       await _load();
                     },
@@ -323,7 +323,7 @@ class _ExpensesState extends State<_Expenses> {
             title: Text('${_name(e.email)} paid ${Budget.rupees(e.amount)}', style: const TextStyle(fontWeight: FontWeight.w600)),
             subtitle: mu('${e.note.isNotEmpty ? '${e.note} · ' : ''}${ftShort(e.t)}', size: 12),
             trailing: e.email == me
-                ? IconButton(
+                ? IconButton(tooltip: 'Delete', 
                     onPressed: () async {
                       setState(() => busy = true);
                       try {

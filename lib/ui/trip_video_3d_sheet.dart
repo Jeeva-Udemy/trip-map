@@ -10,7 +10,6 @@ import '../services/net.dart';
 import '../services/trip_video.dart';
 import '../services/video_access.dart';
 import '../services/video_sink.dart';
-import '../state/app_state.dart';
 import 'common.dart';
 import 'trip_video_sheet.dart';
 
@@ -55,7 +54,7 @@ Future<void> openTripVideo3D(BuildContext context) async {
   try {
     st = await VideoAccess.status();
   } catch (e) {
-    app.toast(e is String ? e : 'Could not check your video access. Try again.');
+    app.toast(errMsg(e, 'Could not check your video access. Try again.'));
     return;
   } finally {
     app.busyOff();
@@ -95,6 +94,9 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
   String msg = '';
   double prog = 0;
   String? out;
+  // the server's ticket for the next video (kept when a video failed or was cancelled, so trying again is not
+  // counted twice) and the ticket of the finished one: Save / Share stay disabled without it
+  VideoTicket? _tk, _outTk;
   String? err;
   String found = ''; // "Street views found for 7 of 9 places"
 
@@ -145,7 +147,7 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
     try {
       if (st == null || !st.canMake) st = await VideoAccess.status();
     } catch (e) {
-      setState(() => err = e is String ? e : 'Could not check your video access.');
+      setState(() => err = errMsg(e, 'Could not check your video access.'));
       return false;
     }
     if (st.canMake) return true;
@@ -157,7 +159,18 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
 
   Future<void> _make() async {
     if (!await _allowed() || !mounted) return;
+    // counted on the server BEFORE the video is made
+    if (_tk == null || !_tk!.valid) {
+      try {
+        _tk = await VideoAccess.start();
+      } catch (e) {
+        if (mounted) setState(() => err = errMsg(e, 'Could not check your video access.'));
+        return;
+      }
+      if (!mounted) return;
+    }
     setState(() {
+      _outTk = null;
       busy = true;
       cancel = false;
       out = null;
@@ -179,14 +192,12 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
         },
         cancelled: () => cancel,
       );
-      // count it on the server (same counter as the normal video: uses up the free video)
-      try {
-        await VideoAccess.used();
-      } catch (_) {}
       if (!mounted) return;
       setState(() {
         busy = false;
         out = r;
+        _outTk = _tk; // this video used the ticket; the next one needs a new ticket
+        _tk = null;
         found = v.scenes.isEmpty
             ? ''
             : 'Street views for ${v.streetCount} of ${v.scenes.length} places'
@@ -198,7 +209,7 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
       if (!mounted) return;
       setState(() {
         busy = false;
-        err = e is String ? e : 'Could not make the video ($e).';
+        err = errMsg(e, 'Could not make the video ($e).');
       });
     }
   }
@@ -224,7 +235,7 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
         Row(children: [
           const Expanded(child: Text('🧭 3D trip video', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700))),
-          IconButton(
+          IconButton(tooltip: 'Close', 
               onPressed: () {
                 cancel = true;
                 Navigator.pop(context);
@@ -306,13 +317,17 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
           if (!sink.isWeb)
             Wrap(spacing: 10, runSpacing: 8, children: [
               FilledButton.icon(
-                  onPressed: () => sink.share(out!, '${t.title} 🗺️ #TourGuide').catchError((_) {
-                        app.toast('Could not open sharing.');
-                      }),
+                  onPressed: _outTk == null
+                      ? null
+                      : () => sink.share(out!, '${t.title} 🗺️ #TourGuide').catchError((_) {
+                            app.toast('Could not open sharing.');
+                          }),
                   icon: const Icon(Icons.share),
                   label: const Text('Share / Post')),
               OutlinedButton.icon(
-                  onPressed: () async {
+                  onPressed: _outTk == null
+                      ? null
+                      : () async {
                     try {
                       if (Store.ls('galAsked') == null) {
                         if (!await app.ask('🖼️', 'Allow access to your gallery',

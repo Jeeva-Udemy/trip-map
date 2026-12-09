@@ -114,7 +114,7 @@ class _RegionsState extends State<_Regions> {
       child: ListView(children: [
         Row(children: [
           const Expanded(child: Text('🗺️ Download regions', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
-          IconButton(onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
+          IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         mu('Save the map (and the place search, where available) of a whole state, to use with no signal. '
             'Saved trips also keep their own detailed map with “⬇ Save offline”.'),

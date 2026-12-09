@@ -48,6 +48,11 @@ class Net {
   }
 
   static Future<http.Response> get(String url, {int ms = 20000, Map<String, String>? headers}) async {
+    // a TomTom proxy request built with an old (or no) pass: get a fresh one and use it
+    if (ttKey().isEmpty && url.startsWith(ttBase()) && !passValid) {
+      await refreshPass();
+      url = url.replaceFirstMapped(RegExp(r'([?&])p=[^&]*'), (m) => '${m[1]}${ttQ()}');
+    }
     final r = await http.get(Uri.parse(url), headers: headers).timeout(Duration(milliseconds: ms));
     if (r.statusCode < 200 || r.statusCode >= 300) throw HttpErr(r.statusCode, _why(r));
     return r;
@@ -62,7 +67,7 @@ class Net {
     final r = await http
         .post(Uri.parse(url), headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: body)
         .timeout(Duration(milliseconds: ms));
-    if (r.statusCode < 200 || r.statusCode >= 300) throw HttpErr(r.statusCode);
+    if (r.statusCode < 200 || r.statusCode >= 300) throw HttpErr(r.statusCode, _why(r));
     return jsonDecode(utf8.decode(r.bodyBytes));
   }
 
@@ -72,7 +77,8 @@ class Net {
 
   /// A TomTom key inside the app (optional, not recommended). Normally empty: TomTom is reached
   /// through the backend's /tt/ proxy, which adds the key on the server.
-  static String ttKey() => (Store.ls('ttkey')?.toString() ?? Cfg.tomtomKey).trim();
+  // a key typed into settings is used only in debug builds
+  static String ttKey() => ((kDebugMode ? Store.ls('ttkey')?.toString() : null) ?? Cfg.tomtomKey).trim();
   static bool get ttProxy => Cfg.ttProxy && Backend.on;
   static bool ttAvail() => ttKey().isNotEmpty || ttProxy;
   static String prov() => Store.ls('prov')?.toString() ?? 'osm';
@@ -84,7 +90,44 @@ class Net {
   static String ttBase() => ttKey().isNotEmpty
       ? 'https://api.tomtom.com/'
       : '${Backend.burl().replaceAll(RegExp(r'/+$'), '')}/tt/';
-  static String ttQ() => ttKey().isNotEmpty ? 'key=${Uri.encodeComponent(ttKey())}' : 'p=1';
+  static String ttQ() => ttKey().isNotEmpty ? 'key=${Uri.encodeComponent(ttKey())}' : 'p=${Uri.encodeQueryComponent(_pass)}';
+
+  // ---------- app pass ----------
+  // A short-lived pass signed by the backend (12 h). The TomTom proxy refuses requests without one, and private
+  // photos (your own suggestions / screenshots; everything for admins) are shown with it. Signed-in users get one
+  // tied to their account, others an anonymous one. Renewed every 2 hours and whenever sign-in changes.
+  static String _pass = '';
+  static int _passExp = 0;
+  static Future<void>? _passing;
+  static Timer? _passTimer;
+  static String get pass => passValid ? _pass : '';
+  static bool get passValid => _pass.isNotEmpty && DateTime.now().millisecondsSinceEpoch < _passExp - 10 * 60000;
+
+  static Future<void> refreshPass({bool force = false}) {
+    if (!force && passValid) return Future.value();
+    return _passing ??= _getPass().whenComplete(() => _passing = null);
+  }
+
+  static Future<void> _getPass() async {
+    if (!Backend.on || !online) return;
+    _passTimer ??= Timer.periodic(const Duration(hours: 2), (_) => refreshPass(force: true));
+    final first = _pass.isEmpty;
+    try {
+      final tok = Backend.token?.call();
+      Map<String, dynamic>? j;
+      if (tok != null && tok.isNotEmpty) {
+        try {
+          j = await Backend.api('pass');
+        } catch (_) {} // sign-in expired: an anonymous pass still works for maps
+      }
+      j ??= await Backend.getAction('action=appPass');
+      final p = (j['pass'] ?? '').toString();
+      if (p.isEmpty) return;
+      _pass = p;
+      _passExp = int.tryParse('${j['exp']}') ?? 0;
+      if (first) ttChanged.value++; // map tiles were built without a pass: build them again
+    } catch (_) {}
+  }
 
   static void ttSet(String why) {
     if (ttDown == 0) onToast?.call('TomTom is not answering ($why) — switched to OpenStreetMap for now');
@@ -98,6 +141,10 @@ class Net {
   static String ttWhy = '';
 
   static void ttFail(Object e) {
+    if (e is HttpErr && e.code == 401 && e.why.toLowerCase().contains('pass')) {
+      refreshPass(force: true); // the pass ran out: get a new one; TomTom itself is fine
+      return;
+    }
     if (e is HttpErr && (e.code == 401 || e.code == 403 || e.code == 404 || e.code == 429)) {
       final w = e.why.toLowerCase();
       // the real reason, from our backend or from TomTom, instead of a guess

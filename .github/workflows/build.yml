@@ -1,7 +1,12 @@
 name: Build Android, Web & iOS
 
 # Settings → Secrets and variables → Actions:
-#   Secrets:   ANDROID_KEYSTORE_B64   (contents of keystore_base64.txt — keeps Google sign-in working on Android)
+#   Secrets:   ANDROID_KEYSTORE_B64   (base64 of the upload keystore .jks — signs the Play Store bundle and the APK)
+#              ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD / ANDROID_STORE_PASSWORD
+#                                     (optional: without them the keystore is read as an old debug-style keystore,
+#                                      alias "androiddebugkey", passwords "android" — what keystore_base64.txt was)
+#   Google sign-in: add the SHA-1 of BOTH the upload key and Play's "App signing key" (Play Console → Setup →
+#   App integrity) to the Android OAuth client, or sign-in fails in the Play Store build.
 #   Variables: BACKEND_URL            (your Neon Function URL — shown at the end of the "Deploy backend" run)
 #              TT_PROXY               (1 = TomTom through the backend; the TomTom key is NOT built into the app)
 #              PLACES_URL             (offline place search files, e.g. https://<you>.github.io/trip-map-places/)
@@ -48,28 +53,51 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate platform folders
+      - name: Generate platform folders (only what is not committed yet; the patches are safe to repeat)
         run: bash tool/setup_platforms.sh android,web
 
       - run: flutter pub get
 
       - name: Check code
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        run: flutter analyze --no-fatal-infos
 
-      - name: Use the fixed signing key (keeps Google sign-in working)
+      - name: Unit tests
+        run: if [ -d test ]; then flutter test; else echo "no tests"; fi
+
+      - name: Release signing key (Google Play upload key)
         env:
           KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD }}
         run: |
-          if [ -n "$KS" ]; then
-            mkdir -p ~/.android
-            echo "$KS" | base64 -d > ~/.android/debug.keystore
-            echo "Fixed signing key installed."
-          else
-            echo "::warning::ANDROID_KEYSTORE_B64 secret not set - Google sign-in will not work in this APK."
+          if [ -z "$KS" ]; then
+            echo "::warning::ANDROID_KEYSTORE_B64 is not set: the build is signed with a throw-away debug key (not for the Play Store, no Google sign-in)."
+            exit 0
           fi
+          echo "$KS" | base64 -d > android/app/upload.jks
+          {
+            echo "storeFile=upload.jks"
+            echo "keyAlias=${ALIAS:-androiddebugkey}"
+            echo "keyPassword=${KEY_PW:-android}"
+            echo "storePassword=${STORE_PW:-android}"
+          } > android/key.properties
+          echo "Release signing key installed (alias ${ALIAS:-androiddebugkey})."
 
-      - name: Build Android APK
-        run: flutter build apk --release $DEFINES
+      - name: Build Android App Bundle (Google Play)
+        run: flutter build appbundle --release --build-number=${{ github.run_number }} $DEFINES
+
+      - name: Build Android APK (for testing outside the Play Store)
+        run: flutter build apk --release --build-number=${{ github.run_number }} $DEFINES
+
+      - name: Remove the key from the runner
+        if: always()
+        run: rm -f android/app/upload.jks android/key.properties
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tour-guide-android-aab
+          path: build/app/outputs/bundle/release/app-release.aab
 
       - uses: actions/upload-artifact@v4
         with:
@@ -113,7 +141,7 @@ jobs:
       - run: flutter pub get
 
       - name: Build iOS (no code signing)
-        run: flutter build ios --release --no-codesign $DEFINES
+        run: flutter build ios --release --no-codesign --build-number=${{ github.run_number }} $DEFINES
 
       - name: Package unsigned IPA
         run: |

@@ -14,10 +14,14 @@ export default defineConfig({
         TOMTOM_KEY: { value: process.env.TOMTOM_KEY, required: false, onUndefined: 'skip' },
         // optional: the web site your TomTom key is limited to (default: the GitHub Pages address)
         TOMTOM_REFERER: { value: process.env.TOMTOM_REFERER || undefined, required: false, onUndefined: 'skip' },
-        ALLOWED_ORIGINS: { value: process.env.ALLOWED_ORIGINS, required: false, onUndefined: 'skip' },
+        // web sites allowed to call the API from a browser (required: with it missing every site would be allowed)
+        ALLOWED_ORIGINS: { value: process.env.ALLOWED_ORIGINS, required: true },
+        // signs app passes (TomTom proxy, private photos) and trip video tickets
+        APP_SECRET: { value: process.env.APP_SECRET, required: true },
         // trip video subscriptions (Razorpay payment links) — optional until you want to take payments
         RAZORPAY_KEY_ID: { value: process.env.RAZORPAY_KEY_ID, required: false, onUndefined: 'skip' },
         RAZORPAY_KEY_SECRET: { value: process.env.RAZORPAY_KEY_SECRET, required: false, onUndefined: 'skip' },
+        RAZORPAY_WEBHOOK_SECRET: { value: process.env.RAZORPAY_WEBHOOK_SECRET, required: false, onUndefined: 'skip' },
         VIDEO_PRICE_INR: { value: process.env.VIDEO_PRICE_INR, required: false, onUndefined: 'skip' },
         VIDEO_DAYS: { value: process.env.VIDEO_DAYS, required: false, onUndefined: 'skip' },
       },

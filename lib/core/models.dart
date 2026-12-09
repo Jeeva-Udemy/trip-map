@@ -339,6 +339,10 @@ class Trip {
   String dFrom = '', dTo = '';
   String status = 'planned';
   int created = 0, updated = 0;
+
+  /// Edit counter: +1 on every save on any device. Sync keeps the copy with the higher rev (clocks of two phones can
+  /// differ, so [updated] alone could pick the older edit); equal revs fall back to [updated].
+  int rev = 0;
   String? title;
   KmMin? stats;
   int? completedAt;
@@ -364,9 +368,9 @@ class Trip {
   bool get done => status == 'done';
 
   Map<String, dynamic> toJson({bool slim = false}) {
-    if (deleted) return {'id': id, 'deleted': true, 'updated': updated, if (!slim && uid.isNotEmpty) 'uid': uid};
+    if (deleted) return {'id': id, 'deleted': true, 'updated': updated, 'rev': rev, if (!slim && uid.isNotEmpty) 'uid': uid};
     if (kind.isNotEmpty) {
-      return {'id': id, 'kind': kind, 'list': list, 'updated': updated, if (!slim && uid.isNotEmpty) 'uid': uid};
+      return {'id': id, 'kind': kind, 'list': list, 'updated': updated, 'rev': rev, if (!slim && uid.isNotEmpty) 'uid': uid};
     }
     final r = route?.toJson();
     if (slim && r != null) {
@@ -396,6 +400,7 @@ class Trip {
       'status': status,
       'created': created,
       'updated': updated,
+      'rev': rev,
       if (title != null) 'title': title,
       if (stats != null) 'stats': stats!.toJson(),
       if (completedAt != null) 'completedAt': completedAt,
@@ -417,6 +422,7 @@ class Trip {
       ..id = toS(j['id'])
       ..deleted = j['deleted'] == true
       ..updated = toI(j['updated'])
+      ..rev = toI(j['rev'])
       ..kind = toS(j['kind'])
       ..list = asList(j['list'])
       ..name = toS(j['name'])
