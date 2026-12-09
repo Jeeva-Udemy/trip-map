@@ -10,6 +10,15 @@ import 'video_sink.dart';
 
 VideoSink createSink() => _IoSink();
 
+Future<bool> galleryAccess({bool request = false}) async {
+  try {
+    if (await Gal.hasAccess(toAlbum: true)) return true;
+    return request ? await Gal.requestAccess(toAlbum: true) : false;
+  } catch (_) {
+    return false;
+  }
+}
+
 class _IoSink implements VideoSink {
   String _path = '';
   bool _open = false;

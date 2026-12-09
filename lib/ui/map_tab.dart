@@ -184,6 +184,9 @@ class _MapTabState extends State<MapTab> {
                 listenable: Friends.i,
                 builder: (_, __) => _round(Icons.group_outlined, 'Friends', () => openFriends(context), on: Friends.i.show),
               ),
+              gap(8),
+              // 📍 my live location: moves the map to you and makes it the start of the next search
+              _round(Icons.my_location, 'My live location', () => a.locateMe(startHere: true)),
               // the trip video is made from the road you travelled: enabled for everyone once the trip is
               // finished (1 free video per account, then Subscribe — checked in openTripVideo)
               if (a.dest != null && a.dest!.done) ...[
@@ -436,10 +439,6 @@ class _MapTabState extends State<MapTab> {
                         if (a.qCtrl.text.trim().isNotEmpty && !a.busy) a.search();
                       },
                       onSubmit: a.search)),
-              IconButton(
-                  tooltip: 'Start from my live location',
-                  onPressed: a.gpsStart,
-                  icon: const Icon(Icons.my_location, size: 20)),
               TextButton.icon(
                   onPressed: () async {
                     if (await uiConfirm(context, 'Reset the map?',

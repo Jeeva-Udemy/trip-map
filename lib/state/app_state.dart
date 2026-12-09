@@ -28,6 +28,7 @@ import '../services/offline_router.dart';
 import '../services/opening_hours.dart';
 import '../services/reviews.dart';
 import '../services/routing.dart';
+import '../services/video_sink.dart';
 import '../services/voice.dart';
 
 part 'trips.dart';
@@ -1410,6 +1411,7 @@ abstract class AppBase extends ChangeNotifier {
         }
         p = await Geolocator.requestPermission(); // the system pop-up
         Store.lsSet('locAsked', 1);
+        Store.lsSet('locPermAsked', 1);
       }
       if (p == LocationPermission.deniedForever) {
         if (!quiet &&
@@ -1456,30 +1458,129 @@ abstract class AppBase extends ChangeNotifier {
   /// First screen: India, then your location when available.
   /// Not while the sign-in page is showing (its pop-ups would cover “Continue with Google”) —
   /// it runs once the app opens.
+  /// On the first start it asks, one after the other, for location and for photos & videos (files), each with
+  /// our own pop-up first and then the phone's.
   void initRegion() {
     if (loginShown) return;
     regionDone = true;
     cam(CamReq(center: const LL(22.5, 79), zoom: 3.8));
+    _watchLocation();
     () async {
+      // Like the web app: ask for location once on the first start (the system pop-up), quietly afterwards.
+      final first = Store.ls('locAsked') == null;
+      if (first) Store.lsSet('locAsked', 1);
       try {
-        // Like the web app: ask for location once on the first start (the system pop-up), quietly afterwards.
-        final first = Store.ls('locAsked') == null;
-        if (first) Store.lsSet('locAsked', 1);
-        if (!await ensureLocation(quiet: !first)) return;
-        Position? last;
-        try {
-          last = await Geolocator.getLastKnownPosition(); // not available on the web
-        } catch (_) {}
-        final pos = last ??
-            await Geolocator.getCurrentPosition(
-                locationSettings: const LocationSettings(timeLimit: Duration(seconds: 10)));
-        if (dest != null || trk.got) return;
-        gpsPos = Pt('My location', pos.latitude, pos.longitude);
-        if (q0Ctrl.text.isEmpty) q0Ctrl.text = 'My location';
-        cam(CamReq(center: LL(pos.latitude, pos.longitude), zoom: 10));
-        notifyListeners();
+        if (await ensureLocation(quiet: !first)) {
+          await locateMe(quiet: true, startHere: true);
+        } else {
+          _locWanted = true; // locate automatically once Location is turned on
+        }
       } catch (_) {}
+      if (Store.ls('galAsked') == null) {
+        _asking = true;
+        try {
+          await askFiles();
+        } finally {
+          _asking = false;
+        }
+      }
     }();
+  }
+
+  /// Photos & videos (files) access, asked at the first start like location: trip videos are saved in the
+  /// "Tour Guide" album. Our pop-up first, then the phone's (newer Android phones need no pop-up for this).
+  Future<bool> askFiles() async {
+    if (kIsWeb) return true;
+    if (await galleryAccess()) {
+      Store.lsSet('galAsked', 1);
+      return true;
+    }
+    final ok = await ask('🖼️', 'Allow access to photos and videos',
+        'Tour Guide saves your trip videos in the album “Tour Guide” and adds photos to your trip diary. '
+        'Allow access to your photos, videos and files on the next screen.',
+        ok: 'Continue');
+    Store.lsSet('galAsked', 1);
+    if (!ok) return false;
+    return galleryAccess(request: true);
+  }
+
+  // ---- your live location: found by itself as soon as Location is turned on ----
+  bool _locWanted = false, _asking = false;
+  StreamSubscription<ServiceStatus>? _svcSub;
+  _LocLife? _life;
+
+  void _watchLocation() {
+    if (!kIsWeb && _svcSub == null) {
+      try {
+        _svcSub = Geolocator.getServiceStatusStream().listen((st) {
+          if (st == ServiceStatus.enabled) {
+            _autoLocate();
+          } else {
+            _locWanted = true; // turned off: find you again when it comes back
+          }
+        }, onError: (_) {});
+      } catch (_) {}
+    }
+    if (_life == null) WidgetsBinding.instance.addObserver(_life = _LocLife(this));
+  }
+
+  /// Location was turned on (quick settings, or back from the Settings screen): show where you are.
+  bool _autoBusy = false;
+  Future<void> _autoLocate() async {
+    if (!_locWanted || _autoBusy) return;
+    _autoBusy = true;
+    try {
+      await _autoLocate2();
+    } finally {
+      _autoBusy = false;
+    }
+  }
+
+  Future<void> _autoLocate2() async {
+    // a start-up pop-up is open (photos & videos): one pop-up at a time
+    for (var i = 0; _asking && i < 600; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    if (!_locWanted) return;
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return; // still off: wait quietly
+    } catch (_) {
+      return;
+    }
+    // the permission pop-up still shows if it was never asked (Location was off at the first start)
+    if (!await ensureLocation(quiet: Store.ls('locPermAsked') != null)) return;
+    _locWanted = false;
+    await locateMe(quiet: true, startHere: true);
+  }
+
+  /// Finds you and moves the map to you (the blue dot). [startHere]: also use your location as the start
+  /// of the next search when the start box is empty.
+  Future<bool> locateMe({bool quiet = false, bool startHere = false}) async {
+    if (!await ensureLocation(quiet: quiet)) {
+      _locWanted = true;
+      return false;
+    }
+    Position? pos;
+    try {
+      pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 15)));
+    } catch (_) {}
+    if (pos == null) {
+      try {
+        pos = await Geolocator.getLastKnownPosition(); // not available on the web
+      } catch (_) {}
+    }
+    if (pos == null) {
+      if (!quiet) toast('Could not get your location. Move to an open area or try again.', ms: 6000);
+      return false;
+    }
+    gpsPos = Pt('My location', pos.latitude, pos.longitude);
+    gpsT = nowMs();
+    if (startHere && q0Ctrl.text.trim().isEmpty) q0Ctrl.text = 'My location';
+    // don't pull the map away from a trip you are looking at or from live tracking
+    if (!trk.on && (dest == null || !quiet)) cam(CamReq(center: LL(pos.latitude, pos.longitude), zoom: dest == null ? 15 : 14));
+    notifyListeners();
+    return true;
   }
 
   // ================= offline-saved destinations =================
@@ -1521,4 +1622,14 @@ abstract class AppBase extends ChangeNotifier {
   void stopsFromTrip(Trip? d);
   Future<void> fetchPlacesNow();
   Future<void> reroute();
+}
+
+/// Coming back to the app (e.g. from the phone's Location settings): find you if Location was off before.
+class _LocLife extends WidgetsBindingObserver {
+  final AppBase app;
+  _LocLife(this.app);
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) app._autoLocate();
+  }
 }

@@ -6,6 +6,8 @@ import 'video_sink.dart';
 
 VideoSink createSink() => _WebSink();
 
+Future<bool> galleryAccess({bool request = false}) async => true;
+
 @JS('tgVideo.start')
 external JSPromise<JSBoolean> _start(int w, int h, int fps, int bitrate, int audioRate);
 

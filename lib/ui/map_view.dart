@@ -276,72 +276,341 @@ class TgMapState extends State<TgMap> {
   }
 
   /// Vehicles seen from above, front pointing up (north) — the map turns them to your direction.
+  /// Drawn like real vehicles (body, glass, wheels, lights, shading) instead of flat shapes.
   static Future<Uint8List> _vehPng(String k) async {
     const s = 128.0;
     final rec = ui.PictureRecorder();
     final cv = Canvas(rec);
-    const c = Offset(s / 2, s / 2);
-    const blue = Color(0xFF1A73E8), dark = Color(0xFF0B3D91);
-    final shadow = Paint()
-      ..color = const Color(0x66000000)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
-    final white = Paint()..color = Colors.white;
-    if (k == 'nav-car') {
-      final body = RRect.fromRectAndRadius(Rect.fromCenter(center: c, width: s * .40, height: s * .74), const Radius.circular(18));
-      cv.drawRRect(body.shift(const Offset(0, 4)), shadow);
-      cv.drawRRect(body.inflate(4), white);
-      cv.drawRRect(body, Paint()..color = blue);
-      // windscreen (front) and rear window
-      final ws = Path()
-        ..moveTo(s * .34, s * .36)
-        ..lineTo(s * .66, s * .36)
-        ..lineTo(s * .62, s * .46)
-        ..lineTo(s * .38, s * .46)
-        ..close();
-      cv.drawPath(ws, Paint()..color = dark);
-      cv.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromLTRB(s * .38, s * .68, s * .62, s * .76), const Radius.circular(4)), Paint()..color = dark);
-      // roof
-      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .37, s * .48, s * .63, s * .66), const Radius.circular(6)),
-          Paint()..color = const Color(0xFF4A90F0));
-      // headlights
-      cv.drawCircle(Offset(s * .38, s * .18), 4, Paint()..color = const Color(0xFFFFF59D));
-      cv.drawCircle(Offset(s * .62, s * .18), 4, Paint()..color = const Color(0xFFFFF59D));
-    } else if (k == 'nav-bike') {
-      final body = RRect.fromRectAndRadius(Rect.fromCenter(center: c, width: s * .20, height: s * .70), const Radius.circular(12));
-      cv.drawRRect(body.shift(const Offset(0, 4)), shadow);
-      cv.drawRRect(body.inflate(4), white);
-      cv.drawRRect(body, Paint()..color = blue);
-      // handlebar and rider's helmet
-      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .26, s * .27, s * .74, s * .33), const Radius.circular(4)), white);
-      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .28, s * .28, s * .72, s * .32), const Radius.circular(3)),
-          Paint()..color = dark);
-      cv.drawCircle(Offset(s / 2, s * .48), s * .11, white);
-      cv.drawCircle(Offset(s / 2, s * .48), s * .09, Paint()..color = dark);
-    } else {
-      // bus / train / flight: a blue disc with the symbol, and a pointer showing the direction
-      final ic = k == 'nav-bus' ? Icons.directions_bus : (k == 'nav-train' ? Icons.train : Icons.flight);
-      cv.drawCircle(c + const Offset(0, 4), s * .36, shadow);
-      final ptr = Path()
-        ..moveTo(s / 2, s * .04)
-        ..lineTo(s * .62, s * .20)
-        ..lineTo(s * .38, s * .20)
-        ..close();
-      cv.drawPath(ptr, Paint()..color = blue);
-      cv.drawCircle(c, s * .36, white);
-      cv.drawCircle(c, s * .31, Paint()..color = blue);
-      final tp = TextPainter(
-          text: TextSpan(
-              text: String.fromCharCode(ic.codePoint),
-              style: TextStyle(fontSize: s * .38, fontFamily: ic.fontFamily, package: ic.fontPackage, color: Colors.white)),
-          textDirection: TextDirection.ltr)
-        ..layout();
-      tp.paint(cv, c - Offset(tp.width / 2, tp.height / 2));
+    switch (k) {
+      case 'nav-car':
+        _drawCar(cv, s);
+      case 'nav-bike':
+        _drawBike(cv, s);
+      case 'nav-train':
+        _drawTrain(cv, s);
+      case 'nav-flight':
+        _drawPlane(cv, s);
+      default:
+        _drawBus(cv, s);
     }
     final img = await rec.endRecording().toImage(s.toInt(), s.toInt());
     final bd = await img.toByteData(format: ui.ImageByteFormat.png);
     img.dispose();
     return bd!.buffer.asUint8List();
+  }
+
+  static Paint _fill(Color c) => Paint()..color = c;
+  static Paint _shade(Rect r, List<Color> cs, {bool across = true}) => Paint()
+    ..shader = ui.Gradient.linear(across ? r.centerLeft : r.topCenter, across ? r.centerRight : r.bottomCenter, cs,
+        cs.length == 3 ? const <double>[0, .5, 1] : null);
+  static void _shadow(Canvas cv, Path p) => cv.drawPath(
+      p.shift(const Offset(0, 5)),
+      Paint()
+        ..color = const Color(0x70000000)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+  static void _outline(Canvas cv, Path p, [double w = 4]) => cv.drawPath(
+      p,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = w
+        ..strokeJoin = StrokeJoin.round);
+
+  /// A blue saloon car from above: wheels, mirrors, glass, roof, head- and tail-lights.
+  static void _drawCar(Canvas cv, double s) {
+    final r = Rect.fromLTRB(s * .31, s * .08, s * .69, s * .92);
+    final body = Path()..addRRect(RRect.fromRectAndCorners(r,
+        topLeft: Radius.circular(s * .13), topRight: Radius.circular(s * .13),
+        bottomLeft: Radius.circular(s * .09), bottomRight: Radius.circular(s * .09)));
+    _shadow(cv, body);
+    // wheels peeking out at the sides
+    final tyre = _fill(const Color(0xFF1C1C1C));
+    for (final y in [s * .22, s * .70]) {
+      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s * .285, y, s * .05, s * .14), const Radius.circular(3)), tyre);
+      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s * .665, y, s * .05, s * .14), const Radius.circular(3)), tyre);
+    }
+    _outline(cv, body);
+    cv.drawPath(body, _shade(r, const [Color(0xFF0D47A1), Color(0xFF2F80ED), Color(0xFF0D47A1)]));
+    // bonnet crease lines
+    final crease = Paint()
+      ..color = const Color(0x33FFFFFF)
+      ..strokeWidth = 1.5;
+    cv.drawLine(Offset(s * .42, s * .12), Offset(s * .43, s * .31), crease);
+    cv.drawLine(Offset(s * .58, s * .12), Offset(s * .57, s * .31), crease);
+    // windscreen, roof, rear window
+    final glass = _shade(Rect.fromLTRB(s * .33, s * .31, s * .67, s * .44), const [Color(0xFF263238), Color(0xFF90A4AE)], across: false);
+    cv.drawPath(
+        Path()
+          ..moveTo(s * .35, s * .43)
+          ..quadraticBezierTo(s * .50, s * .28, s * .65, s * .43)
+          ..lineTo(s * .62, s * .47)
+          ..lineTo(s * .38, s * .47)
+          ..close(),
+        glass);
+    final roof = Rect.fromLTRB(s * .37, s * .47, s * .63, s * .70);
+    cv.drawRRect(RRect.fromRectAndRadius(roof, Radius.circular(s * .04)),
+        _shade(roof, const [Color(0xFF1565C0), Color(0xFF64A8FF), Color(0xFF1565C0)]));
+    cv.drawPath(
+        Path()
+          ..moveTo(s * .38, s * .71)
+          ..lineTo(s * .62, s * .71)
+          ..lineTo(s * .64, s * .79)
+          ..quadraticBezierTo(s * .50, s * .83, s * .36, s * .79)
+          ..close(),
+        _fill(const Color(0xFF37474F)));
+    // side windows
+    final side = _fill(const Color(0xFF455A64));
+    cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .335, s * .48, s * .36, s * .69), const Radius.circular(2)), side);
+    cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .64, s * .48, s * .665, s * .69), const Radius.circular(2)), side);
+    // mirrors
+    final body2 = _fill(const Color(0xFF1565C0));
+    cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s * .255, s * .40, s * .06, s * .035), const Radius.circular(3)), body2);
+    cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s * .685, s * .40, s * .06, s * .035), const Radius.circular(3)), body2);
+    // headlights (front) and tail-lights (back)
+    final head = _fill(const Color(0xFFFFF8D0));
+    cv.drawOval(Rect.fromCenter(center: Offset(s * .385, s * .115), width: s * .08, height: s * .035), head);
+    cv.drawOval(Rect.fromCenter(center: Offset(s * .615, s * .115), width: s * .08, height: s * .035), head);
+    final tail = _fill(const Color(0xFFE53935));
+    cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s * .335, s * .895, s * .09, s * .02), const Radius.circular(2)), tail);
+    cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(s * .575, s * .895, s * .09, s * .02), const Radius.circular(2)), tail);
+  }
+
+  /// A sports bike with its rider tucked in, from above: red fairing with a white stripe and tinted screen,
+  /// LED headlights, low clip-on bars, wide rear tyre, silver exhaust, pointed tail with tail-light, and the
+  /// rider in black leathers leaning over the tank (white helmet, dark visor, red stripe).
+  static void _drawBike(Canvas cv, double s) {
+    Path fairing() => Path()
+      ..moveTo(s * .5, s * .13)
+      ..cubicTo(s * .56, s * .14, s * .62, s * .22, s * .63, s * .32)
+      ..cubicTo(s * .63, s * .38, s * .60, s * .42, s * .58, s * .44)
+      ..lineTo(s * .42, s * .44)
+      ..cubicTo(s * .40, s * .42, s * .37, s * .38, s * .37, s * .32)
+      ..cubicTo(s * .38, s * .22, s * .44, s * .14, s * .5, s * .13)
+      ..close();
+    Path tail() => Path()
+      ..moveTo(s * .43, s * .60)
+      ..lineTo(s * .57, s * .60)
+      ..cubicTo(s * .57, s * .72, s * .54, s * .82, s * .5, s * .88)
+      ..cubicTo(s * .46, s * .82, s * .43, s * .72, s * .43, s * .60)
+      ..close();
+    RRect rr(double l, double t, double r, double b, double rad) =>
+        RRect.fromRectAndRadius(Rect.fromLTRB(s * l, s * t, s * r, s * b), Radius.circular(s * rad));
+    final frontTyre = rr(.465, .03, .535, .20, .03), rearTyre = rr(.43, .78, .57, .97, .05);
+    final shape = Path()
+      ..addRRect(frontTyre)
+      ..addPath(fairing(), Offset.zero)
+      ..addRRect(rr(.325, .35, .675, .39, .02))
+      ..addOval(Rect.fromLTRB(s * .33, s * .36, s * .67, s * .66))
+      ..addPath(tail(), Offset.zero)
+      ..addRRect(rearTyre);
+    _shadow(cv, shape);
+    _outline(cv, shape, 5);
+    const rubber = [Color(0xFF111111), Color(0xFF3A3A3A), Color(0xFF111111)];
+    const red = [Color(0xFFB71C1C), Color(0xFFFF5252), Color(0xFFB71C1C)];
+    cv.drawRRect(rearTyre, _shade(rearTyre.outerRect, rubber));
+    cv.drawRRect(frontTyre, _shade(frontTyre.outerRect, rubber));
+    // exhaust on the right
+    final pipe = rr(.565, .70, .615, .86, .02);
+    cv.drawRRect(pipe, _shade(pipe.outerRect, const [Color(0xFF9E9E9E), Color(0xFFF5F5F5), Color(0xFF9E9E9E)]));
+    // fairing, its stripe, the tinted screen and the LED headlights
+    cv.drawPath(fairing(), _shade(Rect.fromLTRB(s * .37, 0, s * .63, s), red));
+    cv.drawPath(
+        Path()
+          ..moveTo(s * .5, s * .135)
+          ..lineTo(s * .515, s * .44)
+          ..lineTo(s * .485, s * .44)
+          ..close(),
+        _fill(const Color(0xCCFFFFFF)));
+    cv.drawPath(
+        Path()
+          ..moveTo(s * .42, s * .27)
+          ..cubicTo(s * .45, s * .22, s * .55, s * .22, s * .58, s * .27)
+          ..lineTo(s * .57, s * .32)
+          ..cubicTo(s * .53, s * .30, s * .47, s * .30, s * .43, s * .32)
+          ..close(),
+        _fill(const Color(0xDD263238)));
+    final led = Paint()
+      ..color = const Color(0xFFFFF8D0)
+      ..strokeWidth = s * .018
+      ..strokeCap = StrokeCap.round;
+    cv.drawLine(Offset(s * .455, s * .17), Offset(s * .475, s * .155), led);
+    cv.drawLine(Offset(s * .545, s * .17), Offset(s * .525, s * .155), led);
+    // low clip-on grips
+    final grip = _fill(const Color(0xFF212121));
+    cv.drawRRect(rr(.33, .355, .395, .385, .012), grip);
+    cv.drawRRect(rr(.605, .355, .67, .385, .012), grip);
+    // tail cowl with stripe and tail-light
+    cv.drawPath(tail(), _shade(Rect.fromLTRB(s * .43, 0, s * .57, s), red));
+    cv.drawPath(
+        Path()
+          ..moveTo(s * .5, s * .62)
+          ..lineTo(s * .51, s * .84)
+          ..lineTo(s * .49, s * .84)
+          ..close(),
+        _fill(const Color(0xEEFFFFFF)));
+    cv.drawRRect(rr(.475, .855, .525, .875, .008), _fill(const Color(0xFFFF1744)));
+    // rider: knees against the tank, back in black leathers with a red stripe, arms to the grips
+    final knee = _fill(const Color(0xFF1B1B1B));
+    cv.drawOval(Rect.fromLTRB(s * .335, s * .50, s * .395, s * .64), knee);
+    cv.drawOval(Rect.fromLTRB(s * .605, s * .50, s * .665, s * .64), knee);
+    final back = Rect.fromLTRB(s * .37, s * .40, s * .63, s * .66);
+    cv.drawOval(back, _shade(back, const [Color(0xFF101010), Color(0xFF4A4A4A), Color(0xFF101010)]));
+    cv.drawLine(Offset(s * .5, s * .42), Offset(s * .5, s * .64),
+        Paint()
+          ..color = const Color(0xFFE53935)
+          ..strokeWidth = s * .03);
+    final arm = Paint()
+      ..color = const Color(0xFF262626)
+      ..strokeWidth = s * .05
+      ..strokeCap = StrokeCap.round;
+    cv.drawLine(Offset(s * .405, s * .47), Offset(s * .365, s * .375), arm);
+    cv.drawLine(Offset(s * .595, s * .47), Offset(s * .635, s * .375), arm);
+    // helmet: white with a red stripe and a dark visor looking ahead
+    cv.drawOval(Rect.fromLTRB(s * .425, s * .29, s * .575, s * .45),
+        Paint()..shader = ui.Gradient.radial(Offset(s * .48, s * .35), s * .09, const [Colors.white, Color(0xFFBDBDBD)]));
+    cv.drawRect(Rect.fromLTRB(s * .49, s * .30, s * .51, s * .45), _fill(const Color(0xFFE53935)));
+    cv.drawArc(Rect.fromCircle(center: Offset(s * .5, s * .37), radius: s * .07), 205 * math.pi / 180, 130 * math.pi / 180, false,
+        Paint()
+          ..color = const Color(0xFF102027)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = s * .028);
+  }
+
+  /// An electric locomotive from above (Indian Railways colours): pantograph, roof equipment, cab glass.
+  static void _drawTrain(Canvas cv, double s) {
+    final r = Rect.fromLTRB(s * .33, s * .04, s * .67, s * .96);
+    final body = Path()
+      ..addRRect(RRect.fromRectAndCorners(r,
+          topLeft: Radius.circular(s * .12), topRight: Radius.circular(s * .12),
+          bottomLeft: Radius.circular(s * .04), bottomRight: Radius.circular(s * .04)));
+    _shadow(cv, body);
+    _outline(cv, body);
+    cv.drawPath(body, _shade(r, const [Color(0xFF8E1B1B), Color(0xFFD84343), Color(0xFF8E1B1B)]));
+    // cream stripe along both sides
+    final stripe = _fill(const Color(0xFFFFE0B2));
+    cv.drawRect(Rect.fromLTRB(s * .345, s * .14, s * .37, s * .94), stripe);
+    cv.drawRect(Rect.fromLTRB(s * .63, s * .14, s * .655, s * .94), stripe);
+    // cab windscreen (front) and the cab at the back
+    cv.drawPath(
+        Path()
+          ..moveTo(s * .38, s * .17)
+          ..quadraticBezierTo(s * .50, s * .07, s * .62, s * .17)
+          ..lineTo(s * .62, s * .21)
+          ..lineTo(s * .38, s * .21)
+          ..close(),
+        _fill(const Color(0xFF263238)));
+    cv.drawRect(Rect.fromLTRB(s * .39, s * .86, s * .61, s * .89), _fill(const Color(0xFF263238)));
+    // grey roof with equipment boxes and a pantograph
+    final roof = Rect.fromLTRB(s * .39, s * .24, s * .61, s * .84);
+    cv.drawRRect(RRect.fromRectAndRadius(roof, const Radius.circular(4)),
+        _shade(roof, const [Color(0xFF616161), Color(0xFFBDBDBD), Color(0xFF616161)]));
+    final box = _fill(const Color(0xFF757575));
+    for (final y in [.42, .52, .62]) {
+      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .42, s * y, s * .58, s * (y + .07)), const Radius.circular(2)), box);
+    }
+    final pan = Paint()
+      ..color = const Color(0xFF212121)
+      ..strokeWidth = 2.2
+      ..style = PaintingStyle.stroke;
+    cv.drawPath(
+        Path()
+          ..moveTo(s * .41, s * .34)
+          ..lineTo(s * .50, s * .27)
+          ..lineTo(s * .59, s * .34)
+          ..moveTo(s * .40, s * .27)
+          ..lineTo(s * .60, s * .27),
+        pan);
+    // headlight
+    cv.drawCircle(Offset(s * .5, s * .075), s * .022, _fill(const Color(0xFFFFF8D0)));
+  }
+
+  /// A passenger jet from above: fuselage, swept wings with engines, tailplane, cockpit windows.
+  static void _drawPlane(Canvas cv, double s) {
+    final c = s / 2;
+    final plane = Path()
+      // nose
+      ..moveTo(c, s * .03)
+      ..cubicTo(c + s * .05, s * .05, c + s * .055, s * .12, c + s * .055, s * .22)
+      // right wing
+      ..lineTo(c + s * .055, s * .36)
+      ..lineTo(c + s * .46, s * .56)
+      ..lineTo(c + s * .46, s * .62)
+      ..lineTo(c + s * .055, s * .53)
+      // body to the tail, right tailplane
+      ..lineTo(c + s * .04, s * .80)
+      ..lineTo(c + s * .19, s * .90)
+      ..lineTo(c + s * .19, s * .95)
+      ..lineTo(c + s * .015, s * .92)
+      ..lineTo(c, s * .97)
+      // mirror image (left side)
+      ..lineTo(c - s * .015, s * .92)
+      ..lineTo(c - s * .19, s * .95)
+      ..lineTo(c - s * .19, s * .90)
+      ..lineTo(c - s * .04, s * .80)
+      ..lineTo(c - s * .055, s * .53)
+      ..lineTo(c - s * .46, s * .62)
+      ..lineTo(c - s * .46, s * .56)
+      ..lineTo(c - s * .055, s * .36)
+      ..lineTo(c - s * .055, s * .22)
+      ..cubicTo(c - s * .055, s * .12, c - s * .05, s * .05, c, s * .03)
+      ..close();
+    _shadow(cv, plane);
+    cv.drawPath(
+        plane,
+        Paint()
+          ..color = const Color(0xFF0D47A1)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4
+          ..strokeJoin = StrokeJoin.round);
+    cv.drawPath(plane, _shade(Rect.fromLTRB(c - s * .46, 0, c + s * .46, s), const [Color(0xFFCFD8DC), Colors.white, Color(0xFFCFD8DC)]));
+    // engines under the wings
+    final eng = _fill(const Color(0xFF546E7A));
+    for (final x in [c - s * .22, c + s * .22]) {
+      cv.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(x, s * .47), width: s * .06, height: s * .12),
+          const Radius.circular(4)), eng);
+    }
+    // blue tail and a blue line along the body
+    cv.drawPath(
+        Path()
+          ..moveTo(c - s * .02, s * .78)
+          ..lineTo(c + s * .02, s * .78)
+          ..lineTo(c + s * .012, s * .95)
+          ..lineTo(c - s * .012, s * .95)
+          ..close(),
+        _fill(const Color(0xFF1565C0)));
+    cv.drawLine(Offset(c, s * .20), Offset(c, s * .78),
+        Paint()
+          ..color = const Color(0x551565C0)
+          ..strokeWidth = 2);
+    // cockpit windows
+    cv.drawPath(
+        Path()
+          ..moveTo(c - s * .035, s * .12)
+          ..quadraticBezierTo(c, s * .085, c + s * .035, s * .12)
+          ..lineTo(c + s * .03, s * .14)
+          ..quadraticBezierTo(c, s * .12, c - s * .03, s * .14)
+          ..close(),
+        _fill(const Color(0xFF263238)));
+  }
+
+  /// A bus from above: long roof with AC units, windscreen at the front.
+  static void _drawBus(Canvas cv, double s) {
+    final r = Rect.fromLTRB(s * .32, s * .05, s * .68, s * .95);
+    final body = Path()..addRRect(RRect.fromRectAndRadius(r, Radius.circular(s * .06)));
+    _shadow(cv, body);
+    _outline(cv, body);
+    cv.drawPath(body, _shade(r, const [Color(0xFF0D47A1), Color(0xFF2F80ED), Color(0xFF0D47A1)]));
+    cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .35, s * .07, s * .65, s * .15), const Radius.circular(4)),
+        _fill(const Color(0xFF263238)));
+    final roof = Rect.fromLTRB(s * .36, s * .18, s * .64, s * .92);
+    cv.drawRRect(RRect.fromRectAndRadius(roof, const Radius.circular(4)),
+        _shade(roof, const [Color(0xFFB0BEC5), Color(0xFFECEFF1), Color(0xFFB0BEC5)]));
+    final ac = _fill(const Color(0xFF90A4AE));
+    cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .41, s * .30, s * .59, s * .42), const Radius.circular(3)), ac);
+    cv.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s * .41, s * .62, s * .59, s * .74), const Radius.circular(3)), ac);
+    final head = _fill(const Color(0xFFFFF8D0));
+    cv.drawCircle(Offset(s * .37, s * .06), s * .015, head);
+    cv.drawCircle(Offset(s * .63, s * .06), s * .015, head);
   }
 
   /// The "you are here" arrow (Google-Maps style): white ring, blue disc, white arrow pointing up (north).

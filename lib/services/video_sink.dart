@@ -25,3 +25,7 @@ abstract class VideoSink {
 }
 
 VideoSink createSink() => impl.createSink();
+
+/// Access to the phone's photos & videos (to save trip videos in the "Tour Guide" album). [request] shows the
+/// system pop-up when it is still needed. Always true on the web (videos are downloads there).
+Future<bool> galleryAccess({bool request = false}) => impl.galleryAccess(request: request);
