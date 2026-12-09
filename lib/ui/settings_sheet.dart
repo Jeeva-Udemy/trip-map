@@ -66,7 +66,7 @@ class SettingsSheet extends StatelessWidget {
           sheetHead(context, 'Settings', icon: Icons.settings_outlined),
           Expanded(
             child: ListView(padding: const EdgeInsets.fromLTRB(14, 0, 14, 24), children: [
-              const ProfileCard(),
+              ProfileCard(),
               section('Appearance'),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),

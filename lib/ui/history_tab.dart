@@ -48,7 +48,7 @@ class HistoryTab extends StatelessWidget {
           child: ListView(padding: const EdgeInsets.fromLTRB(14, 10, 14, 100), children: [
             Row(children: [
               Expanded(child: pageTitle('History')),
-              const ProfileButton(),
+              ProfileButton(),
             ]),
             gap(8),
             if (l.isNotEmpty) ...[

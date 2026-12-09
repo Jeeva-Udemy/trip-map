@@ -366,7 +366,7 @@ class _MapTabState extends State<MapTab> {
       ));
     }
     // pin bar (suggest a place / admin review)
-    if (a.sugMode || (a.pinPt != null && a.pinPt!.review)) add(const PinBar(key: ValueKey('pin')));
+    if (a.sugMode || (a.pinPt != null && a.pinPt!.review)) add(PinBar(key: ValueKey('pin')));
     // a name tapped on the map: what it is, how far, and a Route button
     if (a.mapPick != null && !a.sugMode && a.pinPt == null) add(_PickCard(a.mapPick!, key: const ValueKey('pick')));
     return out;
@@ -608,7 +608,7 @@ class _MapTabState extends State<MapTab> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontWeight: FontWeight.w600, color: d.isNotEmpty ? TG.tx : TG.mu))),
                 _tripChip(),
-                const ProfileButton(),
+                ProfileButton(),
               ]),
             ),
           ),

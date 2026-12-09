@@ -79,7 +79,7 @@ class SheetContent extends StatelessWidget {
                         Expanded(child: Text(plainMsg(a.msg), maxLines: 3, overflow: TextOverflow.ellipsis, style: TextStyle(color: TG.mu, fontSize: TS.m))),
                       ]),
                     ),
-                  if (tripList) ...[const DayBar(), const ListTabs()],
+                  if (tripList) ...[DayBar(), ListTabs()],
                 ]),
               ),
             ),
@@ -88,14 +88,14 @@ class SheetContent extends StatelessWidget {
           final body = <Widget>[
             if (a.dest != null && a.dest!.alts.isNotEmpty && a.dest!.q.isNotEmpty && !detail) DidYou(a.dest!),
             if (detail)
-              const DetailView()
+              DetailView()
             else ...[
-              if (hasRoute) const RoutesPanel(),
+              if (hasRoute) RoutesPanel(),
               if (!a.tripMode && a.dest != null) ...[
                 // Trip Mode off: just the road, like Google Maps
                 if (!hasRoute) DestCard(a.dest!),
               ] else if (a.dest == null) ...[
-                if (a.busy) const Skel(4) else const _Start(),
+                if (a.busy) const Skel(4) else _Start(),
               ] else ...[
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 6),
@@ -105,7 +105,7 @@ class SheetContent extends StatelessWidget {
                         child: Text(plainMsg(a.msgSrc != null && a.busy ? a.msg : a.listMsg()), style: TextStyle(color: TG.mu, fontSize: TS.m)),
                       ),
                       gap(8),
-                      const RadiusChip(),
+                      RadiusChip(),
                     ]),
                     if (a.msgSrc != null && a.busy) ...[
                       gap(6),
@@ -114,9 +114,9 @@ class SheetContent extends StatelessWidget {
                     ],
                   ]),
                 ),
-                if (a.tab == 'todo') const TodoList(),
-                if (a.tab == 'done') const VisitedList(),
-                if (a.tab == 'pick') const PickList(),
+                if (a.tab == 'todo') TodoList(),
+                if (a.tab == 'done') VisitedList(),
+                if (a.tab == 'pick') PickList(),
               ],
             ],
           ];

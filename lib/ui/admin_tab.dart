@@ -75,7 +75,7 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
     return Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-        child: Row(children: [Expanded(child: pageTitle('Admin')), const ProfileButton()]),
+        child: Row(children: [Expanded(child: pageTitle('Admin')), ProfileButton()]),
       ),
       TabBar(
         controller: tc,

@@ -57,7 +57,7 @@ class _TripTabState extends State<TripTab> {
               Expanded(child: pageTitle('Plan a trip')),
               IconButton(tooltip: 'Seasonal trip ideas', onPressed: () => openSeasonal(context), icon: const Icon(Icons.wb_sunny_outlined)),
               IconButton(tooltip: 'Help & support', onPressed: () => openHelp(context), icon: const Icon(Icons.help_outline)),
-              const ProfileButton(),
+              ProfileButton(),
             ]),
             gap(6),
             TgCard(
