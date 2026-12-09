@@ -47,9 +47,9 @@ class VideoTicket {
   bool get valid => token.isNotEmpty && DateTime.now().millisecondsSinceEpoch < exp;
 }
 
-/// Real payments (Razorpay) are switched off for now: Subscribe opens a "coming soon" page.
-/// Set to true once Razorpay verification is done and the keys are in GitHub.
-const kPaymentsLive = false;
+/// Real payments (Razorpay Standard Checkout). Subscribe opens the backend's checkout page when the server has
+/// RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET (status.payOn); without them it still shows the "coming soon" page.
+const kPaymentsLive = true;
 
 class VideoAccess {
   static VideoStatus? last;
@@ -75,11 +75,12 @@ class VideoAccess {
     return t;
   }
 
-  /// A Razorpay payment page for one subscription period.
+  /// The Razorpay checkout page (served by the backend at /pay/<token>) for one subscription period.
   static Future<String> payUrl() async {
     await _tok();
     final j = await Backend.api('videoPay');
-    final u = toS(j['url']);
+    final page = toS(j['page']);
+    final u = page.isNotEmpty ? '${Backend.burl().replaceAll(RegExp(r'/+$'), '')}/pay/$page' : toS(j['url']);
     if (u.isEmpty) throw 'Could not open the payment page. Please try again.';
     return u;
   }

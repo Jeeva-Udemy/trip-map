@@ -15,8 +15,8 @@
  *   TOMTOM_KEY            optional, TomTom API key used by the proxy
  *   ALLOWED_ORIGINS       required, e.g. https://jeeva-udemy.github.io (web app origins; other web sites are refused)
  *   APP_SECRET            required, a long random string: signs app passes and video tickets
- *   RAZORPAY_WEBHOOK_SECRET optional, the secret of the Razorpay webhook (event payment_link.paid → <BACKEND_URL>/rzp-webhook)
- *   RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET   optional, trip video subscriptions (Razorpay payment links)
+ *   RAZORPAY_WEBHOOK_SECRET optional, the secret of the Razorpay webhook (event order.paid → <BACKEND_URL>/rzp-webhook)
+ *   RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET   optional, trip video subscriptions (Razorpay Standard Checkout; rzp_test_… keys = test mode)
  *   VIDEO_PRICE_INR / VIDEO_DAYS            optional, subscription price (₹, default 99) and length (default 30 days)
  */
 import { Hono } from 'hono';
@@ -285,7 +285,14 @@ async function upsertInfo(db: { query: Pool['query'] }, n: string, lat: number, 
 
 
 // ---------------------------------------------------------------- trip video: 1 free video, subscriptions, admin-given free access
-// Payments use Razorpay Payment Links (UPI / cards / net banking). Set in GitHub:
+// Payments use Razorpay Standard Checkout (UPI / cards / net banking), as in
+// https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/ :
+//   1. videoPay creates an Order on the server and gives the app a signed link to GET /pay/<token>
+//   2. that page opens Checkout (checkout.js) for the order
+//   3. Checkout's handler posts razorpay_payment_id / razorpay_signature to POST /pay/verify
+//   4. the server checks HMAC_SHA256(order_id + "|" + payment_id, KEY_SECRET) with the order_id it stored, then
+//      extends the subscription. The order.paid webhook and settlePayments() are back-ups if the page is closed early.
+// Older Payment Links (plink_…) rows are still settled. Set in GitHub:
 //   Secrets:   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET   (Razorpay Dashboard → Account & Settings → API keys)
 //   Variables: VIDEO_PRICE_INR (default 99), VIDEO_DAYS (default 30)
 const PRICE = () => Math.max(1, Math.round(num(process.env.VIDEO_PRICE_INR)) || 99);
@@ -338,6 +345,7 @@ async function settlePayments(email: string) {
   const { rows } = await q(`select id from video_payments where email=$1 and status='created'
     and created > now() - interval '7 days' and created < now() - make_interval(mins => $2) order by created limit 5`, [email, webhookOn() ? 3 : 0]);
   for (const p of rows) {
+    if (String(p.id).startsWith('order_')) { await settleOrder(p.id); continue; }
     let j: Record<string, any>;
     try { j = await rzp('payment_links/' + encodeURIComponent(p.id)); } catch { continue; }
     const st = String(j.status || '');
@@ -348,6 +356,23 @@ async function settlePayments(email: string) {
     }
   }
 }
+
+/** Asks Razorpay whether an order was paid (captured) and, if so, extends the subscription. */
+async function settleOrder(orderId: string) {
+  let o: Record<string, any>;
+  try { o = await rzp('orders/' + encodeURIComponent(orderId)); } catch { return false; }
+  if (o.status !== 'paid') return false;
+  let pay = '';
+  try {
+    const ps = await rzp('orders/' + encodeURIComponent(orderId) + '/payments');
+    const it = (Array.isArray(ps.items) ? ps.items : []).find((x: any) => x.status === 'captured');
+    pay = str(it?.id, 60);
+  } catch { /* the order says paid: that is enough */ }
+  return markPaid(orderId, pay);
+}
+
+/** Signed link to the checkout page of one order (2 hours). */
+const payToken = (email: string, orderId: string) => seal(['rzp', email, Date.now() + 2 * 3600 * 1000, orderId]);
 
 /** Counts one video in a single statement, so two videos started at the same time can't both use the free one.
  * Returns why it was allowed (comp | paid | free), or '' when it isn't. */
@@ -773,26 +798,22 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       return { ...(await videoStatus(u)), ticket: seal(['vt', u.email, exp, nonce]), ticketExp: exp, usedAs: kind };
     }
 
-    case 'videoPay': { // a Razorpay payment link for one subscription period
+    case 'videoPay': { // a Razorpay order for one subscription period + a link to its checkout page (/pay/<token>)
       const price = PRICE(), days = DAYS();
-      // reuse a fresh unpaid link instead of making a new one every tap
-      const old = (await q(`select id, url from video_payments where email=$1 and status='created' and amount=$2 and days=$3
-        and created > now() - interval '30 minutes' order by created desc limit 1`, [u.email, price, days])).rows[0];
-      if (old?.url) return { ok: true, id: old.id, url: old.url };
-      const j = await rzp('payment_links', {
+      // reuse a fresh unpaid order instead of making a new one every tap
+      const old = (await q(`select id from video_payments where email=$1 and status='created' and amount=$2 and days=$3
+        and id like 'order\\_%' and created > now() - interval '30 minutes' order by created desc limit 1`, [u.email, price, days])).rows[0];
+      if (old) return { ok: true, id: old.id, page: payToken(u.email, old.id) };
+      const o = await rzp('orders', {
         amount: price * 100, // paise
         currency: 'INR',
-        accept_partial: false,
-        description: `Tour Guide trip videos · ${days} days`,
-        customer: { email: u.email },
-        notify: { email: true, sms: false },
-        reminder_enable: false,
-        expire_by: Math.floor(Date.now() / 1000) + 24 * 3600,
+        receipt: ('tv_' + Date.now().toString(36) + '_' + randomUUID().slice(0, 8)).slice(0, 40),
         notes: { email: u.email, days: String(days), app: 'tour-guide-video' },
       });
-      await q(`insert into video_payments (id, email, amount, days, url) values ($1,$2,$3,$4,$5)`,
-        [str(j.id, 60), u.email, price, days, str(j.short_url, 300)]);
-      return { ok: true, id: j.id, url: j.short_url };
+      const id = str(o.id, 60);
+      if (!id.startsWith('order_')) throw 'The payment service did not answer. Please try again.';
+      await q(`insert into video_payments (id, email, amount, days) values ($1,$2,$3,$4)`, [id, u.email, price, days]);
+      return { ok: true, id, page: payToken(u.email, id) };
     }
 
     case 'videoFreeList': { // admin: people with free video access
@@ -1255,11 +1276,80 @@ app.post('/rzp-webhook', async (c) => {
   if (want.length !== got.length || !timingSafeEqual(want, got)) return c.json({ ok: false }, 401);
   let ev: Record<string, any>;
   try { ev = JSON.parse(raw); } catch { return c.json({ ok: false }, 400); }
-  if (ev.event === 'payment_link.paid') {
+  if (ev.event === 'order.paid') {
+    const order = str(ev.payload?.order?.entity?.id, 60), pay = str(ev.payload?.payment?.entity?.id, 60);
+    if (order) await markPaid(order, pay);
+  } else if (ev.event === 'payment_link.paid') { // older payment links
     const link = str(ev.payload?.payment_link?.entity?.id, 60), pay = str(ev.payload?.payment?.entity?.id, 60);
     if (link) await markPaid(link, pay);
   }
   return c.json({ ok: true }); // other events: nothing to do
+});
+
+// ---- Razorpay Standard Checkout page (opened by the app's "Subscribe" button) ----
+const jsv = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
+function payPage(o: { token: string; key: string; order: string; amount: number; days: number; email: string; paid: boolean }) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Subscribe · Tour Guide</title><meta name="robots" content="noindex">
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<style>body{margin:0;font-family:system-ui,sans-serif;background:#f4f7f5;color:#1d2a22;display:flex;min-height:100vh;align-items:center;justify-content:center}
+.c{background:#fff;border-radius:18px;box-shadow:0 4px 18px #0002;padding:26px 22px;max-width:360px;width:calc(100% - 40px);text-align:center}
+h1{font-size:20px;margin:0 0 6px}.p{font-size:34px;font-weight:800;margin:14px 0 2px}.m{color:#5d6a61;font-size:14px}
+button{margin-top:18px;width:100%;padding:14px;border:0;border-radius:12px;background:#0f7b4f;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+button:disabled{opacity:.6}#s{margin-top:14px;font-size:14px;min-height:20px}.ok{color:#0f7b4f;font-weight:700}.er{color:#c5362b}</style></head>
+<body><div class="c"><h1>Trip video subscription</h1><div class="m">${o.email.replace(/[<>&"]/g, '')}</div>
+<div class="p">₹${o.amount}</div><div class="m">${o.days} days of unlimited trip videos · does not renew by itself</div>
+<button id="b">Pay ₹${o.amount}</button><div id="s"></div></div>
+<script>
+const T=${jsv(o.token)},b=document.getElementById('b'),s=document.getElementById('s');
+function say(t,c){s.className=c||'';s.textContent=t}
+function done(){b.style.display='none';say('Payment received. Your subscription is active. Go back to the Tour Guide app.','ok');try{window.close()}catch(e){}}
+${o.paid ? 'done();' : ''}
+const rzp=new Razorpay({key:${jsv(o.key)},amount:${o.amount * 100},currency:'INR',name:'Tour Guide',
+description:${jsv(o.days + ' days of trip videos')},order_id:${jsv(o.order)},prefill:{email:${jsv(o.email)}},
+notes:{app:'tour-guide-video'},theme:{color:'#0f7b4f'},
+modal:{ondismiss:function(){if(!b.disabled)say('Payment not finished. Tap Pay to try again.')}},
+handler:async function(r){b.disabled=true;say('Checking the payment…');
+try{const x=await fetch(new URL('verify',location.href),{method:'POST',headers:{'Content-Type':'text/plain'},
+body:JSON.stringify({t:T,razorpay_payment_id:r.razorpay_payment_id,razorpay_order_id:r.razorpay_order_id,razorpay_signature:r.razorpay_signature})});
+const j=await x.json();if(j.ok)done();else{b.disabled=false;say(j.error||'Could not check the payment.','er')}}
+catch(e){b.disabled=false;say('Could not reach the server. If money was taken, your subscription will start within a few minutes.','er')}}});
+rzp.on('payment.failed',function(r){say('Payment failed: '+((r.error&&r.error.description)||'please try again')+'.','er')});
+b.onclick=function(){say('');rzp.open()};
+${o.paid ? '' : 'rzp.open();'}
+</script></body></html>`;
+}
+
+app.get('/pay/:token', async (c) => {
+  const f = unseal(c.req.param('token'), 'rzp');
+  if (!f || !payOn()) return c.text('This payment link has expired. Go back to the app and tap Subscribe again.', 404);
+  const [, email, , order] = f;
+  const r = (await q('select amount, days, status from video_payments where id=$1 and email=$2', [order, email])).rows[0];
+  if (!r) return c.text('This payment link is not valid.', 404);
+  c.header('Cache-Control', 'no-store');
+  return c.html(payPage({ token: c.req.param('token'), key: String(process.env.RAZORPAY_KEY_ID), order, amount: +r.amount,
+    days: +r.days, email, paid: r.status === 'paid' }));
+});
+
+// Checkout's handler sends the payment here. The signature is checked against the order_id stored on the server
+// (from the signed token), never the one the browser sends.
+app.post('/pay/verify', async (c) => {
+  try {
+    const b = JSON.parse((await c.req.text()) || '{}');
+    const f = unseal(b.t, 'rzp');
+    if (!f) throw 'This payment page has expired. Your subscription will start within a few minutes if you paid.';
+    const [, email, , order] = f;
+    const pay = str(b.razorpay_payment_id, 60);
+    const want = Buffer.from(createHmac('sha256', String(process.env.RAZORPAY_KEY_SECRET || '')).update(order + '|' + pay).digest('hex'));
+    const got = Buffer.from(str(b.razorpay_signature, 200));
+    if (!pay || want.length !== got.length || !timingSafeEqual(want, got)) throw 'The payment could not be verified.';
+    const row = (await q('select status from video_payments where id=$1 and email=$2', [order, email])).rows[0];
+    if (!row) throw 'This payment is not known.';
+    if (row.status !== 'paid') await markPaid(order, pay);
+    return c.json({ ok: true });
+  } catch (e) {
+    return c.json(fail(e));
+  }
 });
 
 // the page behind a "share live trip" link: a map with the person's position and ETA, refreshed every 15 s
