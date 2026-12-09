@@ -9,6 +9,7 @@ import '../services/places.dart';
 import '../services/video_access.dart';
 import '../state/app_state.dart';
 import 'common.dart';
+import 'content_ui.dart';
 import 'help_sheet.dart';
 import 'suggest_page.dart';
 import 'trip_tab.dart';
@@ -32,7 +33,7 @@ class _AdminTabState extends State<AdminTab> {
   }
 
   void _load() {
-    if (st == 'db' || st == 'video') {
+    if (st == 'db' || st == 'video' || st == 'reviews' || st == 'tpl') {
       setState(() => fut = null);
       return;
     }
@@ -58,7 +59,9 @@ class _AdminTabState extends State<AdminTab> {
       ('places', 'Live places'),
       ('db', 'Database'),
       ('support', 'Support'),
-      ('video', '🎬 Free videos')
+      ('video', '🎬 Free videos'),
+      ('reviews', '⭐ Reviews'),
+      ('tpl', '📋 Ready-made trips'),
     ];
     return RefreshIndicator(
       onRefresh: () async => _load(),
@@ -102,6 +105,8 @@ class _AdminTabState extends State<AdminTab> {
     }
     if (st == 'db') return [const DbAdmin()];
     if (st == 'video') return [const VideoFreeAdmin()];
+    if (st == 'reviews') return [const ReviewsAdmin()];
+    if (st == 'tpl') return [const TemplatesAdmin()];
     return [
       if (st == 'support')
         Padding(

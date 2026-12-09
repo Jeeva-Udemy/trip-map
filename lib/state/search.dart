@@ -392,6 +392,13 @@ mixin SearchM on AppBase, TripsM {
         say(t);
         loader(true, null, t);
       });
+      // the roads around the route, for re-routing with no signal
+      if (route != null && route!.pts.length > 1) {
+        await OfflineRouter.i.prepare(route!.pts, prog: (t) {
+          say(t);
+          loader(true, null, t);
+        });
+      }
       final straight = tour?.legs.where((l) => l.straight).length ?? 0;
       say('Saved “${d.name}” for offline: ${places.length} places, road route through all of them'
           '${straight > 0 ? ' (except $straight leg${straight > 1 ? 's' : ''})' : ''}'
@@ -493,6 +500,7 @@ mixin SearchM on AppBase, TripsM {
       tpD = d;
       tpPart = Places.partial;
       tpLive = false;
+      Reviews.i.loadNear(d.lat, d.lng, r: math.max(20000, r)); // ratings rank the list
       tpFromDb = Places.lastFromDb;
       tpR = r;
       if (sp != null && hav(sp.lat, sp.lng, d.lat, d.lng) >= 3) {

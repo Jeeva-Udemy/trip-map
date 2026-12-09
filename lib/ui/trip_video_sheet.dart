@@ -89,6 +89,14 @@ VTrip? videoTrip(AppState a, {List<LL>? back}) {
       final i = _nearest(t, p);
       if (havLL(t[i], p) <= 2) hits.add((n: _placeName(a, e.key, v.n, hits.length + 1), p: p, i: i, tm: v.t));
     }
+    // photo diary: where you took photos on the way
+    for (final ph in d.photos) {
+      if (ph['lat'] == null || ph['lng'] == null) continue;
+      final p = LL(toD(ph['lat']), toD(ph['lng']));
+      final i = _nearest(t, p);
+      if (havLL(t[i], p) > 2 || hits.any((h) => havLL(h.p, p) < .3)) continue;
+      hits.add((n: toS(ph['n']).isNotEmpty ? 'Photo: ${toS(ph['n'])}' : 'Photo stop', p: p, i: i, tm: toI(ph['t'])));
+    }
     hits.sort((x, y) => x.i != y.i ? x.i.compareTo(y.i) : x.tm.compareTo(y.tm));
     var last = 0;
     for (final h in hits) {

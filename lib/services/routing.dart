@@ -17,6 +17,46 @@ class Routing {
   };
   static const ttm = {'car': 'car', 'bike': 'bicycle', 'foot': 'pedestrian', 'moto': 'motorcycle'};
 
+  // ---------------- route options: avoid tolls / highways / ferries ----------------
+  /// What to avoid on car and motorbike routes: any of 'toll', 'motorway', 'ferry' (kept on the phone).
+  static Set<String> avoid() => asList(Store.ls('avoid')).map(toS).where(const {'toll', 'motorway', 'ferry'}.contains).toSet();
+  static void setAvoid(Set<String> v) => Store.lsSet('avoid', v.isEmpty ? null : (v.toList()..sort()));
+  static String avoidSig() => (avoid().toList()..sort()).join(',');
+
+  /// OSRM's public car profile can leave out one kind of road at a time (toll, motorway or ferry).
+  static String _osrmExclude(String m) {
+    if (m != 'car' && m != 'moto') return '';
+    final a = avoid();
+    return a.length == 1 ? '&exclude=${a.first}' : '';
+  }
+
+  /// More than one thing to avoid: OSRM can't, so only TomTom / Valhalla routes are used.
+  static bool get _osrmCantAvoid => avoid().length > 1;
+
+  static String _ttAvoid(String tm) {
+    if (tm != 'car' && tm != 'motorcycle') return '';
+    const k = {'toll': 'tollRoads', 'motorway': 'motorways', 'ferry': 'ferries'};
+    return avoid().map((x) => '&avoid=${k[x]}').join();
+  }
+
+  /// Speed limit from an OSRM maxspeed annotation: {speed: 50, unit: "km/h"} / {unknown: true} / {none: true}.
+  static int _maxspeed(dynamic v) {
+    final m = asMap(v);
+    final sp = toD(m['speed']);
+    if (sp <= 0) return 0;
+    return toS(m['unit']).contains('mph') ? (sp * 1.609).round() : sp.round();
+  }
+
+  /// GET an OSRM url with speed-limit annotations; servers that don't know them are asked again without.
+  static Future<Map<String, dynamic>> _osrmGet(String url) async {
+    try {
+      return asMap(await Net.getJson('$url&annotations=maxspeed', ms: 25000));
+    } on HttpErr catch (e) {
+      if (e.code != 400 || e.why.contains('xclude')) rethrow;
+      return asMap(await Net.getJson(url, ms: 25000));
+    }
+  }
+
   static String stepTxt(Map t) {
     final m = asMap(t['maneuver']);
     final y = toS(m['type']), d = toS(m['modifier']), name = toS(t['name']);
@@ -47,8 +87,7 @@ class Routing {
     Object? last;
     for (final base in h) {
       try {
-        final j = asMap(await Net.getJson('$base/route/v1/driving/$c?overview=false&geometries=geojson&steps=true',
-            ms: 25000));
+        final j = await _osrmGet('$base/route/v1/driving/$c?overview=false&geometries=geojson&steps=true${_osrmExclude(m)}');
         final r = asList(j['routes']);
         if (r.isEmpty) throw 'none';
         return asMap(r.first);
@@ -113,7 +152,11 @@ class Routing {
           h: roadHint(ty, prevRoad, road), ln: _lanes(tm)));
       prevRoad = road;
     }
-    return Leg(pts, toD(l['distance']) / 1000, toD(l['duration']) / 60, steps);
+    final leg = Leg(pts, toD(l['distance']) / 1000, toD(l['duration']) / 60, steps);
+    // one maxspeed per road segment, in the same order as the points of the line
+    final ms = asList(asMap(l['annotation'])['maxspeed']);
+    if (ms.isNotEmpty) leg.sl = Leg.slFrom(ms.map(_maxspeed).toList());
+    return leg;
   }
 
   static Future<List<Leg>> osrmLegs(String m, List<LL> p) async {
@@ -157,7 +200,7 @@ class Routing {
     try {
       final loc = pts.map((p) => '${p.a.toStringAsFixed(6)},${p.o.toStringAsFixed(6)}').join(':');
       final j = asMap(await Net.getJson(
-          '${Net.ttBase()}routing/1/calculateRoute/$loc/json?travelMode=${ttm[m]}&traffic=true&routeRepresentation=polyline&instructionsType=text&language=en-GB&${Net.ttQ()}',
+          '${Net.ttBase()}routing/1/calculateRoute/$loc/json?travelMode=${ttm[m]}&traffic=true&routeRepresentation=polyline&instructionsType=text&language=en-GB${_ttAvoid(ttm[m] ?? '')}&${Net.ttQ()}',
           ms: 25000));
       final rs = asList(j['routes']);
       if (rs.isEmpty) throw 'bad';
@@ -194,8 +237,10 @@ class Routing {
   }
 
   static final Map<String, Leg> _lc = {};
-  static String lk(String m, LL a, LL b) =>
-      '$m:${a.a.toStringAsFixed(5)},${a.o.toStringAsFixed(5)}>${b.a.toStringAsFixed(5)},${b.o.toStringAsFixed(5)}';
+  static String lk(String m, LL a, LL b) {
+    final av = (m == 'car' || m == 'moto') ? avoidSig() : '';
+    return '$m${av.isNotEmpty ? '!$av' : ''}:${a.a.toStringAsFixed(5)},${a.o.toStringAsFixed(5)}>${b.a.toStringAsFixed(5)},${b.o.toStringAsFixed(5)}';
+  }
   static Leg? legGet(String k) {
     if (_lc.containsKey(k)) return _lc[k];
     final v = Store.get('r', k);
@@ -259,9 +304,16 @@ class Routing {
   static Future<List<RouteAlt>> ttAlts(Pt a, Pt b, String tm, List<Pt> via) async {
     try {
       final loc = [a, ...via, b].map((q) => '${q.lat.toStringAsFixed(6)},${q.lng.toStringAsFixed(6)}').join(':');
-      final j = asMap(await Net.getJson(
-          '${Net.ttBase()}routing/1/calculateRoute/$loc/json?travelMode=$tm&traffic=true&maxAlternatives=${via.isNotEmpty ? 0 : 2}&computeTravelTimeFor=all&sectionType=traffic&routeRepresentation=polyline&instructionsType=text&language=en-GB&${Net.ttQ()}',
-          ms: 25000));
+      final base =
+          '${Net.ttBase()}routing/1/calculateRoute/$loc/json?travelMode=$tm&traffic=true&maxAlternatives=${via.isNotEmpty ? 0 : 2}&computeTravelTimeFor=all&sectionType=traffic&routeRepresentation=polyline&instructionsType=text&language=en-GB${_ttAvoid(tm)}&${Net.ttQ()}';
+      Map<String, dynamic> j;
+      try {
+        // speed limits along the road come as sections too
+        j = asMap(await Net.getJson('$base&sectionType=speedLimit', ms: 25000));
+      } on HttpErr catch (e) {
+        if (e.code != 400) rethrow;
+        j = asMap(await Net.getJson(base, ms: 25000));
+      }
       final R = asList(j['routes']).map((rv) {
         final r = asMap(rv);
         final pts = <LL>[];
@@ -273,6 +325,14 @@ class Routing {
         final sm = asMap(r['summary']);
         final ins = asList(asMap(r['guidance'])['instructions']);
         final len = toD(sm['lengthInMeters']);
+        final secs = asList(r['sections']).map(asMap).toList();
+        final lim = List<int>.filled(math.max(0, pts.length - 1), 0);
+        for (final x in secs.where((x) => toS(x['sectionType']) == 'SPEED_LIMIT')) {
+          final v = toI(x['maxSpeedLimitInKmh']);
+          for (var i = math.max(0, toI(x['startPointIndex'])); i < math.min(lim.length, toI(x['endPointIndex'])); i++) {
+            lim[i] = v;
+          }
+        }
         return RouteAlt(pts, len / 1000, toD(sm['travelTimeInSeconds']) / 60, _ttSteps(ins, 0, len, false),
             legs: asList(r['legs']).map((l) {
               final q = asMap(asMap(l)['summary']);
@@ -283,11 +343,11 @@ class Routing {
             via: _viaOf(ins, len),
             major: _majorTt(ins, len),
             src: 'tomtom',
-            traffic: asList(r['sections'])
-                .map(asMap)
+            traffic: secs
                 .where((x) => x['sectionType'] == 'TRAFFIC')
                 .map((x) => Tr(toI(x['startPointIndex']), toI(x['endPointIndex']), toI(x['magnitudeOfDelay'])))
-                .toList());
+                .toList())
+          ..sl = Leg.slFrom(lim);
       }).where((r) => r.pts.length > 1).toList();
       if (R.isEmpty) throw 'none';
       return R;
@@ -299,15 +359,25 @@ class Routing {
 
   static RouteAlt joinLegs(List<Leg> ls) {
     final pts = <LL>[], steps = <RStep>[];
+    final sl = <List<int>>[];
     double km = 0, mn = 0;
     for (var i = 0; i < ls.length; i++) {
       final l = ls[i];
+      // this leg's points start at [off] in the joined line (the shared first point is dropped)
+      final off = i > 0 && l.pts.isNotEmpty ? pts.length - 1 : pts.length;
+      // the limit of the leg before doesn't run on into this one
+      if (sl.isNotEmpty && sl.last[1] != 0 && (l.sl.isEmpty || l.sl.first[0] > 0)) sl.add([off, 0]);
+      for (final x in l.sl) {
+        final at = math.max(0, off + x[0]);
+        if (sl.isNotEmpty && sl.last[0] >= at) sl.removeLast();
+        if (sl.isEmpty || sl.last[1] != x[1]) sl.add([at, x[1]]);
+      }
       pts.addAll(i > 0 && l.pts.isNotEmpty ? l.pts.sublist(1) : l.pts);
       km += l.km;
       mn += l.min;
       steps.addAll(l.steps);
     }
-    return RouteAlt(pts, km, mn, steps, legs: ls.map((l) => KmMin(l.km, l.min)).toList());
+    return RouteAlt(pts, km, mn, steps, legs: ls.map((l) => KmMin(l.km, l.min)).toList())..sl = sl;
   }
 
   static Future<List<RouteAlt>> osrmAlts(Pt a, Pt b, List<Pt> via) async {
@@ -315,9 +385,8 @@ class Routing {
     Object? last;
     for (final base in rh['car']!) {
       try {
-        final j = asMap(await Net.getJson(
-            '$base/route/v1/driving/$c?alternatives=${via.isNotEmpty ? 'false' : '3'}&overview=false&geometries=geojson&steps=true',
-            ms: 25000));
+        final j = await _osrmGet(
+            '$base/route/v1/driving/$c?alternatives=${via.isNotEmpty ? 'false' : '3'}&overview=false&geometries=geojson&steps=true${_osrmExclude('car')}');
         final rs = asList(j['routes']);
         if (rs.isEmpty) throw 'none';
         return rs.map((rv) {
@@ -503,7 +572,13 @@ class Routing {
       ],
       'costing': costing,
       'costing_options': {
-        costing: {'use_tracks': .3, 'use_living_streets': .5}
+        costing: {
+          'use_tracks': .3,
+          'use_living_streets': .5,
+          if (avoid().contains('toll')) 'use_tolls': 0,
+          if (avoid().contains('motorway')) 'use_highways': 0,
+          if (avoid().contains('ferry')) 'use_ferry': 0,
+        }
       },
       if (via.isEmpty) 'alternates': 2,
       'directions_options': {'units': 'kilometers', 'language': 'en-US'},
@@ -529,6 +604,7 @@ class Routing {
             return await ttAlts(a, b, tm, via);
           } catch (_) {}
         }
+        if (_osrmCantAvoid) return <RouteAlt>[]; // OSRM can't leave out two kinds of road: Valhalla does it
         return osrmAlts(a, b, via);
       }
 

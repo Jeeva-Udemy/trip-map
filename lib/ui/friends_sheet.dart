@@ -7,6 +7,8 @@ import '../services/friends.dart';
 import '../services/net.dart';
 import '../state/app_state.dart';
 import 'common.dart';
+import 'nav_extras_ui.dart';
+import 'social_ui.dart';
 
 /// 👥 on the map: friends' locations (groups of up to 10, joined with a group ID).
 void openFriends(BuildContext context) {
@@ -125,6 +127,14 @@ class _FriendsSheetState extends State<FriendsSheet> {
               title: const Text('Show friends on the map', style: TextStyle(fontWeight: FontWeight.w700)),
               onChanged: f.setShow,
             ),
+            // a link for anyone (family on WhatsApp), not just the group
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                  onPressed: () => openLiveShare(context),
+                  icon: const Icon(Icons.share_location, size: 18),
+                  label: const Text('🆘 Share live trip by WhatsApp (no app needed)')),
+            ),
             const Divider(),
             if (f.groups.isNotEmpty) ...[
               Wrap(spacing: 8, runSpacing: 6, children: [
@@ -152,6 +162,8 @@ class _FriendsSheetState extends State<FriendsSheet> {
               gap(6),
               if (f.members.isEmpty) mu('Loading…'),
               for (final m in f.members) _member(m),
+              const Divider(),
+              const GroupExtras(), // group trip (votes, who reached which stop), meet-up point, expenses
               gap(6),
               Align(
                 alignment: Alignment.centerLeft,

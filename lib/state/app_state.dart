@@ -13,12 +13,22 @@ import '../core/util.dart';
 import '../services/auth.dart';
 import '../services/autocomplete.dart';
 import '../services/backend.dart';
+import '../services/bg_location.dart';
+import '../services/day_plan.dart';
 import '../services/details.dart';
 import '../services/geocode.dart';
 import '../services/net.dart';
 import '../services/places.dart';
 import '../services/friends.dart';
+import '../services/group_trip.dart';
+import '../services/hazards.dart';
+import '../services/home_widget_svc.dart';
+import '../services/map_extras.dart';
+import '../services/offline_router.dart';
+import '../services/opening_hours.dart';
+import '../services/reviews.dart';
 import '../services/routing.dart';
+import '../services/voice.dart';
 
 part 'trips.dart';
 part 'nav.dart';
@@ -69,6 +79,20 @@ class Trk {
   // the road being followed and how far along it you are (metres) — the part behind you is drawn grey
   Leg? navLeg;
   double navS = 0;
+  // speed limit of the road you are on (km/h, 0 = not known) and whether you are over it
+  int limit = 0;
+  bool over = false;
+  int overN = 0, slowT = 0;
+  // the next reported hazard ahead on the route (speed breaker, pothole, police…) and how far (metres)
+  String hzType = '', hzId = '';
+  double hzIn = 0;
+  // the GPS keeps going in the background (navigation with the screen off)
+  bool bg = false;
+  // a detour while navigating (petrol pump, charger, hotel…): where you were going before it
+  bool detour = false;
+  Place? detourPrev;
+  // the road being followed was worked out on the phone, with no signal
+  bool offline = false;
 }
 
 /// A camera move the map should perform.
@@ -113,6 +137,9 @@ abstract class AppBase extends ChangeNotifier {
     q0Ctrl = TextEditingController();
     qCtrl = TextEditingController();
     AC.trips = () => tr.values;
+    // the place list shows the weather per day and the ratings: draw it again when they arrive
+    Weather.i.addListener(notifyListeners);
+    Reviews.i.addListener(notifyListeners);
   }
 
   // ---- UI hooks (set by the widgets) ----
@@ -858,7 +885,7 @@ abstract class AppBase extends ChangeNotifier {
     final ow = onTheWay(a);
     if (ow.leave != null) tourFrom = Place(n: 'On the way', a: ow.leave!.a, o: ow.leave!.o);
     final lastWay = ow.way.isNotEmpty ? ow.way.last.p : start!;
-    final res = [...ow.way, ...rankFromEntry(ow.rest, lastWay)];
+    final res = [...ow.way, ..._todOrder(rankFromEntry(ow.rest, lastWay), lastWay)];
     if (nd < 2) {
       for (final o in res) {
         o.day = 0;
@@ -875,6 +902,25 @@ abstract class AppBase extends ChangeNotifier {
       // on-the-way places belong to day 1 unless you moved them yourself
       g[(m != null && m < nd) ? m : (wayKeys.contains(res[i].p.key) ? 0 : auto[i])].add(res[i].p);
     }
+    // a place closed on its day ("Closed on Mondays") moves to the nearest day it is open — unless you put it there
+    final f0 = parseYmd(dest!.dFrom);
+    if (f0 != null) {
+      for (var d = 0; d < nd; d++) {
+        for (final p in [...g[d]]) {
+          if (man[p.key] != null || wayKeys.contains(p.key)) continue;
+          final h = OpeningHours.i.of(p);
+          if (h == null || !h.closedOn(f0.add(Duration(days: d)))) continue;
+          for (var k = 1; k < nd; k++) {
+            final c = [d - k, d + k].where((x) => x >= 0 && x < nd && !h.closedOn(f0.add(Duration(days: x)))).toList();
+            if (c.isNotEmpty) {
+              g[d].remove(p);
+              g[c.first].add(p);
+              break;
+            }
+          }
+        }
+      }
+    }
     final out = <Ord>[];
     Place cur = start!;
     for (var d = 0; d < nd; d++) {
@@ -884,7 +930,7 @@ abstract class AppBase extends ChangeNotifier {
         out.add(o);
         cur = o.p;
       }
-      final r = rankFromEntry(g[d].where((p) => !way.any((o) => o.p == p)).toList(), cur);
+      final r = _todOrder(rankFromEntry(g[d].where((p) => !way.any((o) => o.p == p)).toList(), cur), cur);
       for (final o in r) {
         o.day = d;
         out.add(o);
@@ -892,6 +938,85 @@ abstract class AppBase extends ChangeNotifier {
       if (r.isNotEmpty) cur = r.last.p;
     }
     order = out;
+  }
+
+  /// Places best seen early (sunrise, morning only) first in the day, sunset / night ones last.
+  /// The straight-line legs are measured again from [from] in the new order.
+  static List<Ord> _todOrder(List<Ord> r, Place from) {
+    if (r.length < 2 || r.every((o) => DayPlan.todRank(o.p) == 1)) return r;
+    final s = [
+      for (var k = 0; k <= 2; k++) ...r.where((o) => DayPlan.todRank(o.p) == k),
+    ];
+    final out = <Ord>[];
+    var cur = from;
+    for (final o in s) {
+      out.add(Ord(o.p, hav(cur.a, cur.o, o.p.a, o.p.o), o.day));
+      cur = o.p;
+    }
+    return out;
+  }
+
+  static const _wdNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+  /// Time-aware day plan: when you arrive at and leave each place (drive + time there), starting each day at
+  /// [DayPlan.startMin]; waits for opening time, warns about closed days, and puts sunrise / sunset spots at
+  /// the right time of day. One entry per place in [order].
+  List<Slot?> timePlan() {
+    final out = List<Slot?>.filled(order.length, null);
+    final d0 = dest;
+    if (d0 == null || order.isEmpty || start == null) return out;
+    final f0 = parseYmd(d0.dFrom) ?? DateTime.now();
+    var day = -1, t = 0, first = false;
+    for (var i = 0; i < order.length; i++) {
+      final o = order[i];
+      if (o.day != day) {
+        day = o.day;
+        t = DayPlan.startMin;
+        first = true;
+        if (day == 0 && d0.from != null && route != null && route!.pts.length > 1) {
+          // the drive from home to where the tour starts
+          final full = hav(d0.from!.lat, d0.from!.lng, d0.lat, d0.lng), part = hav(d0.from!.lat, d0.from!.lng, tour0.a, tour0.o);
+          if (full > 3) t += (route!.min * (part / full).clamp(0.0, 1.0)).round();
+        }
+      }
+      final l = tour != null && i < tour!.legs.length ? tour!.legs[i] : null;
+      final drive = (l != null && !l.straight ? l.min : o.leg * 1.4 / 30 * 60).round();
+      final date = f0.add(Duration(days: day));
+      final sun = DayPlan.sun(date, o.p.a, o.p.o);
+      final rank = DayPlan.todRank(o.p);
+      // a sunrise spot first thing in the day: leave early enough to be there at sunrise
+      if (first && rank == 0 && sun != null && t + drive > sun.$1 + 20) t = math.max(sun.$1 - 20 - drive, 4 * 60);
+      t += drive;
+      var warn = '';
+      var bad = false;
+      if (rank == 2 && sun != null && t < sun.$2 - 60) {
+        t = sun.$2 - 50; // a sunset point: be there before sunset
+        warn = 'Sunset ${DayPlan.clock(sun.$2)}';
+      }
+      final hr = OpeningHours.i.of(o.p)?.on(date);
+      if (hr != null && hr.isEmpty) {
+        warn = 'Closed on ${_wdNames[date.weekday - 1]}s';
+        bad = true;
+      } else if (hr != null) {
+        final open = hr.where((x) => t < x.$2).toList();
+        if (open.isEmpty) {
+          warn = 'Closes at ${Hours.hhmm(hr.last.$2)}';
+          bad = true;
+        } else if (t < open.first.$1) {
+          if (open.first.$1 - t <= 90) t = open.first.$1; // wait for it to open
+          warn = 'Opens at ${Hours.hhmm(open.first.$1)}';
+        }
+      }
+      final arrive = t, leave = t + dwell(o.p);
+      if (warn.isEmpty && sun != null) {
+        if (rank == 0 && arrive > sun.$1 + 150) warn = 'Best early (sunrise ${DayPlan.clock(sun.$1)})';
+        if (rank == 1 && DayPlan.outdoor(o.p) && leave > sun.$2 + 30) warn = 'After dark (sunset ${DayPlan.clock(sun.$2)})';
+      }
+      out[i] = Slot(arrive, leave, warn, bad);
+      t = leave;
+      first = false;
+    }
+    return out;
   }
 
   ({int n, int v, double min, double drive}) dayStats(int d) {
@@ -1019,7 +1144,24 @@ abstract class AppBase extends ChangeNotifier {
       tour = null;
       buildTour();
     }
+    if (!navOn) _widgetIdle();
     notifyListeners();
+  }
+
+  /// The home-screen widget when not navigating: the next place of the open trip.
+  void _widgetIdle() {
+    final d = dest;
+    if (d == null) {
+      NextStopWidget.update('Tour Guide', 'Open a trip to see your next stop', force: true);
+      return;
+    }
+    final n = nextIdx();
+    if (n < 0) {
+      NextStopWidget.update(d.titleText, order.isEmpty ? 'Tap to open your trip' : 'All places visited 🎉', force: true);
+      return;
+    }
+    final left = order.where((o) => !isV(o.p)).length;
+    NextStopWidget.update('Next stop: ${order[n].p.n}', '${d.titleText} · $left of ${order.length} places left', force: true);
   }
 
   /// Text under the search bar (same as the web app's message line).

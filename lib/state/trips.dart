@@ -22,6 +22,11 @@ mixin TripsM on AppBase {
     render();
     loadFeesFor(d);
     stopsFromTrip(d);
+    // opening hours (closed days are planned around) and ratings of the places
+    OpeningHours.i.loadFor(d.lat, d.lng, radius / 1000 + 5, d.places).then((_) {
+      if (dest == d) render();
+    });
+    Reviews.i.loadNear(d.lat, d.lng);
   }
 
   // ---- local storage of trips (per Google account; "guest" when not signed in) ----

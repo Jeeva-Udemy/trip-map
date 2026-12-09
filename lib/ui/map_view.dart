@@ -12,6 +12,7 @@ import '../core/models.dart';
 import '../core/store.dart';
 import '../core/util.dart';
 import '../services/friends.dart';
+import '../services/map_extras.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
 import '../state/app_state.dart';
@@ -60,6 +61,7 @@ class TgMapState extends State<TgMap> {
     style = _created = MapStyle.build(light: TG.light);
     app.addListener(_changed);
     Friends.i.addListener(_changed);
+    MapExtras.i.addListener(_changed);
     app.camReq.addListener(_cam);
     Net.ttChanged.addListener(_restyle);
     Net.onlineChanges.addListener(_restyle);
@@ -69,6 +71,7 @@ class TgMapState extends State<TgMap> {
   void dispose() {
     app.removeListener(_changed);
     Friends.i.removeListener(_changed);
+    MapExtras.i.removeListener(_changed);
     app.camReq.removeListener(_cam);
     Net.ttChanged.removeListener(_restyle);
     Net.onlineChanges.removeListener(_restyle);
@@ -526,6 +529,18 @@ class TgMapState extends State<TgMap> {
         }));
       }
     }
+    // extra markers: hazards, petrol pumps, hotels / food, the meet-up point, diary photos
+    for (final x in MapExtras.i.all) {
+      pts.add(_pt(x.p, {
+        'r': 10,
+        'c': x.color,
+        'sw': 2,
+        'num': x.letter,
+        if (x.label.isNotEmpty && zoom >= 11) 'lbl': x.label.length > 28 ? '${x.label.substring(0, 27)}…' : x.label,
+        'z': 25,
+        if (x.kind.isNotEmpty) 'kind': x.kind,
+      }));
+    }
     final pin = a.pinPt;
     if (pin != null) {
       if (pin.acc > 0) {
@@ -685,11 +700,17 @@ class TgMapState extends State<TgMap> {
       final f = await m.queryRenderedFeaturesInRect(
           Rect.fromCenter(center: Offset(pt.x, pt.y), width: 36, height: 36), ['s-bub', 'c-main', 'l-solid'], null);
       int? alt, place;
+      String? extra;
       for (final x in f) {
         final p = asMap(asMap(x)['properties']);
         final kind = toS(p['kind']);
         if ((kind == 'bub' || kind == 'alt') && alt == null) alt = toI(p['k']);
         if (kind == 'place' && place == null) place = toI(p['i']);
+        if (kind.contains(':') && extra == null) extra = kind;
+      }
+      if (extra != null && MapExtras.onTap != null) {
+        MapExtras.onTap!(extra);
+        return;
       }
       if (alt != null && a.route != null && alt != a.route!.sel) {
         a.clearPick();
@@ -784,7 +805,7 @@ class TgMapState extends State<TgMap> {
         featureTapsTriggersMapClick: true,
         compassEnabled: true,
         rotateGesturesEnabled: true,
-        tiltGesturesEnabled: false,
+        tiltGesturesEnabled: MapStyle.terrain(), // two-finger tilt to see the hills
         attributionButtonPosition: AttributionButtonPosition.bottomLeft,
         onMapCreated: (ctl) {
           c = ctl;

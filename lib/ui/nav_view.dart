@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../core/util.dart';
+import '../services/hazards.dart';
+import '../services/live_share.dart';
+import '../services/voice.dart';
 import 'common.dart';
+import 'nav_extras_ui.dart';
 
 /// Full-screen live navigation drawn over the map (like Google Maps):
 /// next turn at the top, time / distance / arrival at the bottom, ✕ to go back to the map.
@@ -51,6 +55,21 @@ class NavOverlay extends StatelessWidget {
       ],
     ]);
   }
+
+  static Widget _btn(IconData ic, String tip, VoidCallback f, {Color? color, VoidCallback? long}) => Material(
+        color: TG.card,
+        shape: const CircleBorder(),
+        elevation: 6,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: f,
+          onLongPress: long,
+          child: Tooltip(
+            message: tip,
+            child: Padding(padding: const EdgeInsets.all(11), child: Icon(ic, color: color ?? TG.tx, size: 24)),
+          ),
+        ),
+      );
 
   String _clock(DateTime t) {
     final h = t.hour % 12 == 0 ? 12 : t.hour % 12;
@@ -115,29 +134,123 @@ class NavOverlay extends StatelessWidget {
                                 ),
                             ]),
                           ),
+                        if (t.offline)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text('📴 Route worked out offline, on the roads saved on your phone',
+                                style: TextStyle(color: Colors.white.withValues(alpha: .85), fontSize: 12.5)),
+                          ),
                       ]),
                     ),
                   ]),
           ),
         ),
       ),
+      // ---- a reported hazard ahead (speed breaker, pothole, police…) ----
+      if (!waiting && t.hzType.isNotEmpty)
+        Positioned(
+          left: 10,
+          right: 10,
+          top: top + 132 + (t.navHint.isNotEmpty || t.navLanes.isNotEmpty ? 60 : 0),
+          child: Material(
+            color: const Color(0xFFFFF3E0),
+            elevation: 6,
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => openHazardVote(context, t.hzId),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Row(children: [
+                  Text((Hazards.kinds[t.hzType] ?? Hazards.kinds['other']!).$1, style: const TextStyle(fontSize: 22)),
+                  gap(10),
+                  Expanded(
+                      child: Text('${(Hazards.kinds[t.hzType] ?? Hazards.kinds['other']!).$2} in ${dist(t.hzIn)}',
+                          style: const TextStyle(color: Color(0xFF8A4B00), fontWeight: FontWeight.w800, fontSize: 16))),
+                  const Text('reported', style: TextStyle(color: Color(0xFF8A4B00), fontSize: 12)),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      // ---- a detour (petrol pump, charger…): back to the trip ----
+      if (t.detour && !waiting)
+        Positioned(
+          left: 12,
+          bottom: 100,
+          child: SafeArea(
+            top: false,
+            child: ActionChip(
+              avatar: const Icon(Icons.undo, size: 18),
+              label: const Text('Resume trip'),
+              onPressed: a.endDetour,
+            ),
+          ),
+        ),
+      // ---- voice, report, fuel, share live (right side) ----
+      Positioned(
+        right: 12,
+        bottom: 150,
+        child: Column(children: [
+          ListenableBuilder(
+            listenable: Voice.i,
+            builder: (_, __) => _btn(Voice.i.on ? Icons.volume_up : Icons.volume_off, Voice.i.on ? 'Mute directions' : 'Speak directions',
+                () {
+              Voice.i.on = !Voice.i.on;
+              a.toast(Voice.i.on ? '🔊 Spoken directions on' : '🔇 Spoken directions off');
+            }, long: () => openNavSettings(context)),
+          ),
+          gap(10),
+          _btn(Icons.report_outlined, 'Report a speed breaker, pothole, police…', () => openReportHazard(context), color: TG.warn),
+          gap(10),
+          _btn(Icons.local_gas_station_outlined, 'Petrol pumps & EV chargers ahead', () => openFuelStops(context)),
+          gap(10),
+          ListenableBuilder(
+            listenable: LiveShare.i,
+            builder: (_, __) => _btn(Icons.share_location, LiveShare.i.on ? 'Sharing your live trip' : 'Share live trip (SOS)',
+                () => openLiveShare(context),
+                color: LiveShare.i.on ? TG.bad : null),
+          ),
+        ]),
+      ),
       // ---- speed + re-centre (bottom left) ----
       Positioned(
         left: 12,
         bottom: 150,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (t.spd > 1)
-            Container(
-              width: 62,
-              height: 62,
-              margin: const EdgeInsets.only(bottom: 10),
-              decoration: BoxDecoration(
-                  color: TG.card, shape: BoxShape.circle, border: Border.all(color: TG.bd, width: 2), boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black38)]),
-              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Text('${(t.spd * 3.6).round()}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, height: 1)),
-                mu('km/h', size: 10),
-              ]),
-            ),
+          if (t.spd > 1 || t.limit > 0)
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              if (t.spd > 1)
+                Container(
+                  width: 62,
+                  height: 62,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                      color: t.over ? TG.bad : TG.card,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: t.over ? TG.bad : TG.bd, width: 2),
+                      boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black38)]),
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    Text('${(t.spd * 3.6).round()}',
+                        style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, height: 1, color: t.over ? Colors.white : null)),
+                    Text('km/h', style: TextStyle(fontSize: 10, color: t.over ? Colors.white : TG.mu)),
+                  ]),
+                ),
+              // the speed limit, like a road sign
+              if (t.limit > 0)
+                Container(
+                  width: 50,
+                  height: 50,
+                  margin: const EdgeInsets.only(left: 8, bottom: 10),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: const Color(0xFFD93025), width: 5),
+                      boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black38)]),
+                  child: Text('${t.limit}', style: const TextStyle(color: Colors.black, fontSize: 17, fontWeight: FontWeight.w900)),
+                ),
+            ]),
           if (!t.follow && !waiting)
             FilledButton.icon(
               style: FilledButton.styleFrom(backgroundColor: TG.card, foregroundColor: TG.rt, elevation: 6),
@@ -186,6 +299,16 @@ class NavOverlay extends StatelessWidget {
                             Text('to ${t.navTo}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: TG.mu, fontSize: 13)),
                         ]),
                 ),
+                Material(
+                  color: TG.soft,
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    tooltip: 'Voice & navigation settings',
+                    onPressed: () => openNavSettings(context),
+                    icon: Icon(Icons.tune, color: TG.tx),
+                  ),
+                ),
+                gap(6),
                 Material(
                   color: TG.soft,
                   shape: const CircleBorder(),

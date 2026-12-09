@@ -40,6 +40,28 @@ Everything is built by GitHub Actions — nothing to install on your laptop.
 - Admin (admins only): pending / approved / rejected requests with edit + approve / reject / delete,
   live places hide / show, place database (add a whole area, search, hide / show), support inbox with replies
 
+## New features (December 2026)
+**Navigation** — spoken turn-by-turn in English / Tamil / Hindi (1 km, 300 m, at the turn; 🔊 on the navigation
+screen, long-press for settings) · navigation keeps running with the screen off (Android foreground service,
+iOS background location) · speed and speed-limit sign with an over-limit warning (OSRM maxspeed / TomTom) ·
+Waze-style hazard reports (speed breaker, pothole, police, accident, water) with a warning ~300 m before ·
+avoid tolls / highways / ferries · petrol, CNG and EV chargers within 2 km of the road (tap Go for a detour) ·
+"Next stop" widget on the Android home screen.
+**Trip planning** — opening hours (OpenStreetMap) with closed days planned around · arrive / leave times per place,
+sunrise and sunset spots at the right time (⋯ → day start time) · 💰 budget (fuel, fees, food, stay, tolls, split per
+person) · 🏨 stay / 🍽 eat near each night's last stop · weather and rain warnings per day (Open-Meteo) ·
+ready-made trips curated by admins.
+**Social** — group trips (share a trip with a 👥 group, vote 👍 / 👎, see who reached which stop) · 🆘 live trip link
+for WhatsApp (no app needed, ends with the trip) · meet-up point · group expense split.
+**Content** — 1–5 star reviews (Admin → ⭐ Reviews) that also rank the planner's results · 📷 photo diary pinned by the
+photos' GPS, used as stops in the trip video · contributor points and badges · audio guide (🔊 Listen) ·
+search in Tamil / Hindi (re-run the "Offline place files" workflow once to add the other-language names).
+**Offline & maps** — re-routing with no signal on the roads saved around the route (saved with "⬇ Save offline" and
+when navigation starts) · 🗺️ Download regions (whole states: map + place search) · elevation profile under the
+routes · ⛰️ hills (shaded relief on phones, 3D terrain in the browser).
+Not done: Android Auto / CarPlay — they need native car-screen code and Google / Apple approval (CarPlay navigation
+needs an Apple entitlement); the iOS home-screen widget needs a WidgetKit extension target in Xcode.
+
 ## One-time setup
 
 ### 1. Repository
@@ -110,7 +132,11 @@ If the **Check code** step shows errors, copy them from the log and send them to
 - `lib/services/trip_video.dart` – draws the trip video frames; `video_sink*.dart` – MP4 encoding (phone / web)
 - `tool/setup_platforms.sh` – creates android/ios/web folders in CI and adds permissions
 - `tool/web/trip_video.js` – web video encoder (WebCodecs + mp4-muxer), copied into `web/` by the setup script
-- `neon/` – backend: `functions/api.ts` (API), `neon.ts` (config), `sql/` (tables), `scripts/` (migrate / import), `data/` (CSV to import)
+- `neon/` – backend: `functions/api.ts` (API), `neon.ts` (config), `sql/` (tables), `scripts/` (migrate / import), `data/` (CSV to import);
+  `sql/005_features.sql` – hazards, ready-made trips, group trips / votes / expenses, live links, reviews
+- `lib/services/voice.dart` (spoken directions, audio guide), `hazards.dart`, `offline_router.dart`, `bg_location.dart`,
+  `opening_hours.dart`, `day_plan.dart` (time plan, sun, weather), `budget.dart`, `templates.dart`, `group_trip.dart`,
+  `live_share.dart`, `reviews.dart`, `photo_diary.dart`, `elevation.dart`, `home_widget_svc.dart`, `map_extras.dart`
 - `tool/places/build_places.py` + `.github/workflows/places.yml` – monthly offline place files (Overture Maps);
   `lib/services/place_files.dart` – on-phone place search; `picks.dart` – learning from what users pick
 - `backend/Code.gs` – the old Apps Script backend, commented out (reference only)

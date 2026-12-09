@@ -324,6 +324,89 @@ async function picks(q0: string, lat: number, lng: number) {
   return { ok: true, picks: rows };
 }
 
+// ---------------------------------------------------------------- road hazards (Waze-style reports)
+const HAZARDS: Record<string, number> = { // type → how long a report lasts (hours)
+  breaker: 24 * 180, pothole: 24 * 30, police: 2, accident: 3, flood: 12, other: 24,
+};
+async function hazardsNear(lat: number, lng: number, r: number) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw 'Bad location.';
+  const km = Math.min(150, Math.max(1, r / 1000)), dLat = km / 111, dLng = km / (111 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+  const { rows } = await q(`select id, type, lat, lng, heading as h, ups, downs, (extract(epoch from created) * 1000)::bigint as t
+      from hazards where expires > now() and not (downs >= 3 and downs > ups)
+        and lat between $1 and $2 and lng between $3 and $4
+      order by created desc limit 800`, [lat - dLat, lat + dLat, lng - dLng, lng + dLng]);
+  return { ok: true, hazards: rows.map((x) => ({ ...x, t: Number(x.t) })) };
+}
+
+// ---------------------------------------------------------------- groups: shared trip, votes, arrivals, expenses
+async function needMember(code: string, email: string) {
+  if (!(await q('select 1 from friend_members where code=$1 and email=$2', [code, email])).rowCount) throw 'You are not in this group.';
+}
+
+// ---------------------------------------------------------------- ratings & reviews
+const revKey = (n: string, lat: number, lng: number) => String(n).toLowerCase().trim() + '@' + (+lat).toFixed(3) + ',' + (+lng).toFixed(3);
+async function reviewsOf(n: string, lat: number, lng: number) {
+  const k = revKey(n, lat, lng);
+  const { rows } = await q(`select stars, text, uname, (extract(epoch from created) * 1000)::bigint as t from reviews
+      where pkey=$1 and status='approved' order by created desc limit 50`, [k]);
+  const cnt = rows.length, avg = cnt ? rows.reduce((s, r) => s + r.stars, 0) / cnt : 0;
+  return { ok: true, avg: Math.round(avg * 10) / 10, count: cnt, reviews: rows.map((r) => ({ ...r, t: Number(r.t) })) };
+}
+async function ratingsNear(lat: number, lng: number, r: number) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw 'Bad location.';
+  const km = Math.min(100, Math.max(1, r / 1000)), dLat = km / 111, dLng = km / (111 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+  const { rows } = await q(`select pkey as k, min(name) as n, avg(lat) as a, avg(lng) as o, round(avg(stars)::numeric, 1)::float as avg, count(*)::int as count
+      from reviews where status='approved' and lat between $1 and $2 and lng between $3 and $4
+      group by pkey limit 1000`, [lat - dLat, lat + dLat, lng - dLng, lng + dLng]);
+  return { ok: true, ratings: rows };
+}
+
+// ---------------------------------------------------------------- contributor points
+const BADGES: [number, string][] = [[400, '🏆 Legend'], [150, '🧭 Pathfinder'], [60, '🗺️ Guide'], [20, '🎒 Explorer'], [0, '🌱 Newcomer']];
+const badgeOf = (p: number) => (BADGES.find((b) => p >= b[0]) || BADGES[BADGES.length - 1])[1];
+const POINTS_SQL = `with r as (
+    select email,
+      count(*) filter (where coalesce(kind, 'place') = 'place')::int as places,
+      count(*) filter (where kind = 'fee')::int as fees,
+      count(*) filter (where kind = 'time')::int as times,
+      coalesce(sum(jsonb_array_length(coalesce(media, '[]'::jsonb))) filter (where coalesce(kind, 'place') = 'place'), 0)::int as photos
+    from requests where status = 'approved' group by email),
+  v as (select email, count(*)::int as reviews from reviews where status = 'approved' group by email)
+  select coalesce(r.email, v.email) as email, coalesce(places, 0) as places, coalesce(fees, 0) as fees, coalesce(times, 0) as times,
+    coalesce(photos, 0) as photos, coalesce(reviews, 0) as reviews,
+    coalesce(places, 0) * 10 + coalesce(photos, 0) * 2 + coalesce(fees, 0) * 3 + coalesce(times, 0) * 3 + coalesce(reviews, 0) * 2 as points
+  from r full outer join v on v.email = r.email`;
+const maskEmail = (e: string) => { const [a, d] = String(e).split('@'); return (a || '').slice(0, 3) + '…' + (d ? '@' + d.split('.')[0] : ''); };
+
+// ---------------------------------------------------------------- live trip sharing page (no sign-in needed)
+function livePage(token: string) {
+  const t = JSON.stringify(token);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live trip · Tour Guide</title>
+<link href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>html,body{margin:0;height:100%;font-family:system-ui,sans-serif}#m{position:absolute;inset:0}
+#c{position:absolute;left:10px;right:10px;bottom:16px;background:#fff;border-radius:16px;padding:14px 16px;box-shadow:0 4px 18px #0004}
+#c b{font-size:17px}#s{color:#5d6a61;font-size:14px;margin-top:4px}</style></head><body><div id="m"></div>
+<div id="c"><b id="n">Loading…</b><div id="s"></div></div>
+<script>
+const T=${t};const map=new maplibregl.Map({container:'m',style:'https://tiles.openfreemap.org/styles/liberty',center:[79,22.5],zoom:4});
+let me=null,dst=null,first=true;
+function ago(ms){const s=Math.round((Date.now()-ms)/1000);return s<60?'just now':s<3600?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago'}
+async function tick(){try{const r=await fetch(new URL('../?action=live&t='+encodeURIComponent(T),location.href));const j=await r.json();
+if(!j.ok){document.getElementById('n').textContent='This link is not valid';return}
+const nm=j.name||'Your friend';
+if(j.ended){document.getElementById('n').textContent=nm+' stopped sharing';document.getElementById('s').textContent='The live trip has ended.';return}
+document.getElementById('n').textContent=nm+(j.dest?' → '+j.dest:'');
+document.getElementById('s').textContent=(j.at?'Updated '+ago(j.at):'Waiting for the first location…')+(j.eta?' · about '+Math.round(j.eta)+' min to go':'')+(j.spd>1?' · '+Math.round(j.spd*3.6)+' km/h':'');
+if(j.lat!=null){const p=[j.lng,j.lat];if(!me){me=new maplibregl.Marker({color:'#1a73e8'}).setLngLat(p).addTo(map)}else me.setLngLat(p)}
+if(j.dlat!=null&&!dst){dst=new maplibregl.Marker({color:'#d93025'}).setLngLat([j.dlng,j.dlat]).addTo(map)}
+if(first&&j.lat!=null){first=false;const b=new maplibregl.LngLatBounds([j.lng,j.lat],[j.lng,j.lat]);if(j.dlat!=null)b.extend([j.dlng,j.dlat]);map.fitBounds(b,{padding:70,maxZoom:15})}
+}catch(e){}setTimeout(tick,15000)}
+tick();
+</script></body></html>`;
+}
+
 // ---------------------------------------------------------------- POST actions
 async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
   const u = await who(b.token);
@@ -664,6 +747,209 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
         [email, on, u.email, str(b.note, 200)]);
       return { ok: true };
     }
+
+    // ------------------------------------------------ road hazards
+    case 'hzAdd': { // one tap while navigating: speed breaker / pothole / police / accident / flood
+      const type = Object.keys(HAZARDS).includes(String(b.type)) ? String(b.type) : 'other';
+      const lat = num(b.lat), lng = num(b.lng), h = num(b.h);
+      if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw 'Bad location.';
+      const n = (await q(`select count(*)::int as n from hazards where email=$1 and created > now() - interval '1 hour'`, [u.email])).rows[0].n;
+      if (n >= 30) throw 'Too many reports in an hour. Thanks for helping — try again later.';
+      // the same thing reported again close by: count it as a confirmation
+      const d = 0.0006; // ~60 m
+      const same = (await q(`select id from hazards where type=$1 and expires > now() and abs(lat-$2) < $4 and abs(lng-$3) < $4 limit 1`,
+        [type, lat, lng, d])).rows[0];
+      if (same) {
+        await q(`update hazards set ups = ups + case when $2 = any(voters) or email=$2 then 0 else 1 end,
+            voters = case when $2 = any(voters) then voters else (voters || $2)[1:100] end,
+            expires = greatest(expires, now() + make_interval(hours => $3)) where id=$1`, [same.id, u.email, HAZARDS[type]]);
+        return { ok: true, id: same.id, merged: true };
+      }
+      const id = newId('H');
+      await q(`insert into hazards (id, type, lat, lng, heading, email, expires) values ($1,$2,$3,$4,$5,$6, now() + make_interval(hours => $7))`,
+        [id, type, lat, lng, Number.isFinite(h) ? h : null, u.email, HAZARDS[type]]);
+      return { ok: true, id };
+    }
+
+    case 'hzVote': { // "still there" / "not there any more"
+      const id = str(b.id, 40), up = !!b.up;
+      const r = await q(`update hazards set ${up ? 'ups = ups + 1' : 'downs = downs + 1'}, voters = (voters || $2)[1:100]
+          where id=$1 and not ($2 = any(voters)) and email <> $2`, [id, u.email]);
+      if (!up) await q(`update hazards set expires = now() where id=$1 and downs >= 3 and downs > ups`, [id]);
+      return { ok: true, counted: !!r.rowCount };
+    }
+
+    // ------------------------------------------------ trip templates (admin-curated)
+    case 'tplSave': {
+      needAdmin(u);
+      const t = b.trip;
+      if (!t || typeof t !== 'object' || !Array.isArray(t.places) || !t.places.length) throw 'The trip has no places.';
+      const txt = JSON.stringify(t);
+      if (txt.length > 400000) throw 'The trip is too big for a template.';
+      const id = str(b.id, 40) || newId('TP');
+      await q(`insert into trip_templates (id, title, dest, lat, lng, days, about, trip, by_email) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        on conflict (id) do update set title=$2, dest=$3, lat=$4, lng=$5, days=$6, about=$7, trip=$8, active=true`,
+      [id, str(b.title, 80) || str(t.name, 80), str(t.name, 80), num(t.lat), num(t.lng), Math.min(14, Math.max(1, Math.round(num(b.days)) || 1)),
+        str(b.about, 300), txt, u.email]);
+      return { ok: true, id };
+    }
+
+    case 'tplDel': {
+      needAdmin(u);
+      await q('update trip_templates set active=false where id=$1', [str(b.id, 40)]);
+      return { ok: true };
+    }
+
+    // ------------------------------------------------ group trips
+    case 'gtGet': { // the group's shared trip, votes and who reached which stop
+      const code = str(b.code, 12);
+      await needMember(code, u.email);
+      const t = (await q('select trip_id, trip, by_email, (extract(epoch from updated) * 1000)::bigint as t from group_trips where code=$1', [code])).rows[0];
+      const votes = (await q(`select place, sum(case when vote > 0 then 1 else 0 end)::int as up, sum(case when vote < 0 then 1 else 0 end)::int as down,
+          max(case when email = $2 then vote else 0 end)::int as mine from group_votes where code=$1 group by place`, [code, u.email])).rows;
+      const reached = (await q(`select place, email, name, (extract(epoch from at) * 1000)::bigint as at from group_reached where code=$1 order by at`, [code])).rows
+        .map((r) => ({ ...r, at: Number(r.at) }));
+      return { ok: true, trip: t ? t.trip : null, tripId: t?.trip_id || '', by: t?.by_email || '', t: t ? Number(t.t) : 0, votes, reached };
+    }
+
+    case 'gtSet': { // share my trip with the group (replaces the group's trip)
+      const code = str(b.code, 12);
+      await needMember(code, u.email);
+      const t = b.trip;
+      if (!t || typeof t !== 'object' || !Array.isArray(t.places)) throw 'Bad trip.';
+      const txt = JSON.stringify(t);
+      if (txt.length > 400000) throw 'The trip is too big to share.';
+      await q(`insert into group_trips (code, trip_id, trip, by_email, updated) values ($1,$2,$3,$4,now())
+        on conflict (code) do update set trip_id=$2, trip=$3, by_email=$4, updated=now()`, [code, str(t.id, 40), txt, u.email]);
+      if (b.fresh) {
+        await q('delete from group_votes where code=$1', [code]);
+        await q('delete from group_reached where code=$1', [code]);
+      }
+      return { ok: true };
+    }
+
+    case 'gtClear': {
+      const code = str(b.code, 12);
+      await needMember(code, u.email);
+      await q('delete from group_trips where code=$1', [code]);
+      await q('delete from group_votes where code=$1', [code]);
+      await q('delete from group_reached where code=$1', [code]);
+      return { ok: true };
+    }
+
+    case 'gtVote': {
+      const code = str(b.code, 12), place = str(b.place, 200), v = Math.sign(num(b.vote)) || 0;
+      await needMember(code, u.email);
+      if (!place) throw 'Bad place.';
+      if (!v) await q('delete from group_votes where code=$1 and place=$2 and email=$3', [code, place, u.email]);
+      else await q(`insert into group_votes (code, place, email, vote) values ($1,$2,$3,$4)
+        on conflict (code, place, email) do update set vote=$4`, [code, place, u.email, v]);
+      return { ok: true };
+    }
+
+    case 'gtReach': { // I reached this stop
+      const code = str(b.code, 12), place = str(b.place, 200);
+      await needMember(code, u.email);
+      if (!place) throw 'Bad place.';
+      await q(`insert into group_reached (code, place, email, name) values ($1,$2,$3,
+          coalesce((select name from friend_members where code=$1 and email=$3), ''))
+        on conflict (code, place, email) do nothing`, [code, place, u.email]);
+      return { ok: true };
+    }
+
+    case 'exList': {
+      const code = str(b.code, 12);
+      await needMember(code, u.email);
+      const ex = (await q(`select id, email, name, amount::float as amount, note, (extract(epoch from created) * 1000)::bigint as t
+          from group_expenses where code=$1 order by created desc limit 500`, [code])).rows.map((r) => ({ ...r, t: Number(r.t) }));
+      const members = (await q('select email, name from friend_members where code=$1 order by joined', [code])).rows;
+      return { ok: true, expenses: ex, members };
+    }
+
+    case 'exAdd': {
+      const code = str(b.code, 12), amt = Math.round(num(b.amount) * 100) / 100;
+      await needMember(code, u.email);
+      if (!(amt > 0 && amt < 1e7)) throw 'Enter an amount.';
+      const id = newId('E');
+      await q(`insert into group_expenses (id, code, email, name, amount, note) values ($1,$2,$3,
+          coalesce((select name from friend_members where code=$2 and email=$3), ''),$4,$5)`, [id, code, u.email, amt, str(b.note, 120)]);
+      return { ok: true, id };
+    }
+
+    case 'exDel': {
+      const code = str(b.code, 12);
+      await needMember(code, u.email);
+      const r = await q('delete from group_expenses where id=$1 and code=$2 and email=$3', [str(b.id, 40), code, u.email]);
+      if (!r.rowCount) throw 'You can delete only what you added.';
+      return { ok: true };
+    }
+
+    // ------------------------------------------------ live trip sharing (SOS link)
+    case 'lsStart': {
+      const hours = Math.round(Math.min(24 * 14, Math.max(1, num(b.hours) || 24)));
+      await q('update live_shares set active=false where email=$1 and active', [u.email]);
+      const token = (randomUUID() + randomUUID()).replace(/-/g, '');
+      const dlat = num(b.dlat), dlng = num(b.dlng);
+      await q(`insert into live_shares (token, email, name, dest, dlat, dlng, expires) values ($1,$2,$3,$4,$5,$6, now() + make_interval(hours => $7))`,
+        [token, u.email, str(b.name, 80), str(b.dest, 120), Number.isFinite(dlat) ? dlat : null, Number.isFinite(dlng) ? dlng : null, hours]);
+      return { ok: true, token };
+    }
+
+    case 'lsPut': {
+      const lat = num(b.lat), lng = num(b.lng), h = num(b.h), spd = num(b.spd), eta = num(b.eta);
+      if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw 'Bad location.';
+      const r = await q(`update live_shares set lat=$3, lng=$4, heading=$5, speed=$6, eta_min=$7, at=now()
+          where token=$1 and email=$2 and active and expires > now()`,
+        [str(b.token, 80), u.email, lat, lng, Number.isFinite(h) ? h : null, Number.isFinite(spd) ? spd : null, Number.isFinite(eta) ? eta : null]);
+      return { ok: true, live: !!r.rowCount };
+    }
+
+    case 'lsStop': {
+      await q('update live_shares set active=false where token=$1 and email=$2', [str(b.token, 80), u.email]);
+      return { ok: true };
+    }
+
+    // ------------------------------------------------ ratings & reviews
+    case 'rvAdd': {
+      const n = str(b.name, 120).trim(), lat = num(b.lat), lng = num(b.lng), stars = Math.round(num(b.stars));
+      if (!n || !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw 'Place details are missing.';
+      if (!(stars >= 1 && stars <= 5)) throw 'Choose 1 to 5 stars.';
+      const k = revKey(n, lat, lng);
+      await q(`insert into reviews (id, pkey, name, lat, lng, email, uname, stars, text) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        on conflict (pkey, email) do update set stars=$8, text=$9, uname=$7, status='pending', created=now(), reviewed_by=null, reviewed_at=null`,
+      [newId('V'), k, n, lat, lng, u.email, str(b.uname, 60), stars, str(b.text, 300)]);
+      return { ok: true };
+    }
+
+    case 'rvMine': {
+      const n = str(b.name, 120), lat = num(b.lat), lng = num(b.lng);
+      const r = (await q('select stars, text, status from reviews where pkey=$1 and email=$2', [revKey(n, lat, lng), u.email])).rows[0];
+      return { ok: true, review: r || null };
+    }
+
+    case 'rvList': {
+      needAdmin(u);
+      const st = ['pending', 'approved', 'rejected'].includes(String(b.status)) ? String(b.status) : 'pending';
+      const { rows } = await q(`select id, name, lat, lng, email, uname, stars, text, status, created from reviews where status=$1
+        order by created desc limit 300`, [st]);
+      return { ok: true, reviews: rows };
+    }
+
+    case 'rvReview': {
+      needAdmin(u);
+      const r = await q(`update reviews set status=$2, reviewed_by=$3, reviewed_at=now() where id=$1`,
+        [str(b.id, 40), b.decision === 'approve' ? 'approved' : 'rejected', u.email]);
+      if (!r.rowCount) throw 'Review not found.';
+      return { ok: true };
+    }
+
+    // ------------------------------------------------ contributor points
+    case 'points': {
+      const r = (await q(`select * from (${POINTS_SQL}) x where email=$1`, [u.email])).rows[0] ||
+        { places: 0, fees: 0, times: 0, photos: 0, reviews: 0, points: 0 };
+      const next = [...BADGES].reverse().find((x) => x[0] > r.points);
+      return { ok: true, ...r, email: undefined, badge: badgeOf(r.points), next: next ? { at: next[0], badge: next[1] } : null };
+    }
   }
   throw 'Unknown action.';
 }
@@ -757,11 +1043,36 @@ app.get('/', async (c) => {
       }
       case 'places': return c.json(await communityPlaces());
       case 'picks': return c.json(await picks(str(p('q'), 80), num(p('lat')), num(p('lng'))));
+      case 'hazards': return c.json(await hazardsNear(num(p('lat')), num(p('lng')), num(p('r')) || 30000));
+      case 'templates': {
+        const { rows } = await q(`select id, title, dest, lat, lng, days, about, trip from trip_templates where active order by created desc limit 100`);
+        return c.json({ ok: true, templates: rows });
+      }
+      case 'reviews': return c.json(await reviewsOf(str(p('n'), 120), num(p('lat')), num(p('lng'))));
+      case 'ratings': return c.json(await ratingsNear(num(p('lat')), num(p('lng')), num(p('r')) || 20000));
+      case 'leaders': {
+        const { rows } = await q(`select * from (${POINTS_SQL}) x where points > 0 order by points desc limit 10`);
+        return c.json({ ok: true, leaders: rows.map((r) => ({ who: maskEmail(r.email), points: r.points, badge: badgeOf(r.points) })) });
+      }
+      case 'live': { // the public live-trip link (no sign-in): only what the sharer chose to show
+        const r = (await q(`select name, dest, dlat, dlng, lat, lng, heading as h, speed as spd, eta_min as eta,
+            (extract(epoch from at) * 1000)::bigint as at, active and expires > now() as live_on from live_shares where token=$1`, [str(p('t'), 80)])).rows[0];
+        if (!r) return c.json({ ok: false, error: 'Not found.' });
+        if (!r.live_on) return c.json({ ok: true, ended: true, name: r.name, dest: r.dest });
+        return c.json({ ok: true, ...r, at: Number(r.at) || 0, live_on: undefined });
+      }
       default: return c.json({ ok: true });
     }
   } catch (e) {
     return c.json(fail(e));
   }
+});
+
+// the page behind a "share live trip" link: a map with the person's position and ETA, refreshed every 15 s
+app.get('/live/:token', (c) => {
+  const t = str(c.req.param('token'), 80);
+  if (!/^[a-f0-9]{32,80}$/.test(t)) return c.text('This link is not valid.', 404);
+  return c.html(livePage(t));
 });
 
 app.post('/', async (c) => {

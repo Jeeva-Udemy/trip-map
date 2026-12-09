@@ -1,0 +1,28 @@
+import 'package:flutter/foundation.dart';
+import 'package:home_widget/home_widget.dart';
+
+/// The "Next stop: X · 25 min" widget on the Android home screen (added by tool/setup_platforms.sh).
+/// Elsewhere (web, iOS) this does nothing.
+class NextStopWidget {
+  static String _last = '';
+  static int _t = 0;
+
+  static bool get supported => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  /// Shows [title] / [sub] on the widget. Unchanged text is not sent again, and while navigating the
+  /// time left is refreshed at most every 30 s (the widget is not a live screen).
+  static Future<void> update(String title, String sub, {bool force = false}) async {
+    if (!supported) return;
+    final k = '$title|$sub';
+    if (k == _last) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!force && title == _last.split('|').first && now - _t < 30000) return;
+    _last = k;
+    _t = now;
+    try {
+      await HomeWidget.saveWidgetData<String>('ns_title', title);
+      await HomeWidget.saveWidgetData<String>('ns_sub', sub);
+      await HomeWidget.updateWidget(androidName: 'NextStopWidget');
+    } catch (_) {}
+  }
+}

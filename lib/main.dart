@@ -4,8 +4,10 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'services/auth.dart';
 import 'services/autocomplete.dart';
 import 'services/friends.dart';
+import 'services/live_share.dart';
 import 'services/net.dart';
 import 'services/place_files.dart';
+import 'services/voice.dart';
 import 'core/store.dart';
 import 'ui/admin_tab.dart';
 import 'ui/common.dart';
@@ -55,6 +57,14 @@ class _TourGuideAppState extends State<TourGuideApp> {
     app.toastFn = (m, {btn, fn, ms = 4000}) => toastKey.currentState?.show(m, btn: btn, fn: fn, ms: ms);
     app.askFn = permPopup;
     Net.onToast = (m) => app.toast(m, ms: 6000);
+    Voice.i.onTip = (m) => app.toast(m, ms: 7000);
+    // the live-trip link sends where you are (and the time left while navigating)
+    LiveShare.i.source = () {
+      final t = app.trk;
+      final p = t.pos;
+      if (!t.on || p == null) return null;
+      return (lat: p.a, lng: p.o, h: p.h, spd: t.spd, eta: app.navOn && t.remMin.isFinite ? t.remMin : null);
+    };
     Net.onlineChanges.addListener(() {
       if (Net.online) {
         if (Auth.signedIn) {
@@ -80,6 +90,7 @@ class _TourGuideAppState extends State<TourGuideApp> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       app.initRegion();
       Friends.i.resume(); // keep sharing your location if it was left on
+      LiveShare.i.resume(); // and the live-trip link, until it ends
       if (!Net.online) app.say('You are offline. Open a trip from the Trip tab, or a saved destination from ⋯ → Saved offline.');
     });
   }

@@ -7,6 +7,7 @@ import '../services/backend.dart';
 import '../services/details.dart';
 import '../services/net.dart';
 import 'common.dart';
+import 'content_ui.dart';
 import 'sheet_content.dart';
 
 /// Place details: photos, description, entry fee, best time and how to get there.
@@ -44,6 +45,8 @@ class DetailView extends StatelessWidget {
       _line(context, '🎟 ${p.fee.isNotEmpty ? 'Entry: ${p.fee}' : 'Entry fee not known yet'}', p.fee.isNotEmpty ? 'Update' : 'Add entry fee',
           () => reportFee(context, p)),
       _line(context, _timeText(p), p.season.isNotEmpty || p.tod.isNotEmpty ? 'Update' : 'Suggest best time', () => reportTime(context, p)),
+      hoursLine(p, (parseYmd(a.dest?.dFrom) ?? DateTime.now()).add(Duration(days: a.nDays() > 1 ? o.day : 0))),
+      PlaceReviews(p),
       gap(8),
       if (info == null)
         Row(children: [
@@ -79,6 +82,8 @@ class DetailView extends StatelessWidget {
                     ? ''
                     : (Net.online ? 'No photos or description found for this place.' : 'Details were not saved for offline use.')),
             style: const TextStyle(fontSize: 13.5, height: 1.4)),
+      if (info != null && info.text.isNotEmpty)
+        Padding(padding: const EdgeInsets.only(top: 8), child: AudioGuideButton(info.text)),
       if (info != null && Net.online) ...[
         for (final id in info.frames.take(2))
           Padding(

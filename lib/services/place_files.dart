@@ -17,8 +17,13 @@ class PFPlace {
   final String n, c, ar; // name, category, area (town)
   final double a, o;
   final List<String> t; // name words, normalised
+
+  /// The name in other languages (Tamil, Hindi…), '|' separated: "மதுரை|मदुरै".
+  final String alt;
   late final List<String> arw = ar.isEmpty ? const [] : PlaceFiles.words(ar); // area words, made when first needed
-  PFPlace(this.n, this.c, this.a, this.o, this.ar) : t = PlaceFiles.words(n);
+  late final List<List<String>> altw =
+      alt.isEmpty ? const [] : alt.split('|').where((x) => x.isNotEmpty).map(PlaceFiles.words).where((x) => x.isNotEmpty).toList();
+  PFPlace(this.n, this.c, this.a, this.o, this.ar, [this.alt = '']) : t = PlaceFiles.words(n);
 }
 
 /// A search result.
@@ -45,7 +50,8 @@ List<PFPlace> _parse(String txt) {
   final p = (jsonDecode(txt) as Map)['p'] as List;
   return [
     for (final r in p)
-      PFPlace(r[0] as String, r[1] as String, (r[2] as num) / 1e5, (r[3] as num) / 1e5, r.length > 4 ? r[4] as String : ''),
+      PFPlace(r[0] as String, r[1] as String, (r[2] as num) / 1e5, (r[3] as num) / 1e5, r.length > 4 ? (r[4] ?? '') as String : '',
+          r.length > 5 ? (r[5] ?? '') as String : ''),
   ];
 }
 
@@ -76,7 +82,7 @@ class PlaceFiles {
   static final Map<String, Future<List<PFPlace>?>> _loading = {};
   static const _memMax = 250000;
 
-  // towns: name words → (lat, lng)
+  // towns: name words → (lat, lng); the Tamil / Hindi names of a town are extra entries with its English name
   static List<(List<String>, String, double, double, bool)>? _towns;
 
   static String get release => toS(_man['release']);
@@ -93,9 +99,12 @@ class PlaceFiles {
     'kovil': 'koil', 'temple': 'koil', 'nagara': 'nagar', 'ngr': 'nagar', 'bus': 'bus', 'stand': 'stand', 'bnk': 'bank',
   };
 
+  /// Letters kept in words: a–z, digits, Tamil and Devanagari (Hindi) — so "மதுரை" or "मदुरै" finds Madurai.
+  static final _nonWord = RegExp(r'[^a-z0-9\u0B80-\u0BFF\u0900-\u097F]+');
+
   static List<String> words(String s) {
     final out = <String>[];
-    for (final w0 in s.toLowerCase().replaceAll('&', ' and ').split(RegExp(r'[^a-z0-9]+'))) {
+    for (final w0 in s.toLowerCase().replaceAll('&', ' and ').split(_nonWord)) {
       if (w0.isEmpty || _skip.contains(w0)) continue;
       out.add(_abbr[w0] ?? w0);
     }
@@ -144,13 +153,23 @@ class PlaceFiles {
     return 0;
   }
 
-  /// Share of the query words found in the name (and, at a lower weight, the area).
+  /// Share of the query words found in the name (or its Tamil / Hindi name), and at a lower weight the area.
   static double nameMatch(List<String> q, PFPlace p) {
+    var best = _nameMatch(q, p, p.t);
+    for (final a in p.altw) {
+      if (best >= 1) break;
+      final m = _nameMatch(q, p, a);
+      if (m > best) best = m;
+    }
+    return best;
+  }
+
+  static double _nameMatch(List<String> q, PFPlace p, List<String> pt) {
     if (q.isEmpty) return 0;
     var sum = 0.0, inName = 0;
     for (final w in q) {
       var b = 0.0;
-      for (final t in p.t) {
+      for (final t in pt) {
         final m = _wm(w, t);
         if (m > b) b = m;
         if (b == 1) break;
@@ -165,13 +184,13 @@ class PlaceFiles {
       sum += b;
     }
     // written together or apart: "sri rangam" = "Srirangam"
-    final joined = q.length != p.t.length &&
-        p.t.isNotEmpty &&
-        q.first[0] == p.t.first[0] &&
-        skel(q.join()) == skel(p.t.join());
+    final joined = q.length != pt.length &&
+        pt.isNotEmpty &&
+        q.first[0] == pt.first[0] &&
+        skel(q.join()) == skel(pt.join());
     if (inName == 0) return joined ? .9 : 0; // must match the name itself, not only the town
     // a short name that is fully matched ranks above a long one ("Prime Turf" over "Prime Turf Arena Cafe")
-    final extra = math.max(0, p.t.length - q.length);
+    final extra = math.max(0, pt.length - q.length);
     final s = (sum / q.length) * (1 - math.min(.15, extra * .03));
     return joined ? math.max(s, .9) : s;
   }
@@ -338,6 +357,129 @@ class PlaceFiles {
   static int sizeAround(double? lat, double? lng, double km) =>
       (_tiles ?? const []).where((t) => lat == null || t.kmTo(lat, lng!) <= km).fold(0, (s, t) => s + t.bytes);
 
+  // ------------------------------------------------------------------ by category: along a route / around a point
+  static bool _isCat(PFPlace p, RegExp cat, RegExp? name) => cat.hasMatch(p.c) || (name != null && name.hasMatch(p.n));
+
+  /// Places of a kind (e.g. petrol pumps) within [km] of a road, in the order you pass them.
+  /// Returns (place, km along the road, km off the road).
+  static Future<List<(PFPlace, double, double)>> alongRoute(List<LL> pts, double km, RegExp cat,
+      {RegExp? name, int limit = 60}) async {
+    if (!on || pts.length < 2 || !await ensureManifest()) return const [];
+    // points every ~300 m along the road, with the distance travelled to each
+    final sm = <(LL, double)>[(pts.first, 0)];
+    var along = 0.0, since = 0.0;
+    for (var i = 1; i < pts.length; i++) {
+      final d = havLL(pts[i - 1], pts[i]);
+      along += d;
+      since += d;
+      if (since >= .3 || i == pts.length - 1) {
+        sm.add((pts[i], along));
+        since = 0;
+      }
+    }
+    // a grid of those points (~2 km cells) so each place is compared only with the road close to it
+    const cell = .02;
+    final grid = <String, List<int>>{};
+    for (var i = 0; i < sm.length; i++) {
+      grid.putIfAbsent('${(sm[i].$1.a / cell).floor()},${(sm[i].$1.o / cell).floor()}', () => []).add(i);
+    }
+    final tiles = _tiles!.where((t) {
+      for (var i = 0; i < sm.length; i += 5) {
+        if (t.kmTo(sm[i].$1.a, sm[i].$1.o) <= km + 1) return true;
+      }
+      return false;
+    }).toList();
+    if (tiles.length > 120) tiles.removeRange(120, tiles.length); // a very long road: the first part only
+    final out = <(PFPlace, double, double)>[];
+    final reach = (km / (cell * 111)).ceil() + 1;
+    for (var k = 0; k < tiles.length; k += 4) {
+      final lists = await Future.wait(tiles.skip(k).take(4).map((t) => _tile(t)));
+      for (final l in lists) {
+        if (l == null) continue;
+        for (final p in l) {
+          if (!_isCat(p, cat, name)) continue;
+          final ca = (p.a / cell).floor(), co = (p.o / cell).floor();
+          var best = double.infinity, at = 0.0;
+          for (var x = -reach; x <= reach; x++) {
+            for (var y = -reach; y <= reach; y++) {
+              for (final i in grid['${ca + x},${co + y}'] ?? const <int>[]) {
+                final d = hav(p.a, p.o, sm[i].$1.a, sm[i].$1.o);
+                if (d < best) {
+                  best = d;
+                  at = sm[i].$2;
+                }
+              }
+            }
+          }
+          if (best <= km) out.add((p, at, best));
+        }
+      }
+    }
+    // the same pump listed twice (e.g. two entrances): keep one
+    final seen = <String>{};
+    out.removeWhere((x) => !seen.add('${x.$1.n.toLowerCase()}|${(x.$1.a * 300).round()}|${(x.$1.o * 300).round()}'));
+    out.sort((x, y) => x.$2.compareTo(y.$2));
+    return out.take(limit).toList();
+  }
+
+  /// Places of a kind within [km] of a point, nearest first. Returns (place, km away).
+  static Future<List<(PFPlace, double)>> nearBy(double lat, double lng, double km, RegExp cat,
+      {RegExp? name, int limit = 20}) async {
+    if (!on || !await ensureManifest() || !covers(lat, lng)) return const [];
+    final tiles = _tiles!.where((t) => t.kmTo(lat, lng) <= km).toList();
+    final lists = await Future.wait(tiles.take(16).map((t) => _tile(t)));
+    final out = <(PFPlace, double)>[];
+    for (final l in lists) {
+      if (l == null) continue;
+      for (final p in l) {
+        if (!_isCat(p, cat, name)) continue;
+        final d = hav(lat, lng, p.a, p.o);
+        if (d <= km) out.add((p, d));
+      }
+    }
+    out.sort((x, y) => x.$2.compareTo(y.$2));
+    return out.take(limit).toList();
+  }
+
+  /// Size of the area files inside a box (bytes as served), for the region manager.
+  static int sizeInBox(double s, double w, double n, double e) =>
+      (_tiles ?? const []).where((t) => t.hits(s, w, n, e)).fold(0, (x, t) => x + t.bytes);
+
+  /// Download every area file inside a box for offline search (kept until removed).
+  static Future<int> downloadBox(double s, double w, double n, double e, {void Function(int, int)? prog}) async {
+    if (!await ensureManifest()) throw 'Offline place search is not set up yet.';
+    final l = _tiles!.where((t) => t.hits(s, w, n, e)).toList();
+    var done = 0;
+    for (var i = 0; i < l.length; i += 4) {
+      await Future.wait(l.skip(i).take(4).map((t) async {
+        await _tile(t, pin: true);
+        _mem.remove(t.id);
+        done++;
+        prog?.call(done, l.length);
+      }));
+    }
+    _trim();
+    return done;
+  }
+
+  /// Remove the area files inside a box from the phone.
+  static Future<void> removeBox(double s, double w, double n, double e) async {
+    final u = _use;
+    for (final t in (_tiles ?? const <_Tile>[]).where((t) => t.hits(s, w, n, e))) {
+      await PlaceDisk.delete(t.id);
+      u.remove(t.id);
+      _mem.remove(t.id);
+    }
+    Store.lsSet('pfuse', u);
+  }
+
+  /// How much of a box is on the phone: (files kept, files in the box).
+  static Future<(int, int)> boxState(double s, double w, double n, double e) async {
+    final have = await PlaceDisk.sizes();
+    final l = (_tiles ?? const <_Tile>[]).where((t) => t.hits(s, w, n, e)).toList();
+    return (l.where((t) => have.containsKey(t.id)).length, l.length);
+  }
+
   // ------------------------------------------------------------------ towns
   static Future<void> _loadTowns() async {
     if (_towns != null) return;
@@ -352,8 +494,12 @@ class PlaceFiles {
         await PlaceDisk.write('towns', h, txt);
       }
       _towns = [
-        for (final v in asList(asMap(jsonDecode(txt))['p']))
+        for (final v in asList(asMap(jsonDecode(txt))['p'])) ...[
           (words(toS(asList(v)[0])), toS(asList(v)[0]), toD(asList(v)[1]) / 1e5, toD(asList(v)[2]) / 1e5, toI(asList(v)[3]) == 1),
+          if (asList(v).length > 4)
+            for (final al in toS(asList(v)[4]).split('|').where((x) => x.isNotEmpty))
+              (words(al), toS(asList(v)[0]), toD(asList(v)[1]) / 1e5, toD(asList(v)[2]) / 1e5, toI(asList(v)[3]) == 1),
+        ],
       ];
     } catch (_) {}
   }

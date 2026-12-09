@@ -9,7 +9,9 @@ Output (served as a static website, e.g. GitHub Pages):
   site/towns.json            towns and cities (to find "… harur" even far away)
   site/t/<id>.json           the places of one area (a square, split again in busy cities)
 
-Each area file:  {"v":1,"b":[south,west,north,east],"p":[[name, category, lat*1e5, lng*1e5, area], ...]}
+Each area file:  {"v":1,"b":[south,west,north,east],"p":[[name, category, lat*1e5, lng*1e5, area, other names], ...]}
+  other names: the place's name in Tamil / Hindi / Kannada / Telugu / Malayalam when Overture has it, "|" separated
+  (so "மதுரை" or "मदुरै" finds Madurai); left out when there is none.
 
 Data: Overture Maps Foundation (CDLA-Permissive-2.0 / Apache-2.0; places contain no OpenStreetMap data).
 Read straight from Overture's public cloud storage with DuckDB — only the region asked for is read.
@@ -34,6 +36,25 @@ REGIONS = {
 MAX_PER_FILE = 20000  # a busy square is split into four until each file has at most this many places
 MAX_DEPTH = 6  # 1° → about 1.7 km at most
 MIN_CONF = 0.45  # Overture's confidence that the place exists (0..1)
+ALT_LANGS = ("ta", "hi", "kn", "te", "ml")  # names in these languages are kept for search
+
+
+def alt_names(common, primary):
+    """names.common (a MAP) as DuckDB hands it to Python: a dict, or {"key": [...], "value": [...]}."""
+    if not common:
+        return ""
+    if isinstance(common, dict) and "key" in common and "value" in common and isinstance(common["key"], list):
+        common = dict(zip(common["key"], common["value"]))
+    if isinstance(common, list):  # list of {"key","value"} pairs
+        common = {x.get("key"): x.get("value") for x in common if isinstance(x, dict)}
+    if not isinstance(common, dict):
+        return ""
+    out = []
+    for lang in ALT_LANGS:
+        v = common.get(lang)
+        if v and v != primary and v not in out:
+            out.append(str(v)[:60])
+    return "|".join(out)[:200]
 
 
 def latest_release() -> str:
@@ -89,11 +110,14 @@ def main():
     cat = "basic_category" if "basic_category" in pc else "categories.primary"
     status = "AND (operating_status IS NULL OR operating_status <> 'closed')" if "operating_status" in pc else ""
     conf = f"AND confidence >= {MIN_CONF}" if "confidence" in pc else ""
+    # other-language names (names.common is a MAP language → name); NULL when this release has none
+    has_common = "common" in str(con.execute(f"SELECT typeof(names) FROM read_parquet('{ppath}', hive_partitioning=1) LIMIT 1").fetchone()[0])
+    common = "names.common" if has_common else "NULL"
 
     print("Reading places…", flush=True)
     rows = con.execute(f"""
         SELECT names.primary AS name, {cat} AS cat, bbox.ymin AS lat, bbox.xmin AS lng,
-               addresses[1].locality AS area, addresses[1].country AS cc
+               addresses[1].locality AS area, addresses[1].country AS cc, {common} AS common
         FROM read_parquet('{ppath}', hive_partitioning=1)
         WHERE bbox.xmin BETWEEN {w} AND {e} AND bbox.ymin BETWEEN {s} AND {n}
           AND names.primary IS NOT NULL {conf} {status}
@@ -106,8 +130,9 @@ def main():
     dpath = f"{base}/theme=divisions/type=division/*"
     dc = cols(con, dpath)
     cls = "class" if "class" in dc else "NULL"
+    dcommon = "names.common" if "common" in str(con.execute(f"SELECT typeof(names) FROM read_parquet('{dpath}', hive_partitioning=1) LIMIT 1").fetchone()[0]) else "NULL"
     towns = con.execute(f"""
-        SELECT names.primary, bbox.ymin, bbox.xmin, subtype, {cls}
+        SELECT names.primary, bbox.ymin, bbox.xmin, subtype, {cls}, {dcommon}
         FROM read_parquet('{dpath}', hive_partitioning=1)
         WHERE country = 'IN' AND bbox.xmin BETWEEN {w} AND {e} AND bbox.ymin BETWEEN {s} AND {n}
           AND names.primary IS NOT NULL
@@ -129,7 +154,8 @@ def main():
         data = {
             "v": 1,
             "b": [round(x, 5) for x in b],
-            "p": [[p[0][:100], (p[1] or "")[:40], round(p[2] * 1e5), round(p[3] * 1e5), (p[4] or "")[:60]] for p in ps],
+            "p": [[p[0][:100], (p[1] or "")[:40], round(p[2] * 1e5), round(p[3] * 1e5), (p[4] or "")[:60],
+                   *([a] if (a := alt_names(p[6], p[0])) else [])] for p in ps],
         }
         txt = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         with open(f"{out}/t/{tid}.json", "w", encoding="utf-8") as f:
@@ -153,7 +179,8 @@ def main():
         split(f"{la}_{lo}_", (la, lo, la + 1, lo + 1), ps, 0)
 
     with open(f"{out}/towns.json", "w", encoding="utf-8") as f:
-        json.dump({"v": 1, "p": [[t[0][:80], round(t[1] * 1e5), round(t[2] * 1e5), 1 if t[3] == "county" else 0] for t in towns]},
+        json.dump({"v": 1, "p": [[t[0][:80], round(t[1] * 1e5), round(t[2] * 1e5), 1 if t[3] == "county" else 0,
+                                  *([a] if (a := alt_names(t[5], t[0])) else [])] for t in towns]},
                   f, ensure_ascii=False, separators=(",", ":"))
     man = {
         "v": 1,

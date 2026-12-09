@@ -61,6 +61,90 @@ class OfflineTiles {
     }
   }
 
+  // ---------------------------------------------------------------- whole regions ("Download Tamil Nadu")
+  static const _reg = 'region:';
+
+  /// Map tiles a region needs at zoom [z0]–[z1] (to show the size before downloading).
+  static int tileCount(double s, double w, double n, double e, int z0, int z1) {
+    var c = 0;
+    for (var z = z0; z <= z1; z++) {
+      final k = math.pow(2, z).toDouble();
+      int x(double lng) => ((lng + 180) / 360 * k).floor();
+      int y(double lat) {
+        final r = lat * math.pi / 180;
+        return ((1 - math.log(math.tan(r) + 1 / math.cos(r)) / math.pi) / 2 * k).floor();
+      }
+
+      c += (x(e) - x(w) + 1) * (y(s) - y(n) + 1);
+    }
+    return c;
+  }
+
+  /// About how many bytes the map of a region takes (vector tiles ~18 KB on average, photos ~25 KB).
+  static int sizeOf(double s, double w, double n, double e, int z1) =>
+      tileCount(s, w, n, e, 5, z1) * (MapStyle.lyr() == 'map' ? 18000 : 25000);
+
+  /// Saves the map of a whole region (zoom 5–[z1]) for offline use. [pct] gets 0–100.
+  static Future<bool> saveRegion(String name, double s, double w, double n, double e, bool light, int z1, void Function(int pct) pct) async {
+    if (kIsWeb) return false;
+    final style = await _styleUrl(light);
+    if (!_limitSet) {
+      try {
+        await setOfflineTileCountLimit(100000);
+        _limitSet = true;
+      } catch (_) {}
+    }
+    await deleteRegion(name); // an older copy of the same region
+    final done = Completer<bool>();
+    try {
+      await downloadOfflineRegion(
+        OfflineRegionDefinition(
+            bounds: LatLngBounds(southwest: LatLng(s, w), northeast: LatLng(n, e)),
+            minZoom: 5,
+            maxZoom: z1.toDouble(),
+            mapStyleUrl: style,
+            includeIdeographs: false),
+        metadata: {'name': '$_reg$name', 'z': z1, 'at': DateTime.now().millisecondsSinceEpoch},
+        onEvent: (ev) {
+          if (ev is Success) {
+            if (!done.isCompleted) done.complete(true);
+          } else if (ev is Error) {
+            if (!done.isCompleted) done.complete(false);
+          } else if (ev is InProgress) {
+            pct(ev.progress.round());
+          }
+        },
+      );
+      return await done.future;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The regions saved on the phone: name → when (ms).
+  static Future<Map<String, int>> regions() async {
+    if (kIsWeb) return {};
+    try {
+      final l = await getListOfRegions();
+      return {
+        for (final r in l)
+          if (r.metadata['name']?.toString().startsWith(_reg) == true)
+            r.metadata['name'].toString().substring(_reg.length): toI(r.metadata['at'])
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> deleteRegion(String name) async {
+    if (kIsWeb) return;
+    try {
+      for (final r in await getListOfRegions()) {
+        if (r.metadata['name']?.toString() == '$_reg$name') await deleteOfflineRegion(r.id);
+      }
+    } catch (_) {}
+  }
+
   /// Returns the number of areas saved, or -1 on the web.
   static Future<int> save(String name, List<LL> pts, List<List<LL>> paths, bool light, void Function(String) prog) async {
     if (kIsWeb || pts.isEmpty) return -1;

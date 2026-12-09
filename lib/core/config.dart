@@ -15,7 +15,7 @@ class Cfg {
   static const placesUrl = String.fromEnvironment('PLACES_URL');
   static const googleWebClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
   static const googleIosClientId = String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
-  static const appVer = '2026.11.30-flutter';
+  static const appVer = '2026.12.09-flutter';
 
   /// Fonts for labels drawn on the map (served free by OpenFreeMap).
   static const glyphs = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';

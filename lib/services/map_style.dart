@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import '../core/config.dart';
 import '../core/store.dart';
 import 'net.dart';
@@ -52,8 +54,44 @@ class MapStyle {
   /// (online; offline the saved Esri pictures are used).
   static bool satVector() => (lyr() == 'sat' || lyr() == 'hyb') && !Net.ttTiles();
 
-  /// Changes when the map has to be drawn again (map colours, vector ↔ offline pictures).
-  static String key(bool appLight) => '${dark(appLight)}|${vector()}|${satVector()}';
+  /// Changes when the map has to be drawn again (map colours, vector ↔ offline pictures, hills).
+  static String key(bool appLight) => '${dark(appLight)}|${vector()}|${satVector()}|${terrain()}';
+
+  /// Hills on the map: shaded relief everywhere, real 3D terrain in the browser (MapLibre GL JS).
+  /// Free Terrarium elevation tiles (Mapzen / AWS open data). Tilt the map with two fingers to see it.
+  static bool terrain() => Store.ls('terrain') == 1;
+  static void setTerrain(bool v) => Store.lsSet('terrain', v ? 1 : null);
+
+  static const _dem = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+
+  static Map<String, dynamic> _withTerrain(Map<String, dynamic> st, bool dk) {
+    if (!terrain() || !Net.online) return st;
+    final src = Map<String, dynamic>.from(asMapS(st['sources']));
+    src['dem'] = {'type': 'raster-dem', 'tiles': [_dem], 'tileSize': 256, 'encoding': 'terrarium', 'maxzoom': 15};
+    final layers = List<Map<String, dynamic>>.from((st['layers'] as List).map((x) => Map<String, dynamic>.from(x as Map)));
+    // the shading goes under the roads and names (above land, water and photos)
+    var at = layers.indexWhere((l) => l['type'] == 'line' || l['type'] == 'symbol');
+    if (at < 0) at = layers.length;
+    layers.insert(at, {
+      'id': 'hills',
+      'type': 'hillshade',
+      'source': 'dem',
+      'paint': {
+        'hillshade-exaggeration': dk ? .35 : .5,
+        'hillshade-shadow-color': dk ? '#000000' : '#473B24',
+        'hillshade-highlight-color': dk ? '#2a3a30' : '#ffffff',
+      }
+    });
+    final out = <String, dynamic>{...st, 'sources': src, 'layers': layers};
+    if (kIsWeb) {
+      // 3D hills (MapLibre GL JS); the phone apps' map engine draws the shading only
+      src['dem3d'] = {'type': 'raster-dem', 'tiles': [_dem], 'tileSize': 256, 'encoding': 'terrarium', 'maxzoom': 15};
+      out['terrain'] = {'source': 'dem3d', 'exaggeration': 1.4};
+    }
+    return out;
+  }
+
+  static Map<String, dynamic> asMapS(dynamic v) => v is Map ? v.map((k, x) => MapEntry(k.toString(), x)) : <String, dynamic>{};
 
   static bool traffic() => Store.ls('traffic') != null;
 
@@ -96,8 +134,10 @@ class MapStyle {
     final l = lyr();
     final dk = dark(light);
     // the offline copy is the same map as on screen (TomTom tiles and traffic can't be saved)
-    if (forOffline ? l == 'map' || l == 'classic' : vector()) return jsonEncode(_vector(dk));
-    if (forOffline ? l == 'sat' || l == 'hyb' : satVector()) return jsonEncode(_satellite(l == 'hyb'));
+    if (forOffline ? l == 'map' || l == 'classic' : vector()) return jsonEncode(forOffline ? _vector(dk) : _withTerrain(_vector(dk), dk));
+    if (forOffline ? l == 'sat' || l == 'hyb' : satVector()) {
+      return jsonEncode(forOffline ? _satellite(l == 'hyb') : _withTerrain(_satellite(l == 'hyb'), true));
+    }
     final t = tiles(l, !dk, forOffline: forOffline);
     final sources = <String, dynamic>{};
     final layers = <Map<String, dynamic>>[
@@ -121,7 +161,8 @@ class MapStyle {
       };
       layers.add({'id': 'traffic', 'type': 'raster', 'source': 'traffic'});
     }
-    return jsonEncode({'version': 8, 'glyphs': Cfg.glyphs, 'sources': sources, 'layers': layers});
+    final st = {'version': 8, 'glyphs': Cfg.glyphs, 'sources': sources, 'layers': layers};
+    return jsonEncode(forOffline ? st : _withTerrain(st, dk));
   }
 
   // ---------------------------------------------------------------- the app's own vector map

@@ -148,6 +148,34 @@ class Leg {
   List<double>? cum;
   double len = 0;
 
+  /// Speed limits along the line, only where they change: [[point index, km/h], …] (0 = not known).
+  /// From OSRM's maxspeed annotations or TomTom's speed-limit sections.
+  List<List<int>> sl = [];
+
+  /// Speed limit (km/h) at point [i] of the line; 0 = not known.
+  int limitAt(int i) {
+    if (sl.isEmpty || i < sl.first[0]) return 0;
+    var lo = 0, hi = sl.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      if (sl[mid][0] <= i) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return sl[lo][1];
+  }
+
+  /// Turns one limit per segment (0 = unknown) into the change points kept in [sl].
+  static List<List<int>> slFrom(List<int> perSeg) {
+    final out = <List<int>>[];
+    for (var i = 0; i < perSeg.length; i++) {
+      if (out.isEmpty ? perSeg[i] != 0 : out.last[1] != perSeg[i]) out.add([i, perSeg[i]]);
+    }
+    return out;
+  }
+
   Map<String, dynamic> toJson() => {
         'pts': ptsTo(pts),
         'km': km,
@@ -155,12 +183,18 @@ class Leg {
         'steps': steps.map((s) => s.toJson()).toList(),
         if (straight) 'straight': 1,
         if (src.isNotEmpty) 'src': src,
+        if (sl.isNotEmpty) 'sl': sl,
       };
+
+  static List<List<int>> slOf(dynamic v) =>
+      asList(v).map((x) => asList(x)).where((x) => x.length >= 2).map((x) => [toI(x[0]), toI(x[1])]).toList();
+
   static Leg fromJson(dynamic v) {
     final j = asMap(v);
     return Leg(ptsFrom(j['pts']), toD(j['km']), toD(j['min']),
         asList(j['steps']).map(RStep.fromJson).toList(),
-        straight: j['straight'] == 1 || j['straight'] == true, src: toS(j['src']));
+        straight: j['straight'] == 1 || j['straight'] == true, src: toS(j['src']))
+      ..sl = slOf(j['sl']);
   }
 }
 
@@ -217,7 +251,8 @@ class RouteAlt extends Leg {
         free: j['free'] == null ? null : toD(j['free']),
         traffic: asList(j['traffic']).map(Tr.fromJson).toList(),
         src: toS(j['src']),
-        major: j['major'] == null ? -1 : toD(j['major']));
+        major: j['major'] == null ? -1 : toD(j['major']))
+      ..sl = Leg.slOf(j['sl']);
   }
 }
 
@@ -228,7 +263,9 @@ class TripRoute extends RouteAlt {
   int t;
   TripRoute(RouteAlt r, this.alts, this.sel, this.t)
       : super(r.pts, r.km, r.min, r.steps,
-            legs: r.legs, via: r.via, delay: r.delay, free: r.free, traffic: r.traffic, src: r.src, major: r.major);
+            legs: r.legs, via: r.via, delay: r.delay, free: r.free, traffic: r.traffic, src: r.src, major: r.major) {
+    sl = r.sl;
+  }
 
   static TripRoute make(List<RouteAlt> l, int i) => TripRoute(l[i], l, i, nowMs());
 
@@ -318,6 +355,10 @@ class Trip {
   /// How you came back home, for the trip video: {'same': true} or {'via': {name,lat,lng}, 'pts': [[lat,lng],…]}.
   Map<String, dynamic>? ret;
 
+  /// Photo diary: photos taken during the trip, pinned where they were taken (GPS in the photo):
+  /// {'id', 'path' (on this phone), 'lat', 'lng', 't' (ms), 'n' (caption)}.
+  List<Map<String, dynamic>> photos = [];
+
   Trip();
 
   bool get done => status == 'done';
@@ -366,6 +407,7 @@ class Trip {
       if (!slim && uid.isNotEmpty) 'uid': uid,
       if (track.isNotEmpty) 'track': ptsTo(slim ? thinPts(track, 800) : track),
       if (ret != null) 'ret': slim ? ({...ret!}..remove('pts')) : ret,
+      if (photos.isNotEmpty) 'photos': photos,
     };
   }
 
@@ -405,7 +447,8 @@ class Trip {
       ..alts = asList(j['alts']).map(Pt.fromJson).whereType<Pt>().toList()
       ..uid = toS(j['uid'])
       ..track = ptsFrom(j['track'])
-      ..ret = j['ret'] is Map ? asMap(j['ret']) : null;
+      ..ret = j['ret'] is Map ? asMap(j['ret']) : null
+      ..photos = asList(j['photos']).map(asMap).toList();
     return t;
   }
 

@@ -4,11 +4,17 @@ import '../core/models.dart';
 import '../core/util.dart';
 import '../services/details.dart';
 import '../services/geocode.dart';
+import '../services/day_plan.dart';
+import '../services/live_share.dart';
+import '../services/reviews.dart';
 import '../services/routing.dart';
 import '../state/app_state.dart';
 import 'common.dart';
 import 'friends_sheet.dart';
 import 'detail_view.dart';
+import 'nav_extras_ui.dart';
+import 'route_extras_ui.dart';
+import 'trip_extras_ui.dart';
 
 /// The panel under the map: trip bar, routes, days, place lists and place details.
 class SheetContent extends StatelessWidget {
@@ -108,6 +114,31 @@ class TripBar extends StatelessWidget {
                   onPressed: () => done ? a.reopenTrip(t) : a.finishTrip(t),
                   child: Text(done ? '↺ Reopen' : '🏁 Finish trip'))
               : FilledButton(onPressed: () => a.finishTrip(t), child: const Text('🏁 Finish trip')),
+        PopupMenuButton<String>(
+          tooltip: 'More',
+          icon: const Icon(Icons.more_vert),
+          onSelected: (v) {
+            switch (v) {
+              case 'budget':
+                openBudget(context, t);
+              case 'photos':
+                openPhotoDiary(context, t);
+              case 'live':
+                openLiveShare(context);
+              case 'tpl':
+                saveAsTemplate(context, t);
+              case 'start':
+                pickDayStart(context);
+            }
+          },
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: 'budget', child: Text('💰 Budget')),
+            PopupMenuItem(value: 'photos', child: Text('📷 Photo diary${t.photos.isNotEmpty ? ' (${t.photos.length})' : ''}')),
+            PopupMenuItem(value: 'live', child: Text(LiveShare.i.on ? '🆘 Sharing live trip…' : '🆘 Share live trip')),
+            PopupMenuItem(value: 'start', child: Text('🕘 Day starts at ${DayPlan.clock(DayPlan.startMin)}')),
+            if (signedInAdmin) const PopupMenuItem(value: 'tpl', child: Text('📋 Save as a ready-made trip')),
+          ],
+        ),
       ]),
     );
   }
@@ -350,6 +381,8 @@ class RoutesPanel extends StatelessWidget {
           _alt(al[k], k, k == r.sel, al.length > 1 && k == Routing.fastestIdx(al), () {
             if (k != r.sel) a.pickAlt(k);
           }, best: k == 0 && Routing.ranked(al), ranked: Routing.ranked(al)),
+        const AvoidChips(),
+        ElevationCard(r.pts),
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
           child: FilledButton.icon(
@@ -505,7 +538,9 @@ class ListTabs extends StatelessWidget {
 
 String _placeSub(Place p) {
   final ts = tripSeason();
-  return p.t +
+  final rt = Reviews.i.of(p);
+  return (rt != null ? '${rt.text} · ' : '') +
+      p.t +
       (p.own == 'private' ? ' · 🔒 Private property' : '') +
       (p.fee.isNotEmpty ? ' · 🎟 ${p.fee}' : '') +
       (p.season.isNotEmpty ? ' · ${keysOf(p.season).contains(ts) ? '🗓 ' : '⚠ '}Best: ${seasTxt(p.season)}' : '');
@@ -514,9 +549,10 @@ String _placeSub(Place p) {
 class TodoList extends StatelessWidget {
   const TodoList({super.key});
 
-  Widget _dayHead(int d) {
+  Widget _dayHead(BuildContext context, int d) {
     final a = app;
     final st = a.dayStats(d);
+    final wx = dayWeather(d);
     final busy = st.min > 600 && st.v < st.n;
     final r = st.n == 0
         ? 'Free day — move places here with the Day menu'
@@ -534,9 +570,18 @@ class TodoList extends StatelessWidget {
         ]),
         gap(10),
         Expanded(
-            child: Text(r,
-                textAlign: TextAlign.right,
-                style: TextStyle(fontSize: 12, color: busy ? TG.warn : TG.mu))),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text(r, textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: busy ? TG.warn : TG.mu)),
+          if (wx.isNotEmpty) Text(wx, textAlign: TextAlign.right, style: TextStyle(fontSize: 12, color: wx.contains('rain likely') ? TG.warn : TG.mu)),
+          if (st.n > 0)
+            InkWell(
+              onTap: () => openStayEat(context, d),
+              child: const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: Text('🏨 Stay · 🍽 Eat nearby ›', style: TextStyle(fontSize: 12, color: TG.rt, fontWeight: FontWeight.w600)),
+              ),
+            ),
+        ])),
       ]),
     );
   }
@@ -549,6 +594,7 @@ class TodoList extends StatelessWidget {
     final shownDays = <int>{};
     var lastDay = -1;
     var todo = 0;
+    final plan = a.timePlan(); // arrive / leave times, opening hours, sunrise / sunset
     for (var i = 0; i < a.order.length; i++) {
       final o = a.order[i];
       if (a.isV(o.p)) continue;
@@ -557,16 +603,17 @@ class TodoList extends StatelessWidget {
       if (nd > 1 && o.day != lastDay) {
         lastDay = o.day;
         shownDays.add(o.day);
-        items.add(_dayHead(o.day));
+        items.add(_dayHead(context, o.day));
       }
       final l = a.tour != null && i < a.tour!.legs.length ? a.tour!.legs[i] : null;
       final rd = l != null && !l.straight;
+      final sl = i < plan.length ? plan[i] : null;
       items.add(PlaceRow(
         num: '${i + 1}',
         color: nd > 1 ? hexColor(dayCol(o.day)) : TG.mk,
         title: o.p.n,
         sub: _placeSub(o.p),
-        hint: 'Tap for photos, video & directions',
+        hint: sl != null ? '🕘 ${slotText(sl)}${sl.warn.isNotEmpty ? ' · ${sl.bad ? '⚠ ' : ''}${sl.warn}' : ''}' : 'Tap for photos, video & directions',
         right1: a.distTxt(o.p),
         right2: '${rd ? '${l.km.toStringAsFixed(1)} km' : '≈ ${o.leg.toStringAsFixed(1)} km'} from ${i > 0 ? '#$i' : 'start'}${rd ? ' · ${fmt(l.min)}' : ''}',
         selected: i == a.selected,
@@ -594,7 +641,7 @@ class TodoList extends StatelessWidget {
       for (var d = 0; d < nd; d++) {
         final ds = a.dayStats(d);
         if ((a.dayF < 0 || a.dayF == d) && (ds.n == 0 || ds.v == ds.n) && !shownDays.contains(d)) {
-          items.add(_dayHead(d));
+          items.add(_dayHead(context, d));
         }
       }
     }

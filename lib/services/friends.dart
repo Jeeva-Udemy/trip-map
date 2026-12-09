@@ -70,6 +70,9 @@ class Friends extends ChangeNotifier {
   Timer? _poll, _push;
   double? myLat, myLng;
 
+  /// Run after each refresh of the group (the group trip uses the same 15-second update).
+  final List<VoidCallback> pullHooks = [];
+
   String get _me => Auth.sess?.email.toLowerCase() ?? '';
   FGroup? get group {
     for (final g in groups) {
@@ -137,6 +140,9 @@ class Friends extends ChangeNotifier {
       members = asList(j['members']).map((m) => Friend.fromJson(m, _me)).toList()
         ..sort((a, b) => a.me ? -1 : (b.me ? 1 : (b.active ? 1 : 0) - (a.active ? 1 : 0)));
       lastPull = nowMs();
+      for (final f in [...pullHooks]) {
+        f();
+      }
       // keep the road to the friend you're looking at up to date
       final rt = routeTo;
       if (rt != null) {

@@ -134,7 +134,7 @@ String slug(String x) => x
 double metersPerPixel(double lat, double zoom) =>
     156543.03392 * math.cos(lat * math.pi / 180) / math.pow(2, zoom) / 2;
 
-/// Remove accents and punctuation: "Kodaikānal!" -> "kodaikanal"
+/// Remove accents and punctuation: "Kodaikānal!" -> "kodaikanal" (Tamil / Hindi letters are kept)
 String acNorm(String t) {
   var s = t.toLowerCase();
   const from = 'àáâãäåāăąèéêëēĕėęěìíîïĩīĭįòóôõöōŏőùúûüũūŭůűųçćĉċčñńņňýÿŷśšşžźż';
@@ -145,7 +145,8 @@ String acNorm(String t) {
     final i = from.indexOf(c);
     b.write(i >= 0 ? to[i] : c);
   }
-  return b.toString().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+  // Tamil and Devanagari letters are kept, so "மதுரை" / "मदुरै" can be searched too
+  return b.toString().replaceAll(RegExp(r'[^a-z0-9\u0B80-\u0BFF\u0900-\u097F]+'), ' ').trim();
 }
 
 /// Optimal-string-alignment distance with early exit (typo tolerance).

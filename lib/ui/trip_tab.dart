@@ -7,8 +7,11 @@ import '../services/auth.dart';
 import '../services/backend.dart';
 import '../services/geocode.dart';
 import '../services/net.dart';
+import '../services/reviews.dart';
 import 'ac_field.dart';
 import 'common.dart';
+import 'content_ui.dart';
+import 'trip_extras_ui.dart';
 import 'help_sheet.dart';
 import 'sheet_content.dart';
 
@@ -48,6 +51,7 @@ class ProfileCard extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(s.name.isNotEmpty ? s.name : s.email, style: const TextStyle(fontWeight: FontWeight.w700)),
           mu('${s.email}${app.syTxt.isNotEmpty ? ' · ${app.syTxt}' : ''}', size: 12),
+          const PointsChip(), // contributor points and badge
         ])),
         IconButton(tooltip: 'Back up now', onPressed: app.backupNow, icon: const Icon(Icons.sync)),
         OutlinedButton(
@@ -152,6 +156,7 @@ class _TripTabState extends State<TripTab> {
             ),
             if (a.tpShown) _results(),
             gap(8),
+            const TemplatesCard(), // ready-made trips (one tap loads a planned trip)
             const Text('Your trips', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
             gap(8),
             ..._trips(context),
@@ -208,7 +213,8 @@ class _TripTabState extends State<TripTab> {
             gap(8),
             OutlinedButton(onPressed: () => setState(() => a.tpSel = {}), child: const Text('Clear')),
           ]),
-          for (final p in [...d.places]..sort((x, y) => x.d.compareTo(y.d)))
+          // nearest first — well-reviewed places count as a little closer
+          for (final p in [...d.places]..sort((x, y) => (x.d - Reviews.i.bonusKm(x)).compareTo(y.d - Reviews.i.bonusKm(y))))
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               dense: true,
@@ -216,7 +222,7 @@ class _TripTabState extends State<TripTab> {
               value: a.tpSel.containsKey(p.key),
               onChanged: (v) => setState(() => v == true ? a.tpSel[p.key] = 1 : a.tpSel.remove(p.key)),
               title: Text(p.n, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text(p.t, style: TextStyle(color: TG.mu, fontSize: 12)),
+              subtitle: Text('${Reviews.i.of(p) != null ? '${Reviews.i.of(p)!.text} · ' : ''}${p.t}', style: TextStyle(color: TG.mu, fontSize: 12)),
               secondary: Text('${p.d.toStringAsFixed(1)} km from centre', style: const TextStyle(fontSize: 11.5)),
             ),
           if (a.tpLive) Row(children: [spin(), gap(8), mu('Still looking for more places…')]),
@@ -263,6 +269,7 @@ class _TripTabState extends State<TripTab> {
               gap(8),
               Wrap(spacing: 8, children: [
                 FilledButton(onPressed: () => on ? a.go('map') : a.openTrip(t), child: Text(on ? 'Show on map' : 'Open on map')),
+                OutlinedButton(onPressed: () => openBudget(context, t), child: const Text('💰 Budget')),
                 OutlinedButton(onPressed: () => a.finishTrip(t), child: const Text('🏁 Finish')),
                 OutlinedButton(onPressed: () => a.delTrip(t), child: const Text('Delete')),
               ]),

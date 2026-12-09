@@ -87,11 +87,18 @@ mixin NavM on AppBase, TripsM {
   /// Full-screen live navigation to the next place (or the place open in the details).
   Future<void> startNavigation() async {
     if (!trk.on) {
-      await startTrk();
+      await startTrk(nav: true);
       if (!trk.on) return; // location not allowed / off — startTrk already said why
+    } else if (!trk.bg && BgLocation.enabled) {
+      _listen(true); // tracking was on already: keep it going in the background now that you navigate
     }
     trk.follow = true;
     navOn = true;
+    Voice.i.reset();
+    Hazards.i.show(true);
+    final tg = navTarget();
+    if (tg != null) Voice.i.sayK('start', p: tg.n);
+    _prepOffline();
     barMinReq.value = true;
     final d = trk.disp ?? trk.pos;
     if (d != null) cam(CamReq(center: LL(d.a, d.o), zoom: navZoom(), tilt: 55, bearing: d.h));
@@ -101,6 +108,11 @@ mixin NavM on AppBase, TripsM {
   /// ✕ on the navigation screen: back to the map as it was (same trip, places and selection).
   void exitNavigation() {
     navOn = false;
+    if (trk.detour) {
+      curTo = trk.detourPrev;
+      trk.detour = false;
+      trk.detourPrev = null;
+    }
     stopTrk();
     if (detailOpen && legs.isNotEmpty) {
       fitSegs();
@@ -174,7 +186,7 @@ mixin NavM on AppBase, TripsM {
   }
 
   // ---------- GPS tracking & turn-by-turn ----------
-  Future<void> startTrk() async {
+  Future<void> startTrk({bool nav = false}) async {
     if (!await ensureLocation()) return;
     trk.on = true;
     trk.follow = true;
@@ -188,15 +200,110 @@ mixin NavM on AppBase, TripsM {
     try {
       WakelockPlus.enable();
     } catch (_) {}
+    _listen(nav);
+  }
+
+  /// The GPS stream: with [bg] it keeps running with the screen off / another app open (see [BgLocation]).
+  void _listen(bool bg) {
     trk.sub?.cancel();
-    trk.sub = Geolocator.getPositionStream(
-            locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 0))
-        .listen(onPos, onError: (e) {
+    trk.bg = bg && BgLocation.enabled;
+    trk.sub = Geolocator.getPositionStream(locationSettings: BgLocation.settings(navigating: bg)).listen(onPos, onError: (e) {
       trk.banner1 = 'Location unavailable';
       trk.banner2 = 'Turn on Location (GPS) and allow location access for Tour Guide';
       notifyListeners();
       ensureLocation();
     });
+  }
+
+  /// Save the roads around the route for re-routing without signal (once per route, in the background).
+  void _prepOffline() {
+    final r = route;
+    final p = r != null && r.pts.length > 1 ? r.pts : (tour != null ? [for (final l in tour!.legs) ...l.pts] : <LL>[]);
+    if (p.length < 2) return;
+    OfflineRouter.i.load(p).then((ok) {
+      if (!ok && Net.online && (r?.km ?? 10) > 3) OfflineRouter.i.prepare(p);
+    });
+  }
+
+  /// A petrol pump / charger / hotel chosen while navigating: go there first, then back to the trip ([endDetour]).
+  void detourTo(Place p) {
+    if (!trk.detour) trk.detourPrev = curTo;
+    trk.detour = true;
+    curTo = p;
+    curRes = null;
+    trk.rr = null;
+    trk.rrT = 0;
+    trk.offN = 0;
+    Voice.i.reset();
+    if (trk.pos != null) rerouteNav(p);
+    toast('🧭 Going to ${p.n} first', btn: 'Resume trip', ms: 6000, fn: endDetour);
+    notifyListeners();
+  }
+
+  void endDetour() {
+    if (!trk.detour) return;
+    trk.detour = false;
+    curTo = trk.detourPrev;
+    trk.detourPrev = null;
+    curRes = null;
+    trk.rr = null;
+    trk.rrT = 0;
+    Voice.i.reset();
+    final t = navTarget();
+    if (t != null && trk.pos != null) rerouteNav(t);
+    notifyListeners();
+  }
+
+  /// Speed limit of the road at [s] metres along [p], and the "slow down" warning.
+  void _limitCheck(Leg p, double s) {
+    final c = p.cum;
+    if (c == null || c.length < 2 || p.sl.isEmpty) {
+      trk.limit = 0;
+      trk.over = false;
+      trk.overN = 0;
+      return;
+    }
+    var lo = 0, hi = c.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      if (c[mid] <= s) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    final lim = p.limitAt(math.min(lo, c.length - 2));
+    trk.limit = lim;
+    final kmh = trk.spd * 3.6;
+    trk.overN = lim > 0 && kmh > lim + 7 ? trk.overN + 1 : 0;
+    trk.over = trk.overN >= 3; // a few fixes in a row, so one GPS jump doesn't count
+    if (trk.over && nowMs() - trk.slowT > 60000) {
+      trk.slowT = nowMs();
+      Voice.i.sayK('slow', n: '$lim');
+    }
+  }
+
+  /// The nearest reported hazard ahead on the route (within 400 m), spoken ~300 m before.
+  void _hazardCheck(Leg p, double s, ({double a, double o, double acc, double? h}) pos) {
+    trk.hzType = '';
+    trk.hzId = '';
+    final me = LL(pos.a, pos.o);
+    Hazards.i.refresh(me);
+    for (final h in Hazards.i.near(me, 1.2)) {
+      // reported on the other side of a divided road (driving the other way)
+      if (h.h != null && pos.h != null && Hazards.turn(h.h!, pos.h!) > 70) continue;
+      final q = proj(p, h.lat, h.lng);
+      if (q.d > 40) continue;
+      final ahead = q.s - s;
+      if (ahead < 0 || ahead > 400) continue;
+      if (trk.hzType.isEmpty || ahead < trk.hzIn) {
+        trk
+          ..hzType = h.type
+          ..hzId = h.id
+          ..hzIn = ahead;
+      }
+      if (ahead <= 320) Voice.i.once('hz:${h.id}', h.type);
+    }
   }
 
   @override
@@ -206,6 +313,12 @@ mixin NavM on AppBase, TripsM {
     navOn = false;
     trk.sub?.cancel();
     trk.sub = null;
+    trk.bg = false;
+    trk.limit = 0;
+    trk.over = false;
+    trk.hzType = '';
+    Hazards.i.show(false);
+    MapExtras.i.clear('fuel');
     try {
       WakelockPlus.disable();
     } catch (_) {}
@@ -367,7 +480,11 @@ mixin NavM on AppBase, TripsM {
     trk.rrBusy = true;
     final m = navMode();
     final here = LL(pos.a, pos.o);
-    final Future<List<Leg>> job = (m == 'car' || m == 'moto')
+    final off = !Net.online;
+    final Future<List<Leg>> job = off
+        // no signal: work the way out on the phone, on the roads saved around the route
+        ? OfflineRouter.i.route(here, t.ll).then((l) => l == null ? <Leg>[] : [l])
+        : (m == 'car' || m == 'moto')
         ? Routing.altRoutes(Pt('My location', pos.a, pos.o), Pt(t.n, t.a, t.o), const [],
                 tm: m == 'moto' ? 'motorcycle' : 'car')
             .then((l) => List<Leg>.from(l))
@@ -385,9 +502,10 @@ mixin NavM on AppBase, TripsM {
         if (save < math.max(3, trk.remMin * .08)) return; // current route is still good
         trk.rr = (p: b, to: t, steps: b.steps, min: b.min);
         toast('⚡ Faster route found$via — saves ${fmt(save)}', ms: 7000);
+        Voice.i.sayK('faster');
       } else {
         trk.rr = (p: b, to: t, steps: b.steps, min: b.min);
-        toast('🔄 Re-routed$via · ${fmt(b.min)} to ${t.n}', ms: 5000);
+        toast('🔄 Re-routed$via · ${fmt(b.min)} to ${t.n}${off ? ' (offline, on the saved roads)' : ''}', ms: 5000);
       }
       trk.offN = 0;
       navUpdate();
@@ -408,6 +526,8 @@ mixin NavM on AppBase, TripsM {
     }
     trk.disp = (a: pos.a, o: pos.o, acc: pos.acc, h: pos.h);
     final tgt = navTarget();
+    final wasOff = trk.navOff;
+    final canReroute = Net.online || OfflineRouter.i.ready;
     // On the route? Allow for GPS error; a single bad fix doesn't count as leaving the route.
     final tol = math.max(35.0, pos.acc * .8 + 15);
     var onRoute = best != null && best.r.d <= tol;
@@ -438,15 +558,21 @@ mixin NavM on AppBase, TripsM {
       }
       final sc = sum > 0 ? p.len / sum : 1.0;
       RStep? nx;
-      var nd = 0.0;
+      var nd = 0.0, nj = -1;
       for (var j = 1; j < c.steps.length; j++) {
         final sj = ds[j] * sc;
         if (sj > r.s + 8) {
           nx = c.steps[j];
           nd = sj - r.s;
+          nj = j;
           break;
         }
       }
+      // spoken directions (1 km, 300 m and at the turn), speed limit, hazards ahead
+      if (navOn && nx != null) Voice.i.navTurn(p, nj, nx, nd);
+      trk.offline = p.src == 'offline';
+      _limitCheck(p, r.s);
+      _hazardCheck(p, r.s, pos);
       trk.banner1 = nx != null ? '${arrow(nx)} ${nx.x} · in ${dist(nd)}' : '↑ Follow the blue route';
       trk.remMin = c.min * (p.len > 0 ? rem / p.len : 0);
       trk.banner2 = '${dist(rem)} · ~${fmt(trk.remMin)} to ${c.to.n} · GPS ±${pos.acc.round()} m';
@@ -469,13 +595,19 @@ mixin NavM on AppBase, TripsM {
         trk.fastT = nowMs();
         rerouteNav(c.to, check: true);
       }
+      final eta = DateTime.now().add(Duration(minutes: trk.remMin.isFinite ? trk.remMin.round() : 0));
+      NextStopWidget.update('${trk.detour ? 'Detour' : 'Next stop'}: ${c.to.n}', '${fmt(trk.remMin)} · ${dist(rem)} · arrive ${hm(eta)}');
     } else if (tgt != null) {
       final dd = hav(pos.a, pos.o, tgt.a, tgt.o) * 1000;
-      trk.banner1 = best != null && Net.online
+      trk.limit = 0;
+      trk.over = false;
+      trk.hzType = '';
+      trk.banner1 = best != null && canReroute
           ? '🔄 Off route · finding the fastest way to ${tgt.n}…'
           : 'Head ${compass(bearing(LL(pos.a, pos.o), tgt.ll))} to ${tgt.n}';
-      trk.banner2 = '${dist(dd)} straight-line${Net.online ? '' : ' · offline: re-routing needs internet, follow the saved blue route'}';
-      final finding = best != null && Net.online;
+      trk.banner2 = '${dist(dd)} straight-line${Net.online ? '' : (OfflineRouter.i.ready ? ' · offline: re-routing on the roads saved on your phone' : ' · offline: re-routing needs internet, follow the saved blue route')}';
+      final finding = best != null && canReroute;
+      if (finding && !wasOff && navOn) Voice.i.sayK('reroute');
       trk
         ..navOff = finding
         ..navArrow = finding ? '⟲' : '↑'
@@ -483,7 +615,7 @@ mixin NavM on AppBase, TripsM {
         ..navIn = dist(dd)
         ..navTo = tgt.n
         ..remKm = dd / 1000;
-      if (Net.online) rerouteNav(tgt);
+      if (canReroute) rerouteNav(tgt);
     } else {
       // only your location (no place to navigate to): no banner, the blue dot is enough
       trk.banner1 = '';
@@ -501,7 +633,22 @@ mixin NavM on AppBase, TripsM {
       if (hav(pos.a, pos.o, p0.a, p0.o) * 1000 < math.max(60, pos.acc) && !trk.arr.contains(k)) {
         trk.arr.add(k);
         toast('📍 You reached ${p0.n}', btn: 'Mark as viewed', ms: 12000, fn: () => markViewed(p0));
+        if (navOn) Voice.i.once('arr:$k', 'arrived', p: p0.n);
+        GroupTrip.i.arrivedAt(k); // the group sees who reached which stop
+        if (Voice.i.autoGuide) {
+          // audio guide: read the place's description aloud
+          Details.placeInfo(p0, dest?.name ?? '', det).then((o) {
+            if (o.text.isNotEmpty && !Voice.i.reading) Voice.i.read(o.text);
+          }).catchError((_) {});
+        }
       }
+    }
+    // a detour (petrol pump, hotel…) reached: offer to go back to the trip
+    final dt = curTo;
+    if (trk.detour && dt != null && hav(pos.a, pos.o, dt.a, dt.o) * 1000 < math.max(60, pos.acc) && !trk.arr.contains('dt:${dt.key}')) {
+      trk.arr.add('dt:${dt.key}');
+      Voice.i.once('arr:dt:${dt.key}', 'arrived', p: dt.n);
+      toast('📍 You reached ${dt.n}', btn: 'Resume trip', ms: 30000, fn: endDetour);
     }
     notifyListeners();
   }

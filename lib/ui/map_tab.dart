@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../core/store.dart';
 import '../core/util.dart';
+import '../services/diary_store.dart';
+import '../services/map_extras.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
 import '../services/offline_tiles.dart';
@@ -14,8 +16,10 @@ import 'trip_video_3d_sheet.dart';
 import 'common.dart';
 import 'help_sheet.dart';
 import 'map_view.dart';
+import 'nav_extras_ui.dart';
 import 'nav_view.dart';
 import 'places_sheet.dart';
+import 'regions_sheet.dart';
 import '../services/auth.dart';
 import 'sheet_content.dart';
 import 'suggest_page.dart';
@@ -41,6 +45,24 @@ class _MapTabState extends State<MapTab> {
     super.initState();
     app.sheetReq.addListener(_sheet);
     app.barMinReq.addListener(_bar);
+    // a hazard / diary photo marker tapped on the map
+    MapExtras.onTap = (k) {
+      if (!mounted) return;
+      if (k.startsWith('hz:')) {
+        openHazardVote(context, k.substring(3));
+      } else if (k.startsWith('photo:')) {
+        final ph = app.dest?.photos.where((x) => x['id'] == k.substring(6)).firstOrNull;
+        if (ph == null) return;
+        showDialog(
+            context: context,
+            builder: (_) => Dialog(
+                insetPadding: const EdgeInsets.all(10),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Flexible(child: InteractiveViewer(child: DiaryStore.image(toS(ph['path']), fit: BoxFit.contain))),
+                  if (toS(ph['n']).isNotEmpty) Padding(padding: const EdgeInsets.all(10), child: Text(toS(ph['n']))),
+                ])));
+      }
+    };
     // signed in to make a trip video → open the video screen right away
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && app.pendVideo && Auth.signedIn) {
@@ -324,6 +346,21 @@ class _MapTabState extends State<MapTab> {
                 chip('☀️ Light', t == 'light', () => MapStyle.setTheme('light')),
                 chip('🌙 Dark', t == 'dark', () => MapStyle.setTheme('dark')),
               ]),
+              gap(14),
+              mu('Hills'),
+              gap(6),
+              Wrap(spacing: 8, children: [
+                chip('⛰️ Show hills (3D terrain)', MapStyle.terrain(), () {
+                  final on = !MapStyle.terrain();
+                  MapStyle.setTerrain(on);
+                  if (on) {
+                    a.cam(CamReq(tilt: 55));
+                    a.toast('Hills on — tilt the map with two fingers to see them in 3D', ms: 5000);
+                  } else {
+                    a.cam(CamReq(tilt: 0));
+                  }
+                }),
+              ]),
               gap(10),
               mu(Net.online
                   ? 'Map: clean vector map from OpenStreetMap — bridges and flyovers have a darker outline.'
@@ -545,6 +582,8 @@ class _MapTabState extends State<MapTab> {
             a.toast(MapStyle.traffic() ? 'Traffic layer on: green = moving, orange/red = slow' : 'Traffic layer off');
           }),
       OutlinedButton(onPressed: () => openPlacesSheet(context), child: const Text('📌 Offline places')),
+      OutlinedButton(onPressed: () => openRegions(context), child: const Text('🗺️ Download regions')),
+      OutlinedButton(onPressed: () => openNavSettings(context), child: const Text('🔊 Voice & navigation')),
       OutlinedButton(onPressed: () => openHelp(context), child: const Text('💬 Help')),
       DropdownButton<String>(
         value: TG.light ? 'light' : 'dark',
