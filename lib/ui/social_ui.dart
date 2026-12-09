@@ -58,7 +58,9 @@ class _GroupExtrasState extends State<GroupExtras> {
           final mine = a.dest; // the trip on your map (saved or not)
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              const Expanded(child: Text('🧳 Group trip', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16))),
+              Icon(Icons.groups_outlined, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('Group trip', style: TextStyle(fontWeight: FontWeight.w700, fontSize: TS.xl))),
               if (busy || g.loading) spin(16),
             ]),
             if (tr == null) ...[
@@ -71,7 +73,7 @@ class _GroupExtrasState extends State<GroupExtras> {
                   label: Text(mine == null ? 'Open a trip on the map first' : 'Share “${mine.titleText}”')),
             ] else ...[
               Text(tr.titleText, style: const TextStyle(fontWeight: FontWeight.w700)),
-              mu('${tr.range.isNotEmpty ? '📅 ${tr.range} · ' : ''}${tr.chosen.length} places · shared by ${g.by == me ? 'you' : g.by.split('@').first}',
+              mu('${tr.range.isNotEmpty ? '${tr.range} · ' : ''}${tr.chosen.length} places · shared by ${g.by == me ? 'you' : g.by.split('@').first}',
                   size: 12),
               gap(6),
               Wrap(spacing: 8, runSpacing: 6, children: [
@@ -80,7 +82,7 @@ class _GroupExtrasState extends State<GroupExtras> {
                       final t = app.mkTrip(tr, dFrom: tr.dFrom.isNotEmpty ? tr.dFrom : null, dTo: tr.dTo.isNotEmpty ? tr.dTo : null, draft: true);
                       Navigator.of(context).maybePop();
                       app.openTrip(t);
-                      app.toast('The group trip is on your map — tap 💾 Save trip to keep your own copy');
+                      app.toast('The group trip is on your map — tap Save on the trip bar to keep your own copy');
                     },
                     child: const Text('Open on my map')),
                 OutlinedButton(
@@ -89,7 +91,7 @@ class _GroupExtrasState extends State<GroupExtras> {
                       final t = app.mkTrip(tr, sel: sel, useSel: true, dFrom: tr.dFrom.isNotEmpty ? tr.dFrom : null, dTo: tr.dTo.isNotEmpty ? tr.dTo : null, draft: true);
                       Navigator.of(context).maybePop();
                       app.openTrip(t);
-                      app.toast(sel == null ? 'All places kept (no place has more 👎 than 👍)' : 'Planned with the ${sel.length} places the group voted for');
+                      app.toast(sel == null ? 'All places kept (no place has more votes against than for)' : 'Planned with the ${sel.length} places the group voted for');
                     },
                     child: const Text('Plan with the votes')),
                 if (mine != null && mine.id != tr.id)
@@ -109,7 +111,7 @@ class _GroupExtrasState extends State<GroupExtras> {
                       Expanded(
                           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         Text(p.n, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-                        if (r.isNotEmpty) mu('✅ ${r.map((x) => x.short).join(', ')} reached', size: 11.5),
+                        if (r.isNotEmpty) mu('${r.map((x) => x.short).join(', ')} reached', size: 11.5),
                       ])),
                       _vote('👍', v.up, v.mine > 0, () => g.vote(p.key, v.mine > 0 ? 0 : 1)),
                       gap(4),
@@ -126,7 +128,7 @@ class _GroupExtrasState extends State<GroupExtras> {
             Wrap(spacing: 8, runSpacing: 6, children: [
               OutlinedButton.icon(onPressed: () => _meetup(context), icon: const Icon(Icons.handshake_outlined, size: 18), label: const Text('Meet-up point')),
               OutlinedButton.icon(
-                  onPressed: () => openExpenses(context), icon: const Icon(Icons.receipt_long_outlined, size: 18), label: const Text('💸 Expenses')),
+                  onPressed: () => openExpenses(context), icon: const Icon(Icons.receipt_long_outlined, size: 18), label: const Text('Expenses')),
             ]),
           ]);
         },
@@ -166,14 +168,14 @@ class _GroupExtrasState extends State<GroupExtras> {
     MapExtras.i.set('meet', [XPt(spot.ll, 'M', '#00897b', label: spot.n)]);
     final link = 'https://www.google.com/maps/search/?api=1&query=${spot.a},${spot.o}';
     if (!context.mounted) return;
-    await showModalBottomSheet(
+    await showModalBottomSheet(useSafeArea: true,
       context: context,
       backgroundColor: TG.card,
       builder: (c2) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('📍 ${spot.n}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+            Text(spot.n, style: const TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w800)),
             mu(near.isNotEmpty ? 'A place near the middle of the ${pts.length} of you' : 'The middle of the ${pts.length} of you', size: 12.5),
             gap(6),
             for (final m in f.members.where((m) => m.hasPos && (m.active || m.me)))
@@ -201,7 +203,7 @@ class _GroupExtrasState extends State<GroupExtras> {
 void openExpenses(BuildContext context) {
   final code = Friends.i.cur;
   if (code.isEmpty) return;
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -264,7 +266,9 @@ class _ExpensesState extends State<_Expenses> {
       padding: EdgeInsets.fromLTRB(16, 14, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
       child: ListView(children: [
         Row(children: [
-          const Expanded(child: Text('💸 Expenses', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
+          Icon(Icons.receipt_long_outlined, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('Expenses', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
           if (busy) spin(16),
           IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),

@@ -3,69 +3,16 @@ import 'package:flutter/material.dart';
 import '../core/models.dart';
 import '../core/static_data.dart';
 import '../core/util.dart';
-import '../services/auth.dart';
 import '../services/backend.dart';
 import '../services/geocode.dart';
 import '../services/net.dart';
 import '../services/reviews.dart';
 import 'ac_field.dart';
 import 'common.dart';
-import 'content_ui.dart';
 import 'trip_extras_ui.dart';
 import 'help_sheet.dart';
+import 'settings_sheet.dart';
 import 'sheet_content.dart';
-
-/// Profile / backup status card (Trip, History and Admin pages).
-class ProfileCard extends StatelessWidget {
-  const ProfileCard({super.key});
-  @override
-  Widget build(BuildContext context) {
-    final s = Auth.sess;
-    if (s == null || s.guest) {
-      return TgCard(
-        child: Row(children: [
-          const CircleAvatar(child: Text('👤')),
-          gap(10),
-          Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Guest', style: TextStyle(fontWeight: FontWeight.w700)),
-            mu('Trips are saved on this device only', size: 12),
-          ])),
-          FilledButton(
-              onPressed: () {
-                app.loginShown = true;
-                app.notify();
-              },
-              child: const Text('Sign in')),
-        ]),
-      );
-    }
-    return TgCard(
-      child: Row(children: [
-        CircleAvatar(
-          backgroundImage: s.pic.isNotEmpty ? NetworkImage(s.pic) : null,
-          child: s.pic.isEmpty ? Text(s.name.isNotEmpty ? s.name[0] : '?') : null,
-        ),
-        gap(10),
-        Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(s.name.isNotEmpty ? s.name : s.email, style: const TextStyle(fontWeight: FontWeight.w700)),
-          mu('${s.email}${app.syTxt.isNotEmpty ? ' · ${app.syTxt}' : ''}', size: 12),
-          const PointsChip(), // contributor points and badge
-        ])),
-        IconButton(tooltip: 'Back up now', onPressed: app.backupNow, icon: const Icon(Icons.sync)),
-        OutlinedButton(
-            onPressed: () async {
-              if (await uiConfirm(context, 'Sign out?',
-                  'Sign out of ${s.email}? Your trips stay backed up in your Google account and come back when you sign in again.', 'Sign out')) {
-                app.signOutApp();
-              }
-            },
-            child: const Text('Sign out')),
-      ]),
-    );
-  }
-}
 
 class TripTab extends StatefulWidget {
   const TripTab({super.key});
@@ -90,28 +37,27 @@ class _TripTabState extends State<TripTab> {
       listenable: app,
       builder: (context, _) {
         final a = app;
-        return RefreshIndicator(
+        // the place picker's main button stays at the bottom of the page while you tick places
+        final d = a.tpD;
+        final bar = a.tpShown && d != null && d.places.isNotEmpty;
+        final n = a.tpSel.length;
+        final nd = (Trip()
+              ..dFrom = dF
+              ..dTo = dT)
+            .nDays;
+        final list = RefreshIndicator(
           onRefresh: () async {
             if (Net.online) a.sync();
             await a.loadMine();
             seaComm = null;
             a.toast('Updated');
           },
-          child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 100), children: [
-            ProfileCard(),
+          child: ListView(padding: EdgeInsets.fromLTRB(14, 10, 14, bar ? 110 : 100), children: [
             Row(children: [
-              const Expanded(child: Text('Plan a trip', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
-              IconButton(tooltip: 'Seasonal trip ideas', onPressed: () => openSeasonal(context), icon: const Text('🌦️', style: TextStyle(fontSize: 20))),
-              Stack(children: [
-                IconButton(tooltip: 'Help & Support', onPressed: () => openHelp(context), icon: const Text('💬', style: TextStyle(fontSize: 20))),
-                if (a.helpDot()) const Positioned(right: 8, top: 8, child: CircleAvatar(radius: 4, backgroundColor: Colors.red)),
-              ]),
-              Switch(
-                  value: !TG.light,
-                  onChanged: (v) {
-                    setTheme(v ? 'dark' : 'light');
-                    a.toast(v ? 'Night mode on' : 'Day mode on');
-                  }),
+              Expanded(child: pageTitle('Plan a trip')),
+              IconButton(tooltip: 'Seasonal trip ideas', onPressed: () => openSeasonal(context), icon: const Icon(Icons.wb_sunny_outlined)),
+              IconButton(tooltip: 'Help & support', onPressed: () => openHelp(context), icon: const Icon(Icons.help_outline)),
+              const ProfileButton(),
             ]),
             gap(6),
             TgCard(
@@ -148,45 +94,66 @@ class _TripTabState extends State<TripTab> {
                 gap(10),
                 SizedBox(
                     width: double.infinity,
-                    child: FilledButton(
+                    child: FilledButton.icon(
                         onPressed: a.busyN > 0 ? null : () => a.tFind(sC.text.trim(), dC.text.trim(), dF, dT, r),
-                        child: const Text('Find tourist places'))),
+                        icon: const Icon(Icons.travel_explore),
+                        label: const Text('Find tourist places'))),
                 if (a.tpMsg.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: mu(a.tpMsg)),
               ]),
             ),
             if (a.tpShown) _results(),
             gap(8),
             const TemplatesCard(), // ready-made trips (one tap loads a planned trip)
-            const Text('Your trips', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+            pageTitle('Your trips', size: TS.xl),
             gap(8),
             ..._trips(context),
             gap(10),
             Row(children: [
-              const Expanded(child: Text('My place suggestions', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700))),
-              FilledButton.icon(
-                  onPressed: () {
-                    a.go('map');
-                    a.sugMode = true;
-                    a.sheet('peek');
-                    a.notify();
-                  },
+              Expanded(child: pageTitle('My place suggestions', size: TS.xl)),
+              FilledButton.tonalIcon(
+                  onPressed: startSuggest,
                   icon: const Icon(Icons.add_location_alt_outlined, size: 18),
-                  label: const Text('Suggest a place')),
+                  label: const Text('Suggest')),
             ]),
             gap(8),
             ..._mySug(context),
           ]),
         );
+        if (!bar) return list;
+        return Stack(children: [
+          list,
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 12,
+            child: Material(
+              color: TG.card,
+              elevation: 8,
+              borderRadius: BorderRadius.circular(16),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+                child: Row(children: [
+                  Expanded(
+                    child: Text(
+                        n == 0
+                            ? 'Tick the places you want'
+                            : '$n place${n > 1 ? 's' : ''}${nd > 1 ? ' · $nd days, ~${(n / nd).ceil()} a day' : ''}',
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                  FilledButton.icon(
+                      onPressed: n == 0 ? null : () => a.tShow(dF, dT),
+                      icon: const Icon(Icons.map_outlined, size: 18),
+                      label: const Text('Show on map')),
+                ]),
+              ),
+            ),
+          ),
+        ]);
       });
 
   Widget _results() {
     final a = app;
     final d = a.tpD;
-    final nd = (Trip()
-          ..dFrom = dF
-          ..dTo = dT)
-        .nDays;
-    final n = a.tpSel.length;
     return TgCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (d == null) ...[
@@ -222,19 +189,10 @@ class _TripTabState extends State<TripTab> {
               value: a.tpSel.containsKey(p.key),
               onChanged: (v) => setState(() => v == true ? a.tpSel[p.key] = 1 : a.tpSel.remove(p.key)),
               title: Text(p.n, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('${Reviews.i.of(p) != null ? '${Reviews.i.of(p)!.text} · ' : ''}${p.t}', style: TextStyle(color: TG.mu, fontSize: 12)),
-              secondary: Text('${p.d.toStringAsFixed(1)} km from centre', style: const TextStyle(fontSize: 11.5)),
+              subtitle: Text('${Reviews.i.of(p) != null ? '${Reviews.i.of(p)!.text} · ' : ''}${p.t}', style: TextStyle(color: TG.mu, fontSize: TS.s)),
+              secondary: Text('${p.d.toStringAsFixed(1)} km from centre', style: const TextStyle(fontSize: TS.s)),
             ),
           if (a.tpLive) Row(children: [spin(), gap(8), mu('Still looking for more places…')]),
-          gap(8),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-                onPressed: n == 0 ? null : () => a.tShow(dF, dT),
-                child: Text(n > 0
-                    ? 'Show route on map ($n place${n > 1 ? 's' : ''}${nd > 1 ? ' over $nd days, ~${(n / nd).ceil()} a day' : ''})'
-                    : 'Tick at least one place')),
-          ),
         ],
       ]),
     );
@@ -248,32 +206,79 @@ class _TripTabState extends State<TripTab> {
         return c != 0 ? c : y.created.compareTo(x.created);
       });
     if (l.isEmpty) {
-      return [mu('No planned trips yet. Plan one above — it stays here until you finish it, then moves to History.')];
+      return [
+        const EmptyState(
+            icon: Icons.luggage_outlined,
+            text: 'No planned trips yet. Plan one above — it stays here until you finish it, then moves to History.'),
+      ];
     }
     return [
       for (final t in l)
         Builder(builder: (_) {
           final on = a.dest != null && a.dest!.id == t.id;
           final st = t.tstatus;
-          return TgCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(t.titleText, style: const TextStyle(fontWeight: FontWeight.w700)),
-                  mu('📅 ${t.range}${t.nDays > 1 ? ' (${t.nDays} days)' : ''} · ${t.visitedList.length} of ${t.chosen.length} places visited',
-                      size: 12),
-                ])),
-                Badge2(on ? 'On map' : st, green: on || st == 'Ongoing'),
-              ]),
-              gap(8),
-              Wrap(spacing: 8, children: [
-                FilledButton(onPressed: () => on ? a.go('map') : a.openTrip(t), child: Text(on ? 'Show on map' : 'Open on map')),
-                OutlinedButton(onPressed: () => openBudget(context, t), child: const Text('💰 Budget')),
-                OutlinedButton(onPressed: () => a.finishTrip(t), child: const Text('🏁 Finish')),
-                OutlinedButton(onPressed: () => a.delTrip(t), child: const Text('Delete')),
-              ]),
-            ]),
+          final v = t.visitedList.length, c = t.chosen.length;
+          return Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(color: TG.card, borderRadius: BorderRadius.circular(16), border: Border.all(color: TG.bd)),
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () => on ? a.go('map') : a.openTrip(t),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    CircleAvatar(
+                        backgroundColor: TG.mk.withValues(alpha: .15), child: Icon(Icons.luggage_outlined, color: TG.mk)),
+                    gap(12),
+                    Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Row(children: [
+                        Expanded(
+                            child: Text(t.titleText,
+                                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: TS.l))),
+                        gap(6),
+                        Badge2(on ? 'On map' : st, green: on || st == 'Ongoing'),
+                      ]),
+                      gap(2),
+                      iconText(Icons.event_note_outlined, '${t.range}${t.nDays > 1 ? ' · ${t.nDays} days' : ''}'),
+                      gap(8),
+                      // progress: places visited out of the places chosen
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                            value: c == 0 ? 0 : v / c, minHeight: 6, backgroundColor: TG.soft, color: TG.mk),
+                      ),
+                      gap(4),
+                      mu('$v of $c places visited', size: TS.s),
+                    ])),
+                    PopupMenuButton<String>(
+                      tooltip: 'More',
+                      icon: const Icon(Icons.more_vert),
+                      onSelected: (x) {
+                        switch (x) {
+                          case 'open':
+                            on ? a.go('map') : a.openTrip(t);
+                          case 'budget':
+                            openBudget(context, t);
+                          case 'finish':
+                            a.finishTrip(t);
+                          case 'del':
+                            a.delTrip(t); // shows Undo
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        menuItem('open', Icons.map_outlined, on ? 'Show on map' : 'Open on map'),
+                        menuItem('budget', Icons.savings_outlined, 'Budget'),
+                        menuItem('finish', Icons.flag_outlined, 'Finish trip'),
+                        menuItem('del', Icons.delete_outline, 'Delete', color: TG.bad),
+                      ],
+                    ),
+                  ]),
+                ),
+              ),
+            ),
           );
         })
     ];
@@ -284,7 +289,7 @@ class _TripTabState extends State<TripTab> {
     final out = <Widget>[];
     for (final mv in a.myPlaces().reversed) {
       final m = asMap(mv);
-      out.add(_sugCard(toS(m['n']), '${toS(m['t'])}${toS(m['fee']).isNotEmpty ? ' · 🎟 ${toS(m['fee'])}' : ''}', 'Private', false,
+      out.add(_sugCard(toS(m['n']), '${toS(m['t'])}${toS(m['fee']).isNotEmpty ? ' · Entry ${toS(m['fee'])}' : ''}', 'Private', false,
           toI(m['created']), '', const [],
           extra: OutlinedButton(
               onPressed: () async {
@@ -295,12 +300,14 @@ class _TripTabState extends State<TripTab> {
                   a.toast('Private place deleted');
                 }
               },
-              child: const Text('🗑 Delete'))));
+              child: const Text('Delete'))));
     }
     final q = a.queued(), mine = a.mine();
     if (q.isEmpty && mine.isEmpty && out.isEmpty) {
       return [
-        mu('Know a spot we are missing? Tap “📌 Suggest a place”, drop a pin (or use your live location) and add photos or videos. An admin checks it, then it shows up for everyone.')
+        const EmptyState(
+            icon: Icons.add_location_alt_outlined,
+            text: 'Know a spot we are missing? Tap Suggest, drop a pin (or use your live location) and add photos or videos. An admin checks it, then it shows up for everyone.')
       ];
     }
     for (final x in q) {
@@ -309,19 +316,19 @@ class _TripTabState extends State<TripTab> {
     }
     const st = {
       'pending': ['Waiting for review', ''],
-      'approved': ['Added ✓', 'g'],
+      'approved': ['Added', 'g'],
       'rejected': ['Not added', ''],
       'uploading': ['Upload incomplete', '']
     };
     for (final r in mine) {
       final s = st[r['status']] ?? [toS(r['status']), ''];
       final fe = r['kind'] == 'fee', tk = r['kind'] == 'time';
-      final title = '${fe ? '🎟 Entry fee · ' : tk ? '🗓 Best time · ' : ''}${toS(r['name'])}';
+      final title = '${fe ? 'Entry fee · ' : tk ? 'Best time · ' : ''}${toS(r['name'])}';
       final sub = tk
           ? [seasTxt(toS(r['season'])), todTxt(toS(r['tod']))].where((x) => x.isNotEmpty).join(' · ')
           : fe
               ? toS(r['fee'])
-              : '${toS(r['category'])}${r['ownership'] == 'private' ? ' · 🔒 Private property' : ''}${toS(r['fee']).isNotEmpty ? ' · 🎟 ${toS(r['fee'])}' : ''}';
+              : '${toS(r['category'])}${r['ownership'] == 'private' ? ' · Private property' : ''}${toS(r['fee']).isNotEmpty ? ' · Entry ${toS(r['fee'])}' : ''}';
       final created = DateTime.tryParse(toS(r['created']))?.millisecondsSinceEpoch ?? toI(r['created']);
       out.add(_sugCard(title, sub, s[0], s[1] == 'g', created, toS(r['adminNote']), asList(r['media']).map(asMap).toList()));
     }
@@ -390,7 +397,7 @@ Future<void> _loadSeasonal() async {
 }
 
 void openSeasonal(BuildContext context) {
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -458,13 +465,17 @@ class _SeasonalSheetState extends State<SeasonalSheet> {
     if (me != null) f.sort((x, y) => x.km!.compareTo(y.km!));
     return ListView(padding: const EdgeInsets.all(16), children: [
       Row(children: [
-        const Expanded(child: Text('🌦️ Seasonal ideas', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
+        Icon(Icons.wb_sunny_outlined, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('Seasonal ideas', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
         IconButton(tooltip: 'Close', onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
       ]),
       Wrap(spacing: 6, runSpacing: 6, children: [
         for (final x in seas)
           ChoiceChip(
-            label: Text('${x.ic} ${x.n}${x.k == now ? ' · now' : ''}\n${x.m}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 12)),
+            avatar: Icon(x.icon, size: 18),
+            showCheckmark: false,
+            label: Text('${x.n}${x.k == now ? ' · now' : ''}\n${x.m}', textAlign: TextAlign.center, style: const TextStyle(fontSize: TS.s)),
             selected: x.k == kk,
             onSelected: (_) => setState(() {
               k = x.k;
@@ -474,7 +485,7 @@ class _SeasonalSheetState extends State<SeasonalSheet> {
       ]),
       gap(10),
       mu('${kk == now ? 'It is ${s.n.toLowerCase()} now. ' : ''}${f.length} place${f.length == 1 ? '' : 's'} at their best in ${s.n.toLowerCase()} (${s.m})'
-          '${me != null ? ', nearest to you first.' : '. Tap 📍 in the planner to sort by distance.'}'),
+          '${me != null ? ', nearest to you first.' : '. Allow location access to sort by distance.'}'),
       gap(8),
       if (f.isEmpty) mu('No ideas for this season yet.'),
       for (final x in f.take(n))

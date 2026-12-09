@@ -35,7 +35,7 @@ const regionBoxes = <String, (double, double, double, double)>{
 
 /// ⋯ → "🗺️ Download regions": the map and the place search of a whole state, with size, progress and delete.
 void openRegions(BuildContext context) {
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -113,11 +113,13 @@ class _RegionsState extends State<_Regions> {
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       child: ListView(children: [
         Row(children: [
-          const Expanded(child: Text('🗺️ Download regions', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
+          Icon(Icons.map_outlined, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('Download map regions', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
           IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         mu('Save the map (and the place search, where available) of a whole state, to use with no signal. '
-            'Saved trips also keep their own detailed map with “⬇ Save offline”.'),
+            'Saved trips also keep their own detailed map with “Save this trip offline” in Settings.'),
         gap(8),
         if (kIsWeb)
           mu('Downloading regions works in the Android and iOS app (browsers can\'t keep maps offline).')
@@ -155,7 +157,7 @@ class _RegionsState extends State<_Regions> {
                         working
                             ? prog
                             : saved != null
-                                ? '✓ Saved${dayMonOf(saved)}${ps != null && ps.$2 > 0 ? ' · place search ${ps.$1} of ${ps.$2} areas' : ''}'
+                                ? 'Saved${dayMonOf(saved)}${ps != null && ps.$2 > 0 ? ' · place search ${ps.$1} of ${ps.$2} areas' : ''}'
                                 : '~${_mb(mapB + plB)}${plB > 0 ? ' (map ${_mb(mapB)} + places ${_mb(plB)})' : ''}',
                         size: 12),
                   ])),

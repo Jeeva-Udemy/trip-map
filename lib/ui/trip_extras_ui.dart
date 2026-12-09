@@ -15,7 +15,7 @@ import 'common.dart';
 
 // ---------------------------------------------------------------- 💰 budget
 void openBudget(BuildContext context, Trip t) {
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -92,7 +92,9 @@ class _BudgetSheetState extends State<_BudgetSheet> {
       padding: EdgeInsets.fromLTRB(16, 14, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
       child: ListView(children: [
         Row(children: [
-          const Expanded(child: Text('💰 Trip budget', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
+          Icon(Icons.savings_outlined, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('Trip budget', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
           IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         mu(t.titleText),
@@ -108,7 +110,7 @@ class _BudgetSheetState extends State<_BudgetSheet> {
                     }
                   : null,
               icon: const Icon(Icons.remove_circle_outline)),
-          Text('${b.people}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          Text('${b.people}', style: const TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w800)),
           IconButton(tooltip: 'More', 
               onPressed: () {
                 b.people++;
@@ -132,19 +134,19 @@ class _BudgetSheetState extends State<_BudgetSheet> {
           },
         ),
         const Divider(),
-        row('⛽ Fuel', s.fuel,
+        row('Fuel', s.fuel,
             sub: '${s.km.toStringAsFixed(0)} km${road > 0 ? ' (${road.toStringAsFixed(0)} km road${b.ret ? ' × 2' : ''} + ${tour.toStringAsFixed(0)} km between places)' : ''} · ${s.litres.toStringAsFixed(1)} litres'),
-        row('🎟 Entry fees', s.fees,
+        row('Entry fees', s.fees,
             sub: '${places.length - s.unknownFees} of ${places.length} places known${s.unknownFees > 0 ? ' · add missing fees in the place details' : ''}'),
-        row('🍽 Food', s.food, sub: '${b.people} × ${t.nDays} day${t.nDays > 1 ? 's' : ''}'),
-        if (b.stay > 0) row('🏨 Stay', s.stay, sub: '${t.nDays - 1} night${t.nDays - 1 == 1 ? '' : 's'}'),
-        if (b.tolls > 0) row('🛣️ Tolls', b.tolls),
+        row('Food', s.food, sub: '${b.people} × ${t.nDays} day${t.nDays > 1 ? 's' : ''}'),
+        if (b.stay > 0) row('Stay', s.stay, sub: '${t.nDays - 1} night${t.nDays - 1 == 1 ? '' : 's'}'),
+        if (b.tolls > 0) row('Tolls', b.tolls),
         if (b.other > 0) row('Other', b.other),
         const Divider(),
         row('Total', s.total, bold: true),
         row('Each person pays', s.each, bold: true, sub: 'split equally among ${b.people}'),
         gap(6),
-        mu('Track what everyone actually paid during the trip in 👥 Friends → your group → 💸 Expenses.', size: 12),
+        mu('Track what everyone actually paid during the trip in Friends → your group → Expenses.', size: 12),
       ]),
     );
   }
@@ -162,7 +164,7 @@ void openStayEat(BuildContext context, int day) {
   final l = a.order.where((o) => o.day == day).toList();
   if (l.isEmpty) return;
   final end = l.last.p;
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -213,20 +215,22 @@ class _StayEatState extends State<_StayEat> {
       child: ListView(children: [
         Row(children: [
           Expanded(
-              child: Text('Day ${widget.day + 1} · ${eat ? '🍽 Eat' : '🏨 Stay'} near ${e.n}',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
+              child: Text('Day ${widget.day + 1} · ${eat ? 'Eat' : 'Stay'} near ${e.n}',
+                  style: const TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w800))),
           IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         Wrap(spacing: 8, children: [
           ChoiceChip(
-              label: const Text('🏨 Stay'),
+              avatar: const Icon(Icons.hotel_outlined, size: 18),
+                label: const Text('Stay'),
               selected: !eat,
               onSelected: (_) {
                 eat = false;
                 _load();
               }),
           ChoiceChip(
-              label: const Text('🍽 Eat'),
+              avatar: const Icon(Icons.restaurant_outlined, size: 18),
+                label: const Text('Eat'),
               selected: eat,
               onSelected: (_) {
                 eat = true;
@@ -259,7 +263,7 @@ class _StayEatState extends State<_StayEat> {
         for (final x in l)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: Text(eat ? '🍽' : '🏨', style: const TextStyle(fontSize: 22)),
+            leading: Icon(eat ? Icons.restaurant_outlined : Icons.hotel_outlined, color: TG.mk),
             title: Text(x.$1.n, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: mu('${x.$2 < 1 ? '${(x.$2 * 1000).round()} m' : '${x.$2.toStringAsFixed(1)} km'} from ${e.n}'
                 '${x.$1.c.isNotEmpty ? ' · ${x.$1.c.replaceAll('_', ' ')}' : ''}', size: 12),
@@ -300,7 +304,7 @@ class _TemplatesCardState extends State<TemplatesCard> {
     final v = l;
     if (v == null || v.isEmpty) return const SizedBox.shrink();
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('Ready-made trips', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+      const Text('Ready-made trips', style: TextStyle(fontSize: TS.xxl, fontWeight: FontWeight.w700)),
       mu('One tap loads a planned trip — change the dates and places as you like.', size: 12),
       gap(8),
       SizedBox(
@@ -350,7 +354,7 @@ Future<void> loadTemplate(BuildContext context, TripTemplate t) async {
   final tt = app.mkTrip(d, dFrom: d.dFrom, dTo: d.dTo, draft: true);
   tt.title = t.title;
   app.openTrip(tt);
-  app.toast('“${t.title}” loaded — tap 💾 Save trip to keep it. Set your start in the search bar for the road route.', ms: 7000);
+  app.toast('“${t.title}” loaded — tap Save on the trip bar to keep it. Set your start in the search bar for the road route.', ms: 7000);
 }
 
 /// Admin: save the trip on the map as a ready-made trip.
@@ -358,7 +362,7 @@ Future<void> saveAsTemplate(BuildContext context, Trip t) async {
   final title = TextEditingController(text: '${t.name.split(',').first} ${t.nDays} day${t.nDays > 1 ? 's' : ''}');
   final about = TextEditingController();
   await uiModal(context,
-      title: '📋 Save as a ready-made trip',
+      title: 'Save as a ready-made trip',
       msg: 'Everyone sees it under Trip → Ready-made trips. Your start, dates and visited places are not shared.',
       body: Column(children: [
         TextField(controller: title, decoration: const InputDecoration(labelText: 'Title, e.g. Ooty 2 days')),
@@ -376,7 +380,7 @@ Future<void> saveAsTemplate(BuildContext context, Trip t) async {
 
 // ---------------------------------------------------------------- 📷 photo diary
 void openPhotoDiary(BuildContext context, Trip t) {
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -407,7 +411,7 @@ class _DiaryState extends State<_Diary> {
   void _saved() {
     final t = widget.t;
     if (t.draft) {
-      app.toast('Save the trip (💾) to keep its photos');
+      app.toast('Save the trip (Save on the trip bar) to keep its photos');
     } else {
       app.saveTrip(t);
     }
@@ -421,7 +425,7 @@ class _DiaryState extends State<_Diary> {
       final g = app.trk.pos != null ? LL(app.trk.pos!.a, app.trk.pos!.o) : (app.gpsPos != null ? app.gpsPos!.ll : null);
       final r = await PhotoDiary.pick(widget.t, here: g);
       if (r.$1 > 0) {
-        app.toast('${r.$1} photo${r.$1 > 1 ? 's' : ''} added${r.$2 > 0 ? ' · ${r.$2} without a location (tap 📍 to pin them where you are)' : ''}',
+        app.toast('${r.$1} photo${r.$1 > 1 ? 's' : ''} added${r.$2 > 0 ? ' · ${r.$2} without a location (tap the pin button to place them where you are)' : ''}',
             ms: 6000);
       }
       _saved();
@@ -438,7 +442,9 @@ class _DiaryState extends State<_Diary> {
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       child: ListView(children: [
         Row(children: [
-          const Expanded(child: Text('📷 Photo diary', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
+          Icon(Icons.photo_library_outlined, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('Photo diary', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
           IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         mu('Photos from this trip, pinned where you took them (from the GPS the camera saves in each photo). '

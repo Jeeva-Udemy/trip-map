@@ -15,7 +15,7 @@ name: Build Android, Web & iOS
 
 on:
   push:
-    branches: [main]
+    branches: [main, test]   # "test": builds the app (APK, web, iOS check) without publishing the website
     paths-ignore: ['neon/**', 'backend/**', '**.md', 'tool/places/**', '.github/workflows/places.yml']
   workflow_dispatch:
 
@@ -113,6 +113,7 @@ jobs:
 
   deploy-web:
     needs: android-and-web
+    if: github.ref == 'refs/heads/main'   # only main goes live on GitHub Pages
     runs-on: ubuntu-latest
     continue-on-error: true   # skipped gracefully if GitHub Pages isn't enabled yet
     environment:

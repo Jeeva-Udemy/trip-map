@@ -158,7 +158,7 @@ mixin SearchM on AppBase, TripsM {
         note = 'Offline: opened your saved copy.';
         openSaved(d);
       } else {
-        say('You are offline. Only saved destinations open without internet — pick one from ⋯ → Saved offline.');
+        say('You are offline. Only saved trips open without internet — open one from the Trip tab.');
       }
       return;
     }
@@ -251,7 +251,7 @@ mixin SearchM on AppBase, TripsM {
       load(d);
       sheet('half');
       barMinReq.value = true;
-      if (d.places.isEmpty && tripMode) say('No tourist places in our database around ${d.name} yet. Try a bigger radius (⋯), or suggest a place with “Add place”.');
+      if (d.places.isEmpty && tripMode) say('No tourist places in our database around ${d.name} yet. Try a bigger distance (the km button above the list), or suggest a missing place in Settings.');
     } catch (e) {
       final m = errMsg(e, 'Search failed. Check your internet connection and tap Go again.');
       final sd = findSaved(q);
@@ -322,7 +322,7 @@ mixin SearchM on AppBase, TripsM {
       d.places = p;
       load(d);
       sheet('half');
-      if (p.isEmpty) say('No tourist places in our database around ${d.name} yet. Try a bigger radius (⋯), or suggest a place with “Add place”.');
+      if (p.isEmpty) say('No tourist places in our database around ${d.name} yet. Try a bigger distance (the km button above the list), or suggest a missing place in Settings.');
     } catch (e) {
       say(errMsg(e, 'Could not load the tourist places. Check your internet and try again.'));
     } finally {

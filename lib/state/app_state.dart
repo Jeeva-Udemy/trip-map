@@ -241,7 +241,7 @@ abstract class AppBase extends ChangeNotifier {
   final dm = Dm();
   int dmT = 0;
   String note = '';
-  String msg = 'Plan a trip in the Trip tab, or enter a Start and Destination above and tap Go.';
+  String msg = 'Where to? Search a destination above, or plan a full trip in the Trip tab.';
   Map<String, String>? msgSrc;
   int msgCount = 0;
   Map<String, int> pickSel = {};

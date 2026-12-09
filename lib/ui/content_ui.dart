@@ -53,15 +53,15 @@ class _PlaceReviewsState extends State<PlaceReviews> {
         Expanded(
             child: Text(
                 rt != null ? '${_stars(rt.avg)}  ${rt.avg.toStringAsFixed(1)} · ${rt.count} review${rt.count == 1 ? '' : 's'}' : '☆ No reviews yet',
-                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600))),
+                style: const TextStyle(fontSize: TS.body, fontWeight: FontWeight.w600))),
         TextButton(onPressed: () => writeReview(context, widget.p, then: _load), child: const Text('Write a review')),
       ]),
       for (final x in (all ? l : l.take(3)))
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${_stars(x.stars.toDouble())}  ${x.name.isNotEmpty ? x.name : 'Traveller'} · ${dayMon(x.t)}', style: TextStyle(fontSize: 12, color: TG.mu)),
-            if (x.text.isNotEmpty) Text(x.text, style: const TextStyle(fontSize: 13)),
+            Text('${_stars(x.stars.toDouble())}  ${x.name.isNotEmpty ? x.name : 'Traveller'} · ${dayMon(x.t)}', style: TextStyle(fontSize: TS.s, color: TG.mu)),
+            if (x.text.isNotEmpty) Text(x.text, style: const TextStyle(fontSize: TS.m)),
           ]),
         ),
       if (l.length > 3) TextButton(onPressed: () => setState(() => all = !all), child: Text(all ? 'Show fewer' : 'All ${l.length} reviews')),
@@ -123,8 +123,8 @@ Widget hoursLine(Place p, DateTime day) {
   return Padding(
     padding: const EdgeInsets.only(bottom: 4),
     child: Text(
-        '🕘 ${t.isNotEmpty ? '${wdDayMon(day).split(',').first}: $t' : 'Opening hours known'}${closed.isNotEmpty && closed.length < 7 ? ' · closed ${closed.join(', ')}' : ''}',
-        style: TextStyle(fontSize: 13, color: h.closedOn(day) ? TG.bad : null)),
+        'Open ${t.isNotEmpty ? '${wdDayMon(day).split(',').first}: $t' : 'Opening hours known'}${closed.isNotEmpty && closed.length < 7 ? ' · closed ${closed.join(', ')}' : ''}',
+        style: TextStyle(fontSize: TS.m, color: h.closedOn(day) ? TG.bad : null)),
   );
 }
 
@@ -169,7 +169,7 @@ class _PointsChipState extends State<PointsChip> {
       padding: const EdgeInsets.only(top: 4),
       child: InkWell(
         onTap: () => openPoints(context, v),
-        child: Text('${toS(v['badge'])} · ${toI(v['points'])} points', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+        child: Text('${toS(v['badge'])} · ${toI(v['points'])} points', style: const TextStyle(fontSize: TS.s, fontWeight: FontWeight.w700)),
       ),
     );
   }
@@ -177,7 +177,7 @@ class _PointsChipState extends State<PointsChip> {
 
 void openPoints(BuildContext context, Map<String, dynamic> v) {
   final next = asMap(v['next']);
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     isScrollControlled: true,
@@ -186,7 +186,7 @@ void openPoints(BuildContext context, Map<String, dynamic> v) {
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: ListView(children: [
-          Text('${toS(v['badge'])} · ${toI(v['points'])} points', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+          Text('${toS(v['badge'])} · ${toI(v['points'])} points', style: const TextStyle(fontSize: TS.xxl, fontWeight: FontWeight.w800)),
           if (next.isNotEmpty) mu('${toI(next['at']) - toI(v['points'])} more points to ${toS(next['badge'])}'),
           gap(10),
           mu('Points for what admins approve: a new place 10 · each photo / video 2 · entry fee 3 · best time 3 · review 2.', size: 12.5),
@@ -206,7 +206,7 @@ void openPoints(BuildContext context, Map<String, dynamic> v) {
                   ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
-                    leading: CircleAvatar(radius: 14, child: Text('${i + 1}', style: const TextStyle(fontSize: 12))),
+                    leading: CircleAvatar(radius: 14, child: Text('${i + 1}', style: const TextStyle(fontSize: TS.s))),
                     title: Text(toS(l[i]['who'])),
                     subtitle: Text(toS(l[i]['badge'])),
                     trailing: Text('${toI(l[i]['points'])}', style: const TextStyle(fontWeight: FontWeight.w800)),
@@ -311,7 +311,7 @@ class _TemplatesAdminState extends State<TemplatesAdmin> {
 
   @override
   Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        mu('To add one: open a trip on the map, choose its places and days, then tap ⋯ on the trip bar → “📋 Save as a ready-made trip”.',
+        mu('To add one: open a trip on the map, choose its places and days, then tap the menu on the trip bar → “Save as a ready-made trip”.',
             size: 12.5),
         gap(8),
         FutureBuilder<List<TripTemplate>>(

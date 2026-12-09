@@ -12,7 +12,7 @@ import 'common.dart';
 import 'content_ui.dart';
 import 'help_sheet.dart';
 import 'suggest_page.dart';
-import 'trip_tab.dart';
+import 'settings_sheet.dart';
 
 /// Admin: review suggestions, live places, the place database and support messages.
 class AdminTab extends StatefulWidget {
@@ -21,7 +21,21 @@ class AdminTab extends StatefulWidget {
   State<AdminTab> createState() => _AdminTabState();
 }
 
-class _AdminTabState extends State<AdminTab> {
+class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin {
+  static const tabs = [
+    ('pending', 'Pending', Icons.hourglass_empty),
+    ('approved', 'Approved', Icons.check_circle_outline),
+    ('rejected', 'Rejected', Icons.block),
+    ('places', 'Live places', Icons.place_outlined),
+    ('db', 'Database', Icons.storage_outlined),
+    ('support', 'Support', Icons.support_agent),
+    ('video', 'Free videos', Icons.movie_creation_outlined),
+    ('reviews', 'Reviews', Icons.star_outline),
+    ('tpl', 'Ready-made trips', Icons.content_copy),
+    ('cand', 'Place candidates', Icons.extension_outlined),
+    ('crash', 'Crashes', Icons.bug_report_outlined),
+  ];
+  late final TabController tc = TabController(length: tabs.length, vsync: this);
   String st = 'pending';
   String supF = 'open';
   Future<Map<String, dynamic>>? fut;
@@ -30,6 +44,12 @@ class _AdminTabState extends State<AdminTab> {
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    tc.dispose();
+    super.dispose();
   }
 
   void _load() {
@@ -52,39 +72,32 @@ class _AdminTabState extends State<AdminTab> {
 
   @override
   Widget build(BuildContext context) {
-    const tabs = [
-      ('pending', 'Pending'),
-      ('approved', 'Approved'),
-      ('rejected', 'Rejected'),
-      ('places', 'Live places'),
-      ('db', 'Database'),
-      ('support', 'Support'),
-      ('video', '🎬 Free videos'),
-      ('reviews', '⭐ Reviews'),
-      ('tpl', '📋 Ready-made trips'),
-      ('cand', '🧩 Place candidates'),
-      ('crash', '🐞 Crashes'),
-    ];
-    return RefreshIndicator(
-      onRefresh: () async => _load(),
-      child: ListView(padding: const EdgeInsets.fromLTRB(14, 14, 14, 100), children: [
-        ProfileCard(),
-        const Text('Admin', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
-        gap(8),
-        Wrap(spacing: 6, runSpacing: 6, children: [
-          for (final t in tabs)
-            ChoiceChip(
-                label: Text(t.$2),
-                selected: st == t.$1,
-                onSelected: (_) {
-                  st = t.$1;
-                  _load();
-                }),
-        ]),
-        gap(10),
-        ..._body(context),
-      ]),
-    );
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+        child: Row(children: [Expanded(child: pageTitle('Admin')), const ProfileButton()]),
+      ),
+      TabBar(
+        controller: tc,
+        isScrollable: true,
+        tabAlignment: TabAlignment.start,
+        labelColor: TG.mk,
+        unselectedLabelColor: TG.mu,
+        indicatorColor: TG.mk,
+        dividerColor: TG.bd,
+        onTap: (i) {
+          st = tabs[i].$1;
+          _load();
+        },
+        tabs: [for (final t in tabs) Tab(icon: Icon(t.$3, size: 20), text: t.$2, height: 56)],
+      ),
+      Expanded(
+        child: RefreshIndicator(
+          onRefresh: () async => _load(),
+          child: ListView(padding: const EdgeInsets.fromLTRB(14, 12, 14, 100), children: _body(context)),
+        ),
+      ),
+    ]);
   }
 
   List<Widget> _body(BuildContext context) {
@@ -134,11 +147,11 @@ class _AdminTabState extends State<AdminTab> {
           final j = snap.data ?? {};
           if (st == 'support') {
             final items = asList(j['items']).map(asMap).toList();
-            if (items.isEmpty) return mu(supF == 'open' ? 'No open messages 🎉' : 'Nothing here yet.');
+            if (items.isEmpty) return mu(supF == 'open' ? 'No open messages' : 'Nothing here yet.');
             return Column(children: [for (final r in items) _supCard(r)]);
           }
           final l = asList(st == 'places' ? j['places'] : j['requests']).map(asMap).toList();
-          if (l.isEmpty) return mu(st == 'pending' ? 'No suggestions waiting for review 🎉' : 'Nothing here yet.');
+          if (l.isEmpty) return mu(st == 'pending' ? 'No suggestions waiting for review' : 'Nothing here yet.');
           return Column(children: [for (final r in l) st == 'places' ? _placeCard(r) : ReqCard(r: r, st: st, onDone: _load, onMap: showOnMap)]);
         },
       ),
@@ -151,7 +164,7 @@ class _AdminTabState extends State<AdminTab> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Expanded(
-              child: Text('${toS(p['name'])} · ${toS(p['category'])}${p['ownership'] == 'private' ? ' · 🔒 Private property' : ''}',
+              child: Text('${toS(p['name'])} · ${toS(p['category'])}${p['ownership'] == 'private' ? ' · Private property' : ''}',
                   style: const TextStyle(fontWeight: FontWeight.w700))),
           Badge2(on ? 'Live' : 'Hidden', green: on),
         ]),
@@ -159,7 +172,7 @@ class _AdminTabState extends State<AdminTab> {
             size: 12),
         gap(6),
         Wrap(spacing: 8, children: [
-          OutlinedButton(onPressed: () => showOnMap(toS(p['name']), p['lat'], p['lng']), child: const Text('🗺 Show on map')),
+          OutlinedButton.icon(onPressed: () => showOnMap(toS(p['name']), p['lat'], p['lng']), icon: const Icon(Icons.map_outlined, size: 18), label: const Text('Show on map')),
           OutlinedButton(
               onPressed: () async {
                 try {
@@ -210,11 +223,11 @@ class _AdminTabState extends State<AdminTab> {
           ),
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
-          title: const Text('Device and app details', style: TextStyle(fontSize: 13)),
+          title: const Text('Device and app details', style: TextStyle(fontSize: TS.m)),
           children: [
             Text('${toS(r['page']).isNotEmpty ? 'Where: ${toS(r['page'])}\n' : ''}${toS(r['device']).isNotEmpty ? toS(r['device']) : '(not shared)'}'
                 '${toS(r['log']).isNotEmpty ? '\n\nRecent log:\n${toS(r['log'])}' : ''}',
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5)),
+                style: const TextStyle(fontFamily: 'monospace', fontSize: TS.s)),
           ],
         ),
         TextField(
@@ -336,7 +349,7 @@ class _ReqCardState extends State<ReqCard> {
                               drop.remove(toS(x['id']));
                             }
                           })),
-                  const Text('don’t publish', style: TextStyle(fontSize: 11.5)),
+                  const Text('don’t publish', style: TextStyle(fontSize: TS.s)),
                 ]),
             ]),
           )
@@ -349,7 +362,7 @@ class _ReqCardState extends State<ReqCard> {
     final pend = widget.st == 'pending';
     final kind = toS(r['kind']);
     final created = DateTime.tryParse(toS(r['created']))?.millisecondsSinceEpoch ?? toI(r['created']);
-    final top = 'From ${toS(r['email'])} · ${ft(created)} · 📍 ${toD(r['lat']).toStringAsFixed(5)}, ${toD(r['lng']).toStringAsFixed(5)}';
+    final top = 'From ${toS(r['email'])} · ${ft(created)} · at ${toD(r['lat']).toStringAsFixed(5)}, ${toD(r['lng']).toStringAsFixed(5)}';
     final del = OutlinedButton(
         onPressed: () async {
           final ok = await uiModal(context,
@@ -367,8 +380,8 @@ class _ReqCardState extends State<ReqCard> {
             widget.onDone();
           }
         },
-        child: const Text('🗑 Delete'));
-    final mapB = OutlinedButton(onPressed: () => widget.onMap(toS(r['name']), r['lat'], r['lng']), child: const Text('🗺 Show on map'));
+        child: const Text('Delete'));
+    final mapB = OutlinedButton.icon(onPressed: () => widget.onMap(toS(r['name']), r['lat'], r['lng']), icon: const Icon(Icons.map_outlined, size: 18), label: const Text('Show on map'));
     if (!pend) {
       final reviewed = DateTime.tryParse(toS(r['reviewedAt']))?.millisecondsSinceEpoch ?? toI(r['reviewedAt']);
       return TgCard(
@@ -379,10 +392,10 @@ class _ReqCardState extends State<ReqCard> {
           gap(6),
           Text(
               kind == 'time'
-                  ? '🗓 Best time · ${toS(r['name'])} · ${[seasTxt(toS(r['season'])), todTxt(toS(r['tod']))].where((s) => s.isNotEmpty).join(' · ')}${toS(r['tip']).isNotEmpty ? ' · ${toS(r['tip'])}' : ''}'
+                  ? 'Best time · ${toS(r['name'])} · ${[seasTxt(toS(r['season'])), todTxt(toS(r['tod']))].where((s) => s.isNotEmpty).join(' · ')}${toS(r['tip']).isNotEmpty ? ' · ${toS(r['tip'])}' : ''}'
                   : kind == 'fee'
-                      ? '🎟 Entry fee · ${toS(r['name'])} · ${toS(r['fee'])}'
-                      : '${toS(r['name'])} · ${toS(r['category'])}${r['ownership'] == 'private' ? ' · 🔒 Private property' : ''}${toS(r['fee']).isNotEmpty ? ' · 🎟 ${toS(r['fee'])}' : ''}',
+                      ? 'Entry fee · ${toS(r['name'])} · ${toS(r['fee'])}'
+                      : '${toS(r['name'])} · ${toS(r['category'])}${r['ownership'] == 'private' ? ' · Private property' : ''}${toS(r['fee']).isNotEmpty ? ' · Entry ${toS(r['fee'])}' : ''}',
               style: const TextStyle(fontWeight: FontWeight.w700)),
           mu('${toS(r['description']).isNotEmpty ? '${toS(r['description'])} · ' : ''}${widget.st == 'approved' ? 'Approved' : 'Rejected'} by ${toS(r['reviewedBy'])} on ${ft(reviewed)}${toS(r['adminNote']).isNotEmpty ? ' · Note: ${toS(r['adminNote'])}' : ''}',
               size: 12),
@@ -395,8 +408,8 @@ class _ReqCardState extends State<ReqCard> {
     return TgCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         mu(top, size: 12),
-        if (kind == 'time') Text('🗓 Best time to visit ${toS(r['name'])}', style: const TextStyle(fontWeight: FontWeight.w700)),
-        if (kind == 'fee') Text('🎟 Entry fee for ${toS(r['name'])}', style: const TextStyle(fontWeight: FontWeight.w700)),
+        if (kind == 'time') Text('Best time to visit ${toS(r['name'])}', style: const TextStyle(fontWeight: FontWeight.w700)),
+        if (kind == 'fee') Text('Entry fee for ${toS(r['name'])}', style: const TextStyle(fontWeight: FontWeight.w700)),
         gap(6),
         _media(true),
         if (kind != 'time' && kind != 'fee') ...[
@@ -440,7 +453,7 @@ class _ReqCardState extends State<ReqCard> {
           Wrap(spacing: 8, runSpacing: 6, children: [
             FilledButton(
                 onPressed: () => act('approve'),
-                child: Text(kind == 'fee' ? '✓ Approve fee' : kind == 'time' ? '✓ Approve best time' : '✓ Approve & publish')),
+                child: Text(kind == 'fee' ? 'Approve fee' : kind == 'time' ? 'Approve best time' : 'Approve & publish')),
             OutlinedButton(
                 onPressed: () async {
                   if (nt.text.trim().isNotEmpty) {
@@ -453,7 +466,7 @@ class _ReqCardState extends State<ReqCard> {
                     act('reject');
                   }
                 },
-                child: const Text('✕ Reject')),
+                child: const Text('Reject')),
             mapB,
             del,
           ]),
@@ -591,7 +604,7 @@ class _DbAdminState extends State<DbAdmin> {
                       title: Text(toS(p['name']), style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(
                           '${toS(p['region']).isNotEmpty ? '${toS(p['region'])} · ' : ''}${toS(p['category']).isEmpty ? 'place' : toS(p['category'])} · from ${srcl[toS(p['source'])] ?? toS(p['source'])}${p['active'] == true ? '' : ' · hidden'}${p['bad'] == true ? ' · ⚠ no valid lat/lng' : ''}',
-                          style: TextStyle(fontSize: 12, color: TG.mu)),
+                          style: TextStyle(fontSize: TS.s, color: TG.mu)),
                       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                         IconButton(
                             tooltip: 'Show on map',
@@ -600,7 +613,7 @@ class _DbAdminState extends State<DbAdmin> {
                               app.pinPt = Pin(toD(p['lat']), toD(p['lng']), review: true, n: toS(p['name']));
                               app.focusOn(toD(p['lat']), toD(p['lng']));
                             },
-                            icon: const Text('🗺')),
+                            icon: const Icon(Icons.map_outlined)),
                         TextButton(
                             onPressed: () async {
                               try {
@@ -775,7 +788,7 @@ class _CandidatesAdminState extends State<CandidatesAdmin> {
           if (snap.connectionState != ConnectionState.done) return const Skel(3);
           if (snap.hasError) return mu(errMsg(snap.error, 'Could not load the candidates.'));
           final l = asList(snap.data?['items']).map(asMap).where((r) => !done.contains(toS(r['key']))).toList();
-          if (l.isEmpty) return mu('No places waiting 🎉');
+          if (l.isEmpty) return mu('No places waiting');
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             mu('Places people sent from search results. 3 different people sending the same place adds it automatically.', size: 12.5),
             gap(8),
@@ -830,19 +843,19 @@ class _CrashAdminState extends State<CrashAdmin> {
           if (snap.connectionState != ConnectionState.done) return const Skel(3);
           if (snap.hasError) return mu(errMsg(snap.error, 'Could not load the crash reports.'));
           final l = asList(snap.data?['items']).map(asMap).toList();
-          if (l.isEmpty) return mu('No crash reports 🎉');
+          if (l.isEmpty) return mu('No crash reports');
           return Column(children: [
             for (final r in l)
               TgCard(
                 child: ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   title: Text(toS(r['error']).split('\n').first, maxLines: 2, overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                      style: const TextStyle(fontSize: TS.body, fontWeight: FontWeight.w600)),
                   subtitle: mu('${toS(r['created']).replaceFirst('T', ' ').split('.').first} · v${toS(r['appVer'])}'
                       '${toS(r['email']).isNotEmpty ? ' · ${toS(r['email'])}' : ''}', size: 12),
                   children: [
                     SelectableText('${toS(r['device'])}\n\n${toS(r['stack'])}\n\n${toS(r['log'])}',
-                        style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
+                        style: const TextStyle(fontSize: TS.xs, fontFamily: 'monospace')),
                   ],
                 ),
               ),

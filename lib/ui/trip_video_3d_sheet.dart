@@ -29,7 +29,7 @@ double _len(List<LL> p) {
 Future<void> openTripVideo3D(BuildContext context) async {
   final d = app.dest;
   if (d == null || !d.done) {
-    app.toast('Finish the trip first (🏁 Finish trip) — then make its 3D video from the road you travelled.');
+    app.toast('Finish the trip first (trip bar → Finish, or its menu) — then make its 3D video from the road you travelled.');
     return;
   }
   final out = videoTrip(app);
@@ -71,7 +71,7 @@ Future<void> openTripVideo3D(BuildContext context) async {
     if (back == null || !context.mounted) return;
   }
   final t = videoTrip(app, back: back) ?? out;
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -234,7 +234,9 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
     return SafeArea(
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
         Row(children: [
-          const Expanded(child: Text('🧭 3D trip video', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700))),
+          Icon(Icons.view_in_ar, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('3D trip video', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
           IconButton(tooltip: 'Close', 
               onPressed: () {
                 cancel = true;
@@ -248,11 +250,11 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
         if (!StreetView.on) ...[
           gap(8),
           Text('Street photos are not switched on in this build — every place gets a 3D orbit instead.',
-              style: TextStyle(color: TG.coral, fontSize: 12.5)),
+              style: TextStyle(color: TG.coral, fontSize: TS.m)),
         ],
         if (VideoAccess.last != null) ...[
           gap(8),
-          Text(VideoAccess.last!.label, style: TextStyle(color: TG.ok, fontWeight: FontWeight.w600, fontSize: 13)),
+          Text(VideoAccess.last!.label, style: TextStyle(color: TG.ok, fontWeight: FontWeight.w600, fontSize: TS.m)),
         ],
         gap(12),
         Center(
@@ -271,14 +273,14 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
         ),
         gap(6),
         Center(child: mu('${t.title} · ${t.places} place${t.places == 1 ? '' : 's'}', size: 12)),
-        _chips<String>('Travel by', o.vehicle, const [('car', '🚗 Car'), ('bike', '🏍️ Bike'), ('plane', '✈️ Plane'), ('walk', '🚶 Walk')],
+        _chips<String>('Travel by', o.vehicle, const [('car', 'Car'), ('bike', 'Bike'), ('plane', 'Plane'), ('walk', 'Walk')],
             (v) => _set(() => o.vehicle = v)),
-        _chips<String>('Map', o.map, const [('sat', '🛰️ Satellite'), ('map', '🗺️ Map')], (v) => _set(() => o.map = v)),
+        _chips<String>('Map', o.map, const [('sat', 'Satellite'), ('map', 'Map')], (v) => _set(() => o.map = v)),
         _chips<int>('Length', o.secs, const [(20, '20 s'), (30, '30 s'), (45, '45 s'), (60, '60 s')], (v) => _set(() => o.secs = v)),
         _chips<String>(
             'Shape',
             o.shape,
-            const [('portrait', '📱 9:16 Reels / Shorts / Status'), ('square', '⬛ 1:1 Post'), ('landscape', '🖥️ 16:9 YouTube')],
+            const [('portrait', '9:16 Reels / Shorts / Status'), ('square', '1:1 Post'), ('landscape', '16:9 YouTube')],
             (v) => _set(() => o.shape = v)),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,

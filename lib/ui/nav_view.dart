@@ -18,24 +18,48 @@ class NavOverlay extends StatelessWidget {
   static String hintText(String h, String mod) {
     final side = mod.contains('left') ? 'Keep left' : (mod.contains('right') ? 'Keep right' : '');
     final what = const {
-          'flyover': '🌉 Take the flyover / bridge',
-          'service': '🛣️ Take the service road',
-          'main': '⬆️ Stay on the main road',
+          'flyover': 'Take the flyover / bridge',
+          'service': 'Take the service road',
+          'main': 'Stay on the main road',
         }[h] ??
         '';
     return side.isNotEmpty && what.isNotEmpty ? '$side · $what' : what;
   }
 
-  static const _laneArw = {
-    'left': '↰',
-    'sharp left': '↰',
-    'slight left': '↖',
-    'straight': '↑',
-    'none': '↑',
-    'slight right': '↗',
-    'right': '↱',
-    'sharp right': '↱',
-    'uturn': '⤸',
+  /// Turn arrows (worked out as text by the navigation logic) drawn as Material icons: sharp and the same everywhere.
+  static IconData turnIcon(String a) => const {
+        '↰': Icons.turn_left,
+        '↱': Icons.turn_right,
+        '↖': Icons.turn_slight_left,
+        '↗': Icons.turn_slight_right,
+        '⤸': Icons.u_turn_left,
+        '⟳': Icons.roundabout_left,
+        '⟲': Icons.sync,
+        '🏁': Icons.sports_score,
+        '↑': Icons.straight,
+      }[a] ??
+      Icons.straight;
+
+  static const _laneIc = {
+    'left': Icons.turn_left,
+    'sharp left': Icons.turn_sharp_left,
+    'slight left': Icons.turn_slight_left,
+    'straight': Icons.straight,
+    'none': Icons.straight,
+    'slight right': Icons.turn_slight_right,
+    'right': Icons.turn_right,
+    'sharp right': Icons.turn_sharp_right,
+    'uturn': Icons.u_turn_left,
+  };
+
+  /// Hazards reported by drivers, as icons.
+  static const hazardIc = {
+    'breaker': Icons.speed,
+    'pothole': Icons.report_problem_outlined,
+    'police': Icons.local_police_outlined,
+    'accident': Icons.car_crash_outlined,
+    'flood': Icons.flood_outlined,
+    'other': Icons.warning_amber_rounded,
   };
 
   /// Lane arrows: the lanes you can use are white, the others faded.
@@ -44,14 +68,8 @@ class NavOverlay extends StatelessWidget {
     return Row(mainAxisSize: MainAxisSize.min, children: [
       for (var i = 0; i < ls.length; i++) ...[
         if (i > 0) Container(width: 1, height: 26, color: Colors.white24, margin: const EdgeInsets.symmetric(horizontal: 4)),
-        Text(
-          ls[i].replaceAll('*', '').split('+').map((x) => _laneArw[x] ?? '↑').toSet().join(),
-          style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.w700,
-              height: 1.1,
-              color: ls[i].endsWith('*') ? Colors.white : Colors.white.withValues(alpha: .35)),
-        ),
+        for (final ic in ls[i].replaceAll('*', '').split('+').map((x) => _laneIc[x] ?? Icons.straight).toSet())
+          Icon(ic, size: 26, color: ls[i].endsWith('*') ? Colors.white : Colors.white.withValues(alpha: .35)),
       ],
     ]);
   }
@@ -66,7 +84,7 @@ class NavOverlay extends StatelessWidget {
           onLongPress: long,
           child: Tooltip(
             message: tip,
-            child: Padding(padding: const EdgeInsets.all(11), child: Icon(ic, color: color ?? TG.tx, size: 24)),
+            child: Padding(padding: const EdgeInsets.all(12), child: Icon(ic, color: color ?? TG.tx, size: 24)),
           ),
         ),
       );
@@ -100,14 +118,12 @@ class NavOverlay extends StatelessWidget {
                     gap(14),
                     const Expanded(
                         child: Text('Getting your location…',
-                            style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700))),
+                            style: TextStyle(color: Colors.white, fontSize: TS.xxl, fontWeight: FontWeight.w700))),
                   ])
                 : Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
                     SizedBox(
                       width: 58,
-                      child: Text(hasTurn ? t.navArrow : '↑',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white, fontSize: 44, fontWeight: FontWeight.w700, height: 1)),
+                      child: Icon(turnIcon(hasTurn ? t.navArrow : '↑'), color: Colors.white, size: 52),
                     ),
                     gap(10),
                     Expanded(
@@ -117,7 +133,7 @@ class NavOverlay extends StatelessWidget {
                         Text(hasTurn ? t.navText : 'You have no place left to visit on this trip',
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600)),
+                            style: const TextStyle(color: Colors.white, fontSize: TS.xl, fontWeight: FontWeight.w600)),
                         // flyover / service road + lanes (like Google Maps)
                         if (hasTurn && (t.navHint.isNotEmpty || t.navLanes.isNotEmpty))
                           Container(
@@ -130,15 +146,21 @@ class NavOverlay extends StatelessWidget {
                                 Padding(
                                   padding: EdgeInsets.only(top: t.navLanes.isNotEmpty ? 4 : 0),
                                   child: Text(hintText(t.navHint, t.navMod),
-                                      style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
+                                      style: const TextStyle(color: Colors.white, fontSize: TS.l, fontWeight: FontWeight.w700)),
                                 ),
                             ]),
                           ),
                         if (t.offline)
                           Padding(
                             padding: const EdgeInsets.only(top: 6),
-                            child: Text('📴 Route worked out offline, on the roads saved on your phone',
-                                style: TextStyle(color: Colors.white.withValues(alpha: .85), fontSize: 12.5)),
+                            child: Row(children: [
+                              Icon(Icons.cloud_off_outlined, size: 16, color: Colors.white.withValues(alpha: .85)),
+                              gap(6),
+                              Expanded(
+                                child: Text('Route worked out offline, on the roads saved on your phone',
+                                    style: TextStyle(color: Colors.white.withValues(alpha: .85), fontSize: TS.m)),
+                              ),
+                            ]),
                           ),
                       ]),
                     ),
@@ -162,12 +184,12 @@ class NavOverlay extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 child: Row(children: [
-                  Text((Hazards.kinds[t.hzType] ?? Hazards.kinds['other']!).$1, style: const TextStyle(fontSize: 22)),
+                  Icon(hazardIc[t.hzType] ?? Icons.warning_amber_rounded, color: const Color(0xFF8A4B00), size: 26),
                   gap(10),
                   Expanded(
                       child: Text('${(Hazards.kinds[t.hzType] ?? Hazards.kinds['other']!).$2} in ${dist(t.hzIn)}',
-                          style: const TextStyle(color: Color(0xFF8A4B00), fontWeight: FontWeight.w800, fontSize: 16))),
-                  const Text('reported', style: TextStyle(color: Color(0xFF8A4B00), fontSize: 12)),
+                          style: const TextStyle(color: Color(0xFF8A4B00), fontWeight: FontWeight.w800, fontSize: TS.l))),
+                  const Text('reported', style: TextStyle(color: Color(0xFF8A4B00), fontSize: TS.s)),
                 ]),
               ),
             ),
@@ -197,7 +219,7 @@ class NavOverlay extends StatelessWidget {
             builder: (_, __) => _btn(Voice.i.on ? Icons.volume_up : Icons.volume_off, Voice.i.on ? 'Mute directions' : 'Speak directions',
                 () {
               Voice.i.on = !Voice.i.on;
-              a.toast(Voice.i.on ? '🔊 Spoken directions on' : '🔇 Spoken directions off');
+              a.toast(Voice.i.on ? 'Spoken directions on' : 'Spoken directions off');
             }, long: () => openNavSettings(context)),
           ),
           gap(10),
@@ -232,8 +254,8 @@ class NavOverlay extends StatelessWidget {
                       boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black38)]),
                   child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                     Text('${(t.spd * 3.6).round()}',
-                        style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, height: 1, color: t.over ? Colors.white : null)),
-                    Text('km/h', style: TextStyle(fontSize: 10, color: t.over ? Colors.white : TG.mu)),
+                        style: TextStyle(fontSize: TS.xxl, fontWeight: FontWeight.w800, height: 1, color: t.over ? Colors.white : null)),
+                    Text('km/h', style: TextStyle(fontSize: TS.xs, color: t.over ? Colors.white : TG.mu)),
                   ]),
                 ),
               // the speed limit, like a road sign
@@ -248,7 +270,7 @@ class NavOverlay extends StatelessWidget {
                       shape: BoxShape.circle,
                       border: Border.all(color: const Color(0xFFD93025), width: 5),
                       boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black38)]),
-                  child: Text('${t.limit}', style: const TextStyle(color: Colors.black, fontSize: 17, fontWeight: FontWeight.w900)),
+                  child: Text('${t.limit}', style: const TextStyle(color: Colors.black, fontSize: TS.xl, fontWeight: FontWeight.w900)),
                 ),
             ]),
           if (!t.follow && !waiting)
@@ -287,16 +309,16 @@ class NavOverlay extends StatelessWidget {
                 gap(12),
                 Expanded(
                   child: waiting || !hasTurn
-                      ? mu(waiting ? 'Starting navigation…' : 'Tap ✕ to go back to the map')
+                      ? mu(waiting ? 'Starting navigation…' : 'Tap close to go back to the map')
                       : Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                           Text(fmt(t.remMin.isFinite ? t.remMin : 0),
                               style: TextStyle(color: TG.ok, fontSize: 24, fontWeight: FontWeight.w800, height: 1.1)),
                           gap(2),
                           Text(
-                              '${dist(t.remKm * 1000)} · ${_clock(DateTime.now().add(Duration(minutes: (t.remMin.isFinite ? t.remMin : 0).round())))}',
-                              style: TextStyle(color: TG.mu, fontSize: 14)),
+                              '${dist(t.remKm * 1000)} · arrive ${_clock(DateTime.now().add(Duration(minutes: (t.remMin.isFinite ? t.remMin : 0).round())))}',
+                              style: TextStyle(color: TG.mu, fontSize: TS.body)),
                           if (t.navTo.isNotEmpty)
-                            Text('to ${t.navTo}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: TG.mu, fontSize: 13)),
+                            Text('to ${t.navTo}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: TG.mu, fontSize: TS.m)),
                         ]),
                 ),
                 Material(

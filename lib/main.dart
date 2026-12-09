@@ -60,12 +60,28 @@ class TourGuideApp extends StatefulWidget {
   State<TourGuideApp> createState() => _TourGuideAppState();
 }
 
-class _TourGuideAppState extends State<TourGuideApp> {
+class _TourGuideAppState extends State<TourGuideApp> with WidgetsBindingObserver {
   final toastKey = GlobalKey<ToastHostState>();
+
+  /// Appearance "System": follow the phone when it switches between light and dark.
+  @override
+  void didChangePlatformBrightness() {
+    if (TG.mode == 'system') {
+      themeRev.value++;
+      app.notify();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     app.toastFn = (m, {btn, fn, ms = 4000}) => toastKey.currentState?.show(m, btn: btn, fn: fn, ms: ms);
     app.askFn = permPopup;
     Net.onToast = (m) => app.toast(m, ms: 6000);
@@ -103,7 +119,7 @@ class _TourGuideAppState extends State<TourGuideApp> {
       app.initRegion();
       Friends.i.resume(); // keep sharing your location if it was left on
       LiveShare.i.resume(); // and the live-trip link, until it ends
-      if (!Net.online) app.say('You are offline. Open a trip from the Trip tab, or a saved destination from ⋯ → Saved offline.');
+      if (!Net.online) app.say('You are offline. Open a saved trip from the Trip tab.');
     });
   }
 
@@ -121,7 +137,8 @@ class _TourGuideAppState extends State<TourGuideApp> {
       );
 }
 
-/// Bottom tabs: Map · Trip · History · Admin (admins only).
+/// Tabs: Map · Trip · History · Admin (admins only).
+/// Phones: a bottom bar. Wide screens (tablet, desktop browser): a navigation rail on the left.
 class Shell extends StatelessWidget {
   const Shell({super.key});
 
@@ -134,6 +151,43 @@ class Shell extends StatelessWidget {
           final tabs = ['map', 'trip', 'hist', if (admin) 'admin'];
           var idx = tabs.indexOf(app.curTab);
           if (idx < 0) idx = 0;
+          final wide = isWide(context);
+          // full-screen navigation hides the tabs, like Google Maps
+          final showTabs = !(app.navOn && idx == 0);
+          const items = [
+            (Icons.map_outlined, Icons.map, 'Map'),
+            (Icons.luggage_outlined, Icons.luggage, 'Trip'),
+            (Icons.history, Icons.history, 'History'),
+            (Icons.verified_user_outlined, Icons.verified_user, 'Admin'),
+          ];
+          final shown = items.take(tabs.length).toList();
+          final pages = Stack(fit: StackFit.expand, children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                ignoring: idx != 0,
+                child: ExcludeSemantics(excluding: idx != 0, child: TickerMode(enabled: idx == 0, child: const MapTab())),
+              ),
+            ),
+            Positioned.fill(
+              child: Offstage(
+                offstage: idx == 0,
+                child: TickerMode(
+                  enabled: idx != 0,
+                  child: Material(
+                    color: TG.bg,
+                    child: _KbPad(
+                      child: IndexedStack(index: idx == 0 ? 0 : idx - 1, children: [
+                        const SafeArea(child: TripTab()),
+                        const SafeArea(child: HistoryTab()),
+                        if (admin) const SafeArea(child: AdminTab()),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const LoaderOverlay(),
+          ]);
           return Scaffold(
             // The keyboard must not resize the page: the map is a native view, and resizing it on every
             // frame of the keyboard animation made it flicker. The other tabs move up by the keyboard instead.
@@ -141,46 +195,37 @@ class Shell extends StatelessWidget {
             // The map is a native (platform) view. Hiding it inside an IndexedStack makes Android
             // show a stale frame (Trip tab showed the map, History showed Trip). So the map stays on
             // screen underneath, and the other tabs are drawn as an opaque page on top of it.
-            body: Stack(fit: StackFit.expand, children: [
-              Positioned.fill(
-                child: IgnorePointer(
-                  ignoring: idx != 0,
-                  child: ExcludeSemantics(excluding: idx != 0, child: TickerMode(enabled: idx == 0, child: const MapTab())),
-                ),
-              ),
-              Positioned.fill(
-                child: Offstage(
-                  offstage: idx == 0,
-                  child: TickerMode(
-                    enabled: idx != 0,
-                    child: Material(
-                      color: TG.bg,
-                      child: _KbPad(
-                        child: IndexedStack(index: idx == 0 ? 0 : idx - 1, children: [
-                          const SafeArea(child: TripTab()),
-                          const SafeArea(child: HistoryTab()),
-                          if (admin) const SafeArea(child: AdminTab()),
-                        ]),
-                      ),
-                    ),
+            // The rail and divider keep their places in the Row (an empty box on phones), so turning the
+            // tablet never rebuilds the map.
+            body: Row(children: [
+              if (wide && showTabs)
+                SafeArea(
+                  right: false,
+                  child: NavigationRail(
+                    selectedIndex: idx,
+                    labelType: NavigationRailLabelType.all,
+                    onDestinationSelected: (i) => app.go(tabs[i]),
+                    destinations: [
+                      for (final d in shown)
+                        NavigationRailDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: Text(d.$3)),
+                    ],
                   ),
-                ),
-              ),
-              const LoaderOverlay(),
+                )
+              else
+                const SizedBox.shrink(),
+              if (wide && showTabs) VerticalDivider(width: 1, color: TG.bd) else const SizedBox.shrink(),
+              Expanded(child: pages),
             ]),
-            // full-screen navigation hides the tabs, like Google Maps
-            bottomNavigationBar: app.navOn && idx == 0 ? null : NavigationBar(
-              selectedIndex: idx,
-              backgroundColor: TG.card,
-              height: 64,
-              onDestinationSelected: (i) => app.go(tabs[i]),
-              destinations: [
-                const NavigationDestination(icon: Icon(Icons.map_outlined), selectedIcon: Icon(Icons.map), label: 'Map'),
-                const NavigationDestination(icon: Icon(Icons.luggage_outlined), selectedIcon: Icon(Icons.luggage), label: 'Trip'),
-                const NavigationDestination(icon: Icon(Icons.history), label: 'History'),
-                if (admin) const NavigationDestination(icon: Icon(Icons.verified_user_outlined), label: 'Admin'),
-              ],
-            ),
+            bottomNavigationBar: wide || !showTabs
+                ? null
+                : NavigationBar(
+                    selectedIndex: idx,
+                    height: 64,
+                    onDestinationSelected: (i) => app.go(tabs[i]),
+                    destinations: [
+                      for (final d in shown) NavigationDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: d.$3),
+                    ],
+                  ),
           );
         },
       );
@@ -194,7 +239,7 @@ class _KbPad extends StatelessWidget {
   Widget build(BuildContext context) {
     // the body ends above the bottom bar; the keyboard covers the bar first
     final kb = MediaQuery.viewInsetsOf(context).bottom;
-    final bar = 64 + MediaQuery.paddingOf(context).bottom;
+    final bar = isWide(context) ? 0.0 : 64 + MediaQuery.paddingOf(context).bottom;
     final pad = kb > bar ? kb - bar : 0.0;
     return Padding(
       padding: EdgeInsets.only(bottom: pad),

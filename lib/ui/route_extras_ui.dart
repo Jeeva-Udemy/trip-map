@@ -21,7 +21,7 @@ class _AvoidChipsState extends State<AvoidChips> {
   Widget build(BuildContext context) {
     final av = Routing.avoid();
     Widget chip(String k, String label) => FilterChip(
-          label: Text(label, style: const TextStyle(fontSize: 12.5)),
+          label: Text(label, style: const TextStyle(fontSize: TS.m)),
           selected: av.contains(k),
           onSelected: (v) {
             final n = {...av};
@@ -43,8 +43,8 @@ class _AvoidChipsState extends State<AvoidChips> {
         chip('motorway', 'Highways'),
         chip('ferry', 'Ferries'),
         ActionChip(
-          avatar: const Text('⛽'),
-          label: const Text('Fuel on the way', style: TextStyle(fontSize: 12.5)),
+          avatar: const Icon(Icons.local_gas_station_outlined, size: 18),
+          label: const Text('Fuel on the way', style: TextStyle(fontSize: TS.m)),
           onPressed: () => openFuelStops(context),
         ),
       ]),
@@ -102,14 +102,14 @@ class _ElevationCardState extends State<ElevationCard> {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Row(children: [
-              const Text('⛰️'),
+              const Icon(Icons.terrain, size: 20),
               gap(8),
               Expanded(
                   child: Text(
                       pr != null
                           ? 'Climb ${pr.climb.round()} m · descent ${pr.descent.round()} m · highest ${pr.top.round()} m'
                           : 'Elevation profile (climbs and descents)',
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: TS.m))),
               if (busy) spin(14) else Icon(open ? Icons.expand_less : Icons.expand_more, size: 20),
             ]),
           ),
@@ -159,11 +159,11 @@ class _ProfilePainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2);
     final tp = TextPainter(
-        text: TextSpan(text: '${hi.round()} m', style: TextStyle(color: t, fontSize: 10)), textDirection: TextDirection.ltr)
+        text: TextSpan(text: '${hi.round()} m', style: TextStyle(color: t, fontSize: TS.xs)), textDirection: TextDirection.ltr)
       ..layout();
     tp.paint(cv, const Offset(2, 0));
     final bp = TextPainter(
-        text: TextSpan(text: '${lo.round()} m', style: TextStyle(color: t, fontSize: 10)), textDirection: TextDirection.ltr)
+        text: TextSpan(text: '${lo.round()} m', style: TextStyle(color: t, fontSize: TS.xs)), textDirection: TextDirection.ltr)
       ..layout();
     bp.paint(cv, Offset(2, sz.height - 12));
   }

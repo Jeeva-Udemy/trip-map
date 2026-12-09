@@ -21,14 +21,14 @@ void openReportHazard(BuildContext context) {
     a.toast('Waiting for your location…');
     return;
   }
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     builder: (c) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Report on the road', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          const Text('Report on the road', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w800)),
           mu('Drivers coming this way will be warned about 300 m before it.', size: 12.5),
           gap(12),
           GridView.count(
@@ -54,7 +54,7 @@ void openReportHazard(BuildContext context) {
                     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                       Text(k.value.$1, style: const TextStyle(fontSize: 30)),
                       gap(4),
-                      Text(k.value.$2, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                      Text(k.value.$2, textAlign: TextAlign.center, style: const TextStyle(fontSize: TS.m, fontWeight: FontWeight.w600)),
                     ]),
                   ),
                 ),
@@ -71,14 +71,14 @@ void openHazardVote(BuildContext context, String id) {
   final h = Hazards.i.list.where((x) => x.id == id).firstOrNull;
   if (h == null) return;
   final k = Hazards.kinds[h.type] ?? Hazards.kinds['other']!;
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     builder: (c) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('${k.$1} ${k.$2}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          Text('${k.$1} ${k.$2}', style: const TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w800)),
           mu('Reported ${ftShort(h.t)} · confirmed by ${h.ups} driver${h.ups == 1 ? '' : 's'}', size: 12.5),
           gap(12),
           Row(children: [
@@ -89,7 +89,7 @@ void openHazardVote(BuildContext context, String id) {
                       Hazards.i.vote(id, true);
                       app.toast('Thanks for confirming');
                     },
-                    child: const Text('👍 Still there'))),
+                    child: const Text('Still there'))),
             gap(8),
             Expanded(
                 child: OutlinedButton(
@@ -115,7 +115,7 @@ final _evName = RegExp(r'charging station|ev charg|ev station|tata power ez|stat
 
 /// ⛽ Fuel stops ahead on the road you are following (or the trip's route): within 2 km of the line.
 void openFuelStops(BuildContext context) {
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
     context: context,
     isScrollControlled: true,
     backgroundColor: TG.card,
@@ -197,19 +197,23 @@ class _FuelSheetState extends State<_FuelSheet> {
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       child: ListView(children: [
         Row(children: [
-          const Expanded(child: Text('⛽ Fuel & charging on the way', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
+          Icon(Icons.local_gas_station_outlined, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('Fuel & charging on the way', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
           IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         Wrap(spacing: 8, children: [
           ChoiceChip(
-              label: const Text('⛽ Petrol · Diesel · CNG'),
+              avatar: const Icon(Icons.local_gas_station_outlined, size: 18),
+              label: const Text('Petrol · Diesel · CNG'),
               selected: !ev,
               onSelected: (_) {
                 ev = false;
                 _load();
               }),
           ChoiceChip(
-              label: const Text('🔌 EV chargers'),
+              avatar: const Icon(Icons.ev_station_outlined, size: 18),
+              label: const Text('EV chargers'),
               selected: ev,
               onSelected: (_) {
                 ev = true;
@@ -225,7 +229,7 @@ class _FuelSheetState extends State<_FuelSheet> {
         for (final x in l)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: CircleAvatar(backgroundColor: ev ? const Color(0xFF00897B) : const Color(0xFF2E7D32), child: Text(ev ? '🔌' : '⛽')),
+            leading: CircleAvatar(backgroundColor: ev ? const Color(0xFF00897B) : const Color(0xFF2E7D32), child: Icon(ev ? Icons.ev_station_outlined : Icons.local_gas_station_outlined, color: Colors.white)),
             title: Text(x.$1.n, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: mu('${x.$2 < 1 ? 'Now' : 'In ${x.$2.toStringAsFixed(x.$2 < 10 ? 1 : 0)} km'} · '
                 '${x.$3 < .1 ? 'on the road' : '${(x.$3 * 1000).round()} m off the road'}${x.$1.ar.isNotEmpty ? ' · ${x.$1.ar}' : ''}',
@@ -249,7 +253,7 @@ class _FuelSheetState extends State<_FuelSheet> {
 
 // ---------------------------------------------------------------- voice & navigation settings
 void openNavSettings(BuildContext context) {
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     isScrollControlled: true,
@@ -261,7 +265,7 @@ void openNavSettings(BuildContext context) {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('🔊 Voice & navigation', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              const Text('Voice & navigation', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w800)),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 value: v.on,
@@ -317,7 +321,7 @@ void openLiveShare(BuildContext context) {
     app.toast('Sign in with Google to share your live trip.', ms: 5000);
     return;
   }
-  showModalBottomSheet(context: context, backgroundColor: TG.card, isScrollControlled: true, builder: (_) => const _LiveSheet());
+  showModalBottomSheet(useSafeArea: true, context: context, backgroundColor: TG.card, isScrollControlled: true, builder: (_) => const _LiveSheet());
 }
 
 class _LiveSheet extends StatefulWidget {
@@ -361,7 +365,7 @@ class _LiveSheetState extends State<_LiveSheet> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
               child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('🆘 Share live trip', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                const Text('🆘 Share live trip', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w800)),
                 mu('A link anyone can open — no app or sign-in — showing where you are and your arrival time, '
                     'updated every 30 s. It stops at the end of the trip, or when you stop it.',
                     size: 12.5),

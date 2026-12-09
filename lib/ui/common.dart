@@ -25,7 +25,7 @@ Future<bool> permPopup(String icon, String title, String msg, String ok, String?
         builder: (ctx) => AlertDialog(
           backgroundColor: TG.card,
           title: Row(children: [
-            Text(icon, style: const TextStyle(fontSize: 24)),
+            Icon(emojiIcon(icon), color: TG.mk, size: 26),
             gap(10),
             Expanded(child: Text(title)),
           ]),
@@ -41,7 +41,15 @@ Future<bool> permPopup(String icon, String title, String msg, String ok, String?
 
 // ---------------- colours (same as the web app's day / night themes) ----------------
 class TG {
-  static bool get light => Store.ls('theme') == 'light';
+  /// Appearance chosen in Settings: 'light' (default), 'dark' or 'system' (follow the phone).
+  static String get mode {
+    final v = Store.ls('theme')?.toString();
+    return v == 'dark' || v == 'system' ? v! : 'light';
+  }
+
+  static bool get light => mode == 'system'
+      ? WidgetsBinding.instance.platformDispatcher.platformBrightness != Brightness.dark
+      : mode == 'light';
   static Color get bg => light ? const Color(0xFFF4F0E6) : const Color(0xFF08100C);
   static Color get card => light ? const Color(0xFFFFFDF8) : const Color(0xFF101A14);
   static Color get tx => light ? const Color(0xFF18221C) : const Color(0xFFF4F1EA);
@@ -55,6 +63,47 @@ class TG {
   static const warn = Color(0xFFE8710A);
   static const bad = Color(0xFFD93025);
 }
+
+/// The app's text sizes. Use these instead of other numbers so every screen reads the same.
+class TS {
+  static const double xs = 11; // tiny labels (never smaller)
+  static const double s = 12; // captions, chips, secondary lines
+  static const double m = 13; // muted body text
+  static const double body = 14; // normal text
+  static const double l = 16; // card titles, emphasised values
+  static const double xl = 18; // sheet / dialog titles
+  static const double xxl = 22; // page titles
+}
+
+/// Wide screens (tablet, desktop browser): side panel and navigation rail instead of the bottom sheet / bar.
+bool isWide(BuildContext c) => MediaQuery.sizeOf(c).width >= 720;
+
+/// Icons for the emoji the app logic passes to pop-ups (the logic stays platform-neutral).
+IconData emojiIcon(String e) => const {
+      '📍': Icons.location_on_outlined,
+      '🔒': Icons.lock_outline,
+      '🖼️': Icons.photo_library_outlined,
+      '📷': Icons.photo_camera_outlined,
+      '🔔': Icons.notifications_none,
+      '🚕': Icons.local_taxi_outlined,
+      '🚆': Icons.train_outlined,
+      '🚏': Icons.signpost_outlined,
+      '🚌': Icons.directions_bus_outlined,
+      '🚶': Icons.directions_walk,
+      '🚗': Icons.directions_car_outlined,
+    }[e] ??
+    Icons.info_outline;
+
+/// Travel modes of the place details ('bike' = bicycle, 'moto' = motorbike).
+IconData modeIcon(String m) => const {
+      'foot': Icons.directions_walk,
+      'bike': Icons.directions_bike,
+      'moto': Icons.two_wheeler,
+      'car': Icons.directions_car,
+      'train': Icons.train,
+      'bus': Icons.directions_bus,
+    }[m] ??
+    Icons.directions;
 
 Color hexColor(String h) {
   final s = h.replaceAll('#', '');
@@ -73,16 +122,31 @@ ThemeData buildTheme() {
     onError: Colors.white,
     surface: TG.card,
     onSurface: TG.tx,
+    secondaryContainer: TG.mk.withValues(alpha: .18),
+    onSecondaryContainer: TG.tx,
   );
+  final base = Typography.material2021(platform: TargetPlatform.android).englishLike;
+  final text = base
+      .copyWith(
+        headlineSmall: base.headlineSmall?.copyWith(fontSize: TS.xxl, fontWeight: FontWeight.w700),
+        titleLarge: base.titleLarge?.copyWith(fontSize: TS.xl, fontWeight: FontWeight.w700),
+        titleMedium: base.titleMedium?.copyWith(fontSize: TS.l, fontWeight: FontWeight.w600),
+        titleSmall: base.titleSmall?.copyWith(fontSize: TS.body, fontWeight: FontWeight.w600),
+        bodyLarge: base.bodyLarge?.copyWith(fontSize: TS.l),
+        bodyMedium: base.bodyMedium?.copyWith(fontSize: TS.body),
+        bodySmall: base.bodySmall?.copyWith(fontSize: TS.s),
+        labelLarge: base.labelLarge?.copyWith(fontSize: TS.body, fontWeight: FontWeight.w600),
+        labelMedium: base.labelMedium?.copyWith(fontSize: TS.s),
+        labelSmall: base.labelSmall?.copyWith(fontSize: TS.xs),
+      )
+      .apply(bodyColor: TG.tx, displayColor: TG.tx);
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
     scaffoldBackgroundColor: TG.bg,
     cardColor: TG.card,
     dividerColor: TG.bd,
-    textTheme: Typography.material2021(platform: TargetPlatform.android)
-        .englishLike
-        .apply(bodyColor: TG.tx, displayColor: TG.tx),
+    textTheme: text,
     inputDecorationTheme: InputDecorationTheme(
       isDense: true,
       filled: true,
@@ -91,13 +155,44 @@ ThemeData buildTheme() {
       enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: TG.bd)),
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
     ),
+    // primary actions are the brand green; blue (TG.rt) is kept for routes and navigation, red for delete / exit
     filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-            backgroundColor: TG.tx, foregroundColor: TG.bg, shape: const StadiumBorder())),
+            backgroundColor: TG.mk,
+            foregroundColor: Colors.white,
+            minimumSize: const Size(48, 44),
+            shape: const StadiumBorder())),
     outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-            foregroundColor: TG.tx, side: BorderSide(color: TG.bd), shape: const StadiumBorder())),
+            foregroundColor: TG.tx, side: BorderSide(color: TG.bd), minimumSize: const Size(48, 44), shape: const StadiumBorder())),
     chipTheme: ChipThemeData(side: BorderSide(color: TG.bd)),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: SegmentedButton.styleFrom(
+        selectedBackgroundColor: TG.mk.withValues(alpha: .18),
+        selectedForegroundColor: TG.tx,
+        foregroundColor: TG.mu,
+        side: BorderSide(color: TG.bd),
+        textStyle: const TextStyle(fontSize: TS.s, fontWeight: FontWeight.w600),
+        visualDensity: VisualDensity.compact,
+      ),
+    ),
+    // every bottom sheet: same colour, a drag handle and rounded top corners
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: TG.card,
+      modalBackgroundColor: TG.card,
+      showDragHandle: true,
+      dragHandleColor: TG.bd,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: TG.card,
+      indicatorColor: TG.mk.withValues(alpha: .18),
+      labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: TS.s, fontWeight: FontWeight.w600, color: TG.tx)),
+    ),
+    navigationRailTheme: NavigationRailThemeData(
+      backgroundColor: TG.card,
+      indicatorColor: TG.mk.withValues(alpha: .18),
+    ),
   );
 }
 
@@ -108,10 +203,64 @@ Future<void> openUrl(String u) async {
   } catch (_) {}
 }
 
-Widget mu(String t, {double size = 13, int? maxLines}) =>
-    Text(t, maxLines: maxLines, overflow: maxLines != null ? TextOverflow.ellipsis : null, style: TextStyle(color: TG.mu, fontSize: size));
+Widget mu(String t, {double size = TS.m, int? maxLines}) => Text(t,
+    maxLines: maxLines, overflow: maxLines != null ? TextOverflow.ellipsis : null, style: TextStyle(color: TG.mu, fontSize: tsNorm(size)));
+
+/// Snaps any text size to the app's scale ([TS]).
+double tsNorm(double v) => v <= 11 ? TS.xs : v < 12.5 ? TS.s : v < 13.5 ? TS.m : v < 15 ? TS.body : v < 17 ? TS.l : v < 20 ? TS.xl : v;
 
 Widget gap([double h = 8]) => SizedBox(height: h, width: h);
+
+/// The title row every bottom sheet starts with: icon, title, optional actions and a close button.
+Widget sheetHead(BuildContext context, String title, {IconData? icon, List<Widget> actions = const []}) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 6, 6),
+      child: Row(children: [
+        if (icon != null) ...[Icon(icon, color: TG.mk), gap(10)],
+        Expanded(child: Text(title, style: const TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
+        ...actions,
+        IconButton(tooltip: 'Close', onPressed: () => Navigator.maybePop(context), icon: const Icon(Icons.close)),
+      ]),
+    );
+
+/// Messages from the app logic may start with an emoji (they are also used on the web app); the Flutter app
+/// shows them without it, so toasts and the panel's message read the same on every phone.
+String plainMsg(String m) => m.replaceFirst(_leadEmoji, '');
+final _leadEmoji = RegExp(r'^(?:[\u{1F000}-\u{1FAFF}\u{2190}-\u{21FF}\u{2300}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]+\s*)+', unicode: true);
+
+/// A page or section title.
+Widget pageTitle(String t, {double size = TS.xxl}) =>
+    Text(t, style: TextStyle(fontSize: size, fontWeight: FontWeight.w700));
+
+/// Nothing to show yet: an icon, one short line and (optionally) the next step as a button.
+class EmptyState extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final String? action;
+  final VoidCallback? onAction;
+  const EmptyState({super.key, required this.icon, required this.text, this.action, this.onAction});
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
+        child: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 40, color: TG.mu.withValues(alpha: .7)),
+            gap(10),
+            Text(text, textAlign: TextAlign.center, style: TextStyle(color: TG.mu, fontSize: TS.m, height: 1.35)),
+            if (action != null && onAction != null) ...[
+              gap(12),
+              FilledButton.tonal(onPressed: onAction, child: Text(action!)),
+            ],
+          ]),
+        ),
+      );
+}
+
+/// A small icon + text pair (fee, season, rating… in place rows).
+Widget iconText(IconData ic, String t, {Color? color, double size = TS.s}) => Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(ic, size: size + 2, color: color ?? TG.mu),
+      const SizedBox(width: 3),
+      Flexible(child: Text(t, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: size, color: color ?? TG.mu))),
+    ]);
 
 class TgCard extends StatelessWidget {
   final Widget child;
@@ -138,37 +287,58 @@ class Badge2 extends StatelessWidget {
             color: green ? TG.ok.withValues(alpha: .18) : TG.soft,
             borderRadius: BorderRadius.circular(20),
             border: Border.all(color: green ? TG.ok : TG.bd)),
-        child: Text(text, style: TextStyle(fontSize: 11.5, color: green ? TG.ok : TG.mu, fontWeight: FontWeight.w600)),
+        child: Text(text, style: TextStyle(fontSize: TS.s, color: green ? TG.ok : TG.mu, fontWeight: FontWeight.w600)),
       );
 }
 
-/// Skeleton rows while loading.
-class Skel extends StatelessWidget {
+/// Skeleton rows while loading (they pulse, so they read as "loading", not as something broken).
+class Skel extends StatefulWidget {
   final int n;
   const Skel([this.n = 4, Key? key]) : super(key: key);
   @override
-  Widget build(BuildContext context) => Column(
+  State<Skel> createState() => _SkelState();
+}
+
+class _SkelState extends State<Skel> with SingleTickerProviderStateMixin {
+  late final AnimationController pulse =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 900), lowerBound: .45, upperBound: 1)
+        ..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TG.light ? const Color(0x14000000) : const Color(0x18FFFFFF);
+    return FadeTransition(
+      opacity: pulse,
+      child: Column(
         children: [
-          for (var i = 0; i < n; i++)
+          for (var i = 0; i < widget.n; i++)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Row(children: [
-                CircleAvatar(radius: 15, backgroundColor: TG.soft),
+                CircleAvatar(radius: 15, backgroundColor: c),
                 gap(10),
                 Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   FractionallySizedBox(
                       widthFactor: (45 + ((i * 17) % 35)) / 100,
-                      child: Container(height: 14, decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(6)))),
+                      child: Container(height: 14, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(6)))),
                   gap(8),
                   FractionallySizedBox(
                       widthFactor: .3,
-                      child: Container(height: 11, decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(6)))),
+                      child: Container(height: 11, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(6)))),
                 ])),
               ]),
             )
         ],
-      );
+      ),
+    );
+  }
 }
 
 const _srcMark = {'ok': '✓', 'no': '–'};
@@ -189,9 +359,9 @@ class SrcChips extends StatelessWidget {
               if (s[k] == 'wait')
                 const SizedBox(width: 10, height: 10, child: CircularProgressIndicator(strokeWidth: 1.6))
               else
-                Text(_srcMark[s[k]] ?? '', style: TextStyle(fontSize: 11, color: s[k] == 'ok' ? TG.ok : TG.mu)),
+                Text(_srcMark[s[k]] ?? '', style: TextStyle(fontSize: TS.xs, color: s[k] == 'ok' ? TG.ok : TG.mu)),
               const SizedBox(width: 4),
-              Text(srcNames[k] ?? k, style: TextStyle(fontSize: 11, color: s[k] == 'ok' ? TG.ok : TG.mu)),
+              Text(srcNames[k] ?? k, style: TextStyle(fontSize: TS.xs, color: s[k] == 'ok' ? TG.ok : TG.mu)),
             ]),
           )
       ]);
@@ -299,7 +469,7 @@ class _ModalState extends State<_Modal> {
   @override
   Widget build(BuildContext context) => AlertDialog(
         backgroundColor: TG.card,
-        title: Text(widget.title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+        title: Text(widget.title, style: const TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700)),
         content: SizedBox(
           width: double.maxFinite,
           child: SingleChildScrollView(
@@ -332,6 +502,19 @@ Future<bool> uiConfirm(BuildContext c, String title, String msg, String ok, {boo
 class Opt {
   final String k, n, ic, m;
   const Opt(this.k, this.n, this.ic, [this.m = '']);
+
+  /// The season / time of day as an icon.
+  IconData get icon => const {
+        'summer': Icons.wb_sunny_outlined,
+        'monsoon': Icons.umbrella,
+        'autumn': Icons.eco_outlined,
+        'winter': Icons.ac_unit,
+        'morning': Icons.wb_twilight,
+        'day': Icons.light_mode_outlined,
+        'evening': Icons.wb_twilight,
+        'night': Icons.nightlight_outlined,
+      }[k] ??
+      Icons.event_available;
 }
 
 const seas = [
@@ -389,7 +572,9 @@ class _ChipsPickState extends State<ChipsPick> {
   Widget build(BuildContext context) => Wrap(spacing: 6, runSpacing: 6, children: [
         for (final x in widget.opts)
           FilterChip(
-            label: Text('${x.ic} ${x.n}${x.m.isNotEmpty ? '  ${x.m}' : ''}', style: const TextStyle(fontSize: 12.5)),
+            avatar: Icon(x.icon, size: 18),
+            showCheckmark: false,
+            label: Text('${x.n}${x.m.isNotEmpty ? '  ${x.m}' : ''}', style: const TextStyle(fontSize: TS.m)),
             selected: widget.sel.contains(x.k),
             onSelected: (v) => setState(() => v ? widget.sel.add(x.k) : widget.sel.remove(x.k)),
           )
@@ -511,6 +696,7 @@ class ToastHostState extends State<ToastHost> with SingleTickerProviderStateMixi
   late final AnimationController prog = AnimationController(vsync: this);
 
   void show(String m, {String? btn, VoidCallback? fn, int ms = 4000}) {
+    m = plainMsg(m);
     t?.cancel();
     setState(() {
       text = m;
@@ -552,7 +738,7 @@ class ToastHostState extends State<ToastHost> with SingleTickerProviderStateMixi
                     Expanded(
                         child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Text(text!, style: TextStyle(color: TG.bg, fontSize: 14)),
+                      child: Text(text!, style: TextStyle(color: TG.bg, fontSize: TS.body)),
                     )),
                     if (btn != null)
                       TextButton(
@@ -596,7 +782,7 @@ class LoaderOverlay extends StatelessWidget {
                 const SizedBox(width: 44, height: 44, child: CircularProgressIndicator(strokeWidth: 3)),
                 gap(14),
                 Text(app.ldTitle,
-                    textAlign: TextAlign.center, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    textAlign: TextAlign.center, style: const TextStyle(fontSize: TS.l, fontWeight: FontWeight.w700)),
                 if (app.ldSub.isNotEmpty) ...[gap(6), mu(app.ldSub)],
                 if (app.ldSrc != null) ...[gap(10), SrcChips(app.ldSrc!)],
                 if (app.ldCount.isNotEmpty) ...[gap(8), mu(app.ldCount, size: 12)],

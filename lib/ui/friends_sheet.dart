@@ -21,7 +21,7 @@ void openFriends(BuildContext context) {
   }
   if (!f.show) f.setShow(true);
   f.loadGroups().catchError((_) {});
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -85,7 +85,7 @@ class _FriendsSheetState extends State<FriendsSheet> {
   void _details(Friend m) {
     final me = myLL();
     if (me == null) {
-      app.toast('Your location is not known yet — turn on 🧭 or share your location first.');
+      app.toast('Your location is not known yet — tap the location button on the map, or share your location first.');
       return;
     }
     Friends.i.routeFor(m, me).then((_) {
@@ -106,7 +106,9 @@ class _FriendsSheetState extends State<FriendsSheet> {
           padding: EdgeInsets.fromLTRB(16, 14, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
           child: ListView(children: [
             Row(children: [
-              const Text('👥 Friends', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+              Icon(Icons.group_outlined, color: TG.mk),
+              gap(10),
+              const Text('Friends', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700)),
               const Spacer(),
               if (working) spin(18),
               IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
@@ -148,7 +150,7 @@ class _FriendsSheetState extends State<FriendsSheet> {
                 Expanded(
                     child: Text.rich(TextSpan(children: [
                   const TextSpan(text: 'Group ID  '),
-                  TextSpan(text: g.code, style: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2, fontSize: 18)),
+                  TextSpan(text: g.code, style: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2, fontSize: TS.xl)),
                 ]))),
                 TextButton.icon(
                     onPressed: () {
@@ -239,7 +241,7 @@ class _FriendsSheetState extends State<FriendsSheet> {
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         mu(status, size: 12),
         if (km != null) mu('${km < 1 ? '${(km * 1000).round()} m' : '${km.toStringAsFixed(1)} km'} away (straight line)', size: 12),
-        if (r != null) mu('🚗 ${r.km.toStringAsFixed(1)} km by road · ${fmt(r.min)}', size: 12),
+        if (r != null) mu('${r.km.toStringAsFixed(1)} km by road · ${fmt(r.min)}', size: 12),
       ]),
       trailing: m.me || !m.hasPos ? null : TextButton(onPressed: () => _details(m), child: const Text('Route')),
     );
@@ -279,7 +281,8 @@ class _FriendAvatarsState extends State<FriendAvatars> {
         return Padding(
           padding: const EdgeInsets.only(top: 6),
           child: Row(children: [
-            Text('👥 ', style: TextStyle(fontSize: 12, color: TG.mu)),
+            Icon(Icons.group_outlined, size: 16, color: TG.mu),
+              const SizedBox(width: 4),
             for (final m in l.take(8))
               Padding(
                 padding: const EdgeInsets.only(right: 4),
@@ -292,7 +295,7 @@ class _FriendAvatarsState extends State<FriendAvatars> {
                       radius: 14,
                       backgroundColor: f.routeTo?.email == m.email ? const Color(0xFF6A1B9A) : const Color(0xFF8E24AA),
                       child: Text(m.short.isNotEmpty ? m.short[0].toUpperCase() : '?',
-                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),
+                          style: const TextStyle(color: Colors.white, fontSize: TS.m, fontWeight: FontWeight.w700)),
                     ),
                   ),
                 ),
@@ -315,7 +318,7 @@ void friendDetails(BuildContext context, Friend m0) {
       if (f.routeTo?.email == m0.email) app.cam(CamReq(fit: r != null && r.pts.length > 1 ? r.pts : [me, m0.ll]));
     });
   }
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     builder: (_) => ListenableBuilder(
@@ -336,19 +339,19 @@ void friendDetails(BuildContext context, Friend m0) {
               Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(m.name.isNotEmpty ? m.name : m.email,
-                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    style: const TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w800), maxLines: 1, overflow: TextOverflow.ellipsis),
                 mu(m.active ? 'Sharing · updated ${ago(m.at)}' : 'Last seen ${ago(m.at)}', size: 12),
               ])),
             ]),
             gap(12),
             if (me == null)
-              mu('Your location is not known yet — turn on 🧭 to see how far they are.')
+              mu('Your location is not known yet — tap the location button on the map to see how far they are.')
             else ...[
-              if (km != null) Text('📏 ${km < 1 ? '${(km * 1000).round()} m' : '${km.toStringAsFixed(1)} km'} away in a straight line'),
+              if (km != null) Text('${km < 1 ? '${(km * 1000).round()} m' : '${km.toStringAsFixed(1)} km'} away in a straight line'),
               gap(4),
               if (on && r == null) mu('Finding the road…'),
               if (r != null)
-                Text('🚗 ${r.km.toStringAsFixed(1)} km by road · about ${fmt(r.min)}',
+                Text('${r.km.toStringAsFixed(1)} km by road · about ${fmt(r.min)}',
                     style: const TextStyle(fontWeight: FontWeight.w700)),
               if (r != null) mu('The road to them is shown in purple on the map.', size: 12),
             ],

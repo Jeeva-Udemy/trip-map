@@ -411,7 +411,7 @@ mixin NavM on AppBase, TripsM {
           ? '⟳'
           : (_arw[t.m] ?? '↑');
 
-  /// Trip Mode on/off (the switch on the map).
+  /// Trip Mode on/off (the chip in the map's search bar).
   void setTripMode(bool v) {
     if (v == tripMode) return;
     tripMode = v;
@@ -632,7 +632,7 @@ mixin NavM on AppBase, TripsM {
       final p0 = order[n0].p, k = p0.key;
       if (hav(pos.a, pos.o, p0.a, p0.o) * 1000 < math.max(60, pos.acc) && !trk.arr.contains(k)) {
         trk.arr.add(k);
-        toast('📍 You reached ${p0.n}', btn: 'Mark as viewed', ms: 12000, fn: () => markViewed(p0));
+        toast('📍 You reached ${p0.n}', btn: 'Mark visited', ms: 12000, fn: () => markViewed(p0));
         if (navOn) Voice.i.once('arr:$k', 'arrived', p: p0.n);
         GroupTrip.i.arrivedAt(k); // the group sees who reached which stop
         if (Voice.i.autoGuide) {

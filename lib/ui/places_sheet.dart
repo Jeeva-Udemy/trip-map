@@ -11,7 +11,7 @@ String _mb(int b) => b < 1e6 ? '${(b / 1e3).round()} KB' : '${(b / 1e6).toString
 
 /// ⋯ → "📌 Offline place search": space used, download places for offline search, clear.
 void openPlacesSheet(BuildContext context) {
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
     context: context,
     isScrollControlled: true,
     backgroundColor: TG.card,
@@ -80,7 +80,9 @@ class _PlacesSheetState extends State<_PlacesSheet> {
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       child: ListView(children: [
         Row(children: [
-          const Expanded(child: Text('📌 Offline place search', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
+          Icon(Icons.place_outlined, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('Offline place search', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
           IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
         ]),
         mu('Shops, colleges, grounds, temples and more are searched on your phone, with spelling mistakes allowed. '

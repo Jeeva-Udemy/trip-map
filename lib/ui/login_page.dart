@@ -48,14 +48,6 @@ class _LoginPageState extends State<LoginPage> {
         ),
         child: SafeArea(
           child: Stack(children: [
-            Positioned(
-              right: 8,
-              top: 8,
-              child: IconButton(
-                  tooltip: 'Light / dark mode',
-                  onPressed: () => setTheme(TG.light ? 'dark' : 'light'),
-                  icon: Icon(TG.light ? Icons.dark_mode : Icons.light_mode, color: Colors.white)),
-            ),
             Align(
               alignment: Alignment.bottomCenter,
               child: SingleChildScrollView(
@@ -71,18 +63,33 @@ class _LoginPageState extends State<LoginPage> {
                         child: const Icon(Icons.location_on, color: Colors.white, size: 20),
                       ),
                       gap(8),
-                      const Text('Tour Guide', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 16)),
+                      const Text('Tour Guide', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: TS.l)),
                     ]),
                     gap(18),
                     const Text('Discover\nIndia',
                         style: TextStyle(color: Colors.white, fontSize: 44, height: 1.05, fontFamily: 'serif')),
                     const Text('one road trip at a time',
-                        style: TextStyle(color: Color(0xFFF3D9A6), fontSize: 18, fontStyle: FontStyle.italic)),
+                        style: TextStyle(color: Color(0xFFF3D9A6), fontSize: TS.xl, fontStyle: FontStyle.italic)),
                     gap(12),
                     const Text(
                         'Plan trips, pick the places you want, follow the road route and keep your trip history backed up to Google.',
                         style: TextStyle(color: Colors.white70)),
-                    gap(20),
+                    gap(14),
+                    // why sign in
+                    for (final b in const [
+                      (Icons.backup_outlined, 'Your trips backed up and on all your devices'),
+                      (Icons.movie_creation_outlined, 'A free video of your first trip'),
+                      (Icons.group_outlined, 'See friends on the map while you travel'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(children: [
+                          Icon(b.$1, size: 18, color: const Color(0xFFF3D9A6)),
+                          gap(10),
+                          Expanded(child: Text(b.$2, style: const TextStyle(color: Colors.white, fontSize: TS.m))),
+                        ]),
+                      ),
+                    gap(14),
                     if (hasLast)
                       Card(
                         color: Colors.white,
@@ -101,14 +108,24 @@ class _LoginPageState extends State<LoginPage> {
                     gap(8),
                     SizedBox(
                       width: double.infinity,
+                      // Google's sign-in button style: white, the "G", dark text
                       child: FilledButton(
                         style: FilledButton.styleFrom(
-                            backgroundColor: Colors.white, foregroundColor: Colors.black87, padding: const EdgeInsets.symmetric(vertical: 14)),
+                            backgroundColor: Colors.white,
+                            foregroundColor: const Color(0xFF1F1F1F),
+                            side: const BorderSide(color: Color(0xFF747775)),
+                            padding: const EdgeInsets.symmetric(vertical: 14)),
                         onPressed: busy ? null : () => _signIn(another: hasLast),
                         child: busy
                             ? spin(18)
-                            : Text(hasLast ? 'Use another Google account' : 'Continue with Google',
-                                style: const TextStyle(fontWeight: FontWeight.w600)),
+                            : Row(mainAxisSize: MainAxisSize.min, children: [
+                                const Text('G',
+                                    style: TextStyle(
+                                        color: Color(0xFF4285F4), fontWeight: FontWeight.w900, fontSize: TS.xl, height: 1)),
+                                gap(12),
+                                Text(hasLast ? 'Use another Google account' : 'Continue with Google',
+                                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                              ]),
                       ),
                     ),
                     if (err.isNotEmpty)
@@ -121,10 +138,13 @@ class _LoginPageState extends State<LoginPage> {
                               Auth.guest();
                               app.enterApp();
                             },
-                      child: const Text('Continue without signing in  ›', style: TextStyle(color: Colors.white)),
+                      child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                        Text('Continue without signing in', style: TextStyle(color: Colors.white)),
+                        Icon(Icons.chevron_right, color: Colors.white),
+                      ]),
                     ),
                     const Text('Without signing in, trips are kept on this device only.',
-                        style: TextStyle(color: Colors.white60, fontSize: 12)),
+                        style: TextStyle(color: Colors.white60, fontSize: TS.s)),
                   ]),
                 ),
               ),

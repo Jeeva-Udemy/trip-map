@@ -180,7 +180,20 @@ class _AcFieldState extends State<AcField> {
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
                       child: Row(children: [
-                        Text(acIcons[x.e.k] ?? '📍', style: const TextStyle(fontSize: 16)),
+                        Icon(const {
+                              'rec': Icons.history,
+                              'sea': Icons.star_outline,
+                              'gz': Icons.location_on_outlined,
+                              'st': Icons.map_outlined,
+                              'reg': Icons.map_outlined,
+                              'db': Icons.landscape_outlined,
+                              'web': Icons.search,
+                              'pf': Icons.place_outlined,
+                              'pick': Icons.thumb_up_outlined,
+                            }[x.e.k] ??
+                            Icons.location_on_outlined,
+                            size: 20,
+                            color: TG.mu),
                         gap(10),
                         Expanded(
                             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

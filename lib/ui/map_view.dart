@@ -22,7 +22,11 @@ const _rt = '#1a73e8', _vc = '#8a939c';
 /// The map: raster tiles (Esri / TomTom) + everything the app draws (routes, numbered places, you).
 class TgMap extends StatefulWidget {
   final double bottomPad;
-  const TgMap({super.key, this.bottomPad = 200});
+
+  /// The space covered by the panel right now (bottom on phones, left on wide screens), so a fitted
+  /// route or trip is never hidden under it. Read only when the camera is fitted (no rebuilds while dragging).
+  final EdgeInsets Function()? padFn;
+  const TgMap({super.key, this.bottomPad = 200, this.padFn});
   @override
   State<TgMap> createState() => TgMapState();
 }
@@ -926,12 +930,13 @@ class TgMapState extends State<TgMap> {
         return;
       }
       final h = MediaQuery.sizeOf(context).height;
+      final pd = widget.padFn?.call();
       m.animateCamera(CameraUpdate.newLatLngBounds(
           LatLngBounds(southwest: LatLng(a0, o0), northeast: LatLng(a1, o1)),
-          left: 50,
+          left: 50 + (pd?.left ?? 0),
           top: 150,
           right: 70,
-          bottom: math.min(widget.bottomPad, h * .5) + 30));
+          bottom: math.min(pd?.bottom ?? widget.bottomPad, h * .5) + 30));
       return;
     }
     if (r.bearing != null || r.tilt != null) {

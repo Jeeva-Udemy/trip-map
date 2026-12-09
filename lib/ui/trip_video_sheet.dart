@@ -260,8 +260,8 @@ Future<List<LL>?> askReturn(BuildContext context, AppState a, VTrip out) async {
       body: StatefulBuilder(
           builder: (ctx, set) => Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                 Wrap(spacing: 8, runSpacing: 6, children: [
-                  ChoiceChip(label: const Text('↩ Same road back'), selected: same, onSelected: (_) => set(() => same = true)),
-                  ChoiceChip(label: const Text('🔀 A different road'), selected: !same, onSelected: (_) => set(() => same = false)),
+                  ChoiceChip(avatar: const Icon(Icons.undo, size: 18), label: const Text('Same road back'), selected: same, onSelected: (_) => set(() => same = true)),
+                  ChoiceChip(avatar: const Icon(Icons.alt_route, size: 18), label: const Text('A different road'), selected: !same, onSelected: (_) => set(() => same = false)),
                 ]),
                 gap(10),
                 if (!same) ...[
@@ -272,7 +272,7 @@ Future<List<LL>?> askReturn(BuildContext context, AppState a, VTrip out) async {
                       for (final x in alts)
                         ChoiceChip(
                           label: Text('${x.$2.via.isNotEmpty ? 'via ${x.$2.via}' : 'Other route'} · ${fmt(x.$2.min)}',
-                              style: const TextStyle(fontSize: 12.5)),
+                              style: const TextStyle(fontSize: TS.m)),
                           selected: alt == x.$1 && viaCtrl.text.trim().isEmpty,
                           onSelected: (_) => set(() {
                             alt = x.$1;
@@ -305,7 +305,7 @@ Future<List<LL>?> askReturn(BuildContext context, AppState a, VTrip out) async {
 Future<void> openTripVideo(BuildContext context) async {
   final d = app.dest;
   if (d == null || !d.done) {
-    app.toast('Finish the trip first (🏁 Finish trip) — then make its video from the road you travelled.');
+    app.toast('Finish the trip first (trip bar → Finish, or its menu) — then make its video from the road you travelled.');
     return;
   }
   final out = videoTrip(app);
@@ -346,7 +346,7 @@ Future<void> openTripVideo(BuildContext context) async {
     if (back == null || !context.mounted) return;
   }
   final t = videoTrip(app, back: back) ?? out;
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -412,7 +412,7 @@ class _PaywallState extends State<_Paywall> {
     try {
       final s = await VideoAccess.status();
       if (s.canMake) {
-        app.toast('🎉 Subscription active — enjoy making trip videos!');
+        app.toast('Subscription active — enjoy making trip videos!');
         if (mounted) Navigator.pop(context, true);
         return;
       }
@@ -428,7 +428,7 @@ class _PaywallState extends State<_Paywall> {
     final s = widget.st;
     return AlertDialog(
       backgroundColor: TG.card,
-      title: const Text('🎬 Make more trip videos'),
+      title: const Text('Make more trip videos'),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         mu('You have used your free trip video.'),
         gap(12),
@@ -444,7 +444,7 @@ class _PaywallState extends State<_Paywall> {
           ]),
         ),
         if (opened) ...[gap(10), mu('Finish the payment on the page that opened, then come back here.', size: 12.5)],
-        if (err.isNotEmpty) ...[gap(10), Text(err, style: TextStyle(color: TG.coral, fontSize: 13))],
+        if (err.isNotEmpty) ...[gap(10), Text(err, style: TextStyle(color: TG.coral, fontSize: TS.m))],
       ]),
       actions: [
         TextButton(onPressed: busy ? null : () => Navigator.pop(context, false), child: const Text('Not now')),
@@ -468,19 +468,19 @@ class _PayComingSoon extends StatelessWidget {
         appBar: AppBar(backgroundColor: TG.card, title: const Text('Subscribe')),
         body: SafeArea(
           child: ListView(padding: const EdgeInsets.all(20), children: [
-            const Center(child: Text('🎬', style: TextStyle(fontSize: 64))),
+            Center(child: Icon(Icons.movie_creation_outlined, size: 64, color: TG.mk)),
             gap(12),
             const Center(
-                child: Text('Trip video subscription', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
+                child: Text('Trip video subscription', style: TextStyle(fontSize: TS.xxl, fontWeight: FontWeight.w800))),
             gap(16),
             TgCard(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('₹${st.price}', style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
                 mu('for ${st.days} days of unlimited trip videos'),
                 gap(10),
-                mu('✓ Any length, any shape (Reels, Post, YouTube)'),
-                mu('✓ Full HD videos'),
-                mu('✓ Share straight to Instagram, WhatsApp and YouTube'),
+                iconText(Icons.check, 'Any length, any shape (Reels, Post, YouTube)', size: TS.m),
+                iconText(Icons.check, 'Full HD videos', size: TS.m),
+                iconText(Icons.check, 'Share straight to Instagram, WhatsApp and YouTube', size: TS.m),
               ]),
             ),
             gap(16),
@@ -659,7 +659,9 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
     return SafeArea(
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
         Row(children: [
-          const Expanded(child: Text('🎬 Trip video', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700))),
+          Icon(Icons.movie_creation_outlined, color: TG.mk),
+        gap(10),
+        const Expanded(child: Text('Trip video', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
           IconButton(tooltip: 'Close', 
               onPressed: () {
                 cancel = true;
@@ -671,7 +673,7 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
             'the route draws itself as your vehicle travels, each place pops up when you reach it, then the whole trip.'),
         if (VideoAccess.last != null) ...[
           gap(8),
-          Text(VideoAccess.last!.label, style: TextStyle(color: TG.ok, fontWeight: FontWeight.w600, fontSize: 13)),
+          Text(VideoAccess.last!.label, style: TextStyle(color: TG.ok, fontWeight: FontWeight.w600, fontSize: TS.m)),
         ],
         gap(12),
         Center(
@@ -690,14 +692,14 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
         ),
         gap(6),
         Center(child: mu('${t.title} · ${t.places} place${t.places == 1 ? '' : 's'}', size: 12)),
-        _chips<String>('Travel by', o.vehicle, const [('car', '🚗 Car'), ('bike', '🏍️ Bike'), ('plane', '✈️ Plane'), ('walk', '🚶 Walk')],
+        _chips<String>('Travel by', o.vehicle, const [('car', 'Car'), ('bike', 'Bike'), ('plane', 'Plane'), ('walk', 'Walk')],
             (v) => _set(() => o.vehicle = v)),
-        _chips<String>('Map', o.map, const [('sat', '🛰️ Satellite'), ('map', '🗺️ Map')], (v) => _set(() => o.map = v)),
+        _chips<String>('Map', o.map, const [('sat', 'Satellite'), ('map', 'Map')], (v) => _set(() => o.map = v)),
         _chips<int>('Length', o.secs, const [(10, '10 s'), (15, '15 s'), (20, '20 s'), (30, '30 s')], (v) => _set(() => o.secs = v)),
         _chips<String>(
             'Shape',
             o.shape,
-            const [('portrait', '📱 9:16 Reels / Shorts / Status'), ('square', '⬛ 1:1 Post'), ('landscape', '🖥️ 16:9 YouTube')],
+            const [('portrait', '9:16 Reels / Shorts / Status'), ('square', '1:1 Post'), ('landscape', '16:9 YouTube')],
             (v) => _set(() => o.shape = v)),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,

@@ -25,11 +25,11 @@ const faq = [
   ('How do I plan a trip?',
       'Open the Trip tab, type a destination (and a start place if you like), choose dates and tap “Find tourist places”. Pick the places you want with “Choose”, then tap “Save trip”.'),
   ('How do I open my trip in Google Maps?',
-      'Save the trip first, then tap the ↗ Maps button next to the trip name. Long trips are split by day, because Google Maps allows up to 10 stops per route.'),
+      'Save the trip first, then open the menu on the trip bar (⋮) → “Open in Google Maps”. Long trips are split by day, because Google Maps allows up to 10 stops per route.'),
   ('Can I use the app without internet?',
-      'Yes. While online, open a trip and tap “⋯ → Save offline”. The map, route, places and photos are kept on your phone.'),
+      'Yes. While online, open a trip, then Settings (your picture on the search bar) → “Save this trip offline”. The map, route, places and photos are kept on your phone.'),
   ('How do I add a stop on the way?',
-      'On the Map tab, tap “＋ Add stop” under the destination, type the place and tap Go. Use ↑ ↓ to reorder and ✕ to remove.'),
+      'On the Map tab, open the search bar, tap the ⊕ (Add a stop) button, type the place and tap Go. Drag the handle on the left of a stop to reorder it, ✕ removes it.'),
   ('A place is missing or wrong — what do I do?',
       'Use “Add place” on the map to suggest it with photos. An admin checks it and it then appears for everyone. For wrong details, send us a Problem here.'),
   ('Where are my trips saved?',
@@ -66,7 +66,7 @@ String devInfoSafe() {
 }
 
 void openHelp(BuildContext context, [String? type]) {
-  showModalBottomSheet(
+  showModalBottomSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -205,7 +205,7 @@ class _HelpSheetState extends State<HelpSheet> {
       listenable: app,
       builder: (_, __) => ListView(padding: const EdgeInsets.all(16), children: [
         Row(children: [
-          const Expanded(child: Text('Help & Support', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
+          const Expanded(child: Text('Help & Support', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
           IconButton(tooltip: 'Close', onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
         ]),
         mu('Something not working, or an idea to make Tour Guide better? Tell us here — we read every message and reply in this screen.'),
@@ -228,7 +228,7 @@ class _HelpSheetState extends State<HelpSheet> {
           },
         ),
         Row(children: [
-          OutlinedButton(onPressed: _pickShot, child: const Text('📷 Add a screenshot')),
+          OutlinedButton(onPressed: _pickShot, child: const Text('Add a screenshot')),
           gap(8),
           if (shot != null) ...[
             ClipRRect(borderRadius: BorderRadius.circular(6), child: Image.memory(shot!.bytes, width: 48, height: 48, fit: BoxFit.cover)),
@@ -244,14 +244,14 @@ class _HelpSheetState extends State<HelpSheet> {
           Container(
               padding: const EdgeInsets.all(8),
               color: TG.soft,
-              child: Text(devInfo(), style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5))),
+              child: Text(devInfo(), style: const TextStyle(fontFamily: 'monospace', fontSize: TS.s))),
         gap(8),
         FilledButton(
             onPressed: sending ? null : _send,
             child: sending ? spin(16) : Text(guest ? 'Sign in with Google to send' : 'Send ${x.$2.toLowerCase()}')),
         if (err.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(err, style: TextStyle(color: ok ? TG.ok : TG.bad))),
         gap(16),
-        const Text('Your messages', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+        const Text('Your messages', style: TextStyle(fontWeight: FontWeight.w700, fontSize: TS.l)),
         gap(6),
         if (guest)
           mu('Sign in with Google to send messages and see our replies here.')
@@ -263,11 +263,11 @@ class _HelpSheetState extends State<HelpSheet> {
           if (app.supMine != null && app.supMine!.isEmpty && app.supQ().isEmpty) mu('No messages yet.'),
         ],
         gap(16),
-        const Text('Quick answers', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+        const Text('Quick answers', style: TextStyle(fontWeight: FontWeight.w700, fontSize: TS.l)),
         for (final q in faq)
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
-            title: Text(q.$1, style: const TextStyle(fontSize: 14)),
+            title: Text(q.$1, style: const TextStyle(fontSize: TS.body)),
             children: [Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(q.$2, style: TextStyle(color: TG.mu)))],
           ),
       ]),
