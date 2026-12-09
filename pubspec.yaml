@@ -27,7 +27,7 @@ dependencies:
   # trip video (Travel-Animator-style MP4 for social media)
   flutter_quick_video_encoder: ^1.7.2
   share_plus: '>=11.0.0 <14.0.0'
-  gal: '>=2.3.0 <4.0.0'
+  gal: ^3.0.0
   # spoken turn-by-turn directions and the audio guide (English, Tamil, Hindi)
   flutter_tts: ^4.2.0
   # photo diary: where each trip photo was taken (GPS in the photo)

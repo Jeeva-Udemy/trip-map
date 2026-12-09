@@ -12,8 +12,8 @@ VideoSink createSink() => _IoSink();
 
 Future<bool> galleryAccess({bool request = false}) async {
   try {
-    if (await Gal.hasAccess(toAlbum: true)) return true;
-    return request ? await Gal.requestAccess(toAlbum: true) : false;
+    if (await Gal.hasPermission(toAlbum: true)) return true;
+    return request ? await Gal.requestPermission(toAlbum: true) : false;
   } catch (_) {
     return false;
   }
