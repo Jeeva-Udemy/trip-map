@@ -1,9 +1,12 @@
 import 'package:flutter/foundation.dart';
-import 'package:home_widget/home_widget.dart';
+import 'package:flutter/services.dart';
 
-/// The "Next stop: X · 25 min" widget on the Android home screen (added by tool/setup_platforms.sh).
-/// Elsewhere (web, iOS) this does nothing.
+/// The "Next stop: X · 25 min" widget on the Android home screen (added by tool/setup_platforms.sh:
+/// NextStopWidget.kt draws it, MainActivity.kt receives the text on the "tour_guide/widget" channel).
+/// No plugin is used. Elsewhere (web, iOS) this does nothing.
 class NextStopWidget {
+  static const _ch = MethodChannel('tour_guide/widget');
+
   static String _last = '';
   static int _t = 0;
 
@@ -20,9 +23,7 @@ class NextStopWidget {
     _last = k;
     _t = now;
     try {
-      await HomeWidget.saveWidgetData<String>('ns_title', title);
-      await HomeWidget.saveWidgetData<String>('ns_sub', sub);
-      await HomeWidget.updateWidget(androidName: 'NextStopWidget');
+      await _ch.invokeMethod('update', {'title': title, 'sub': sub});
     } catch (_) {}
   }
 }

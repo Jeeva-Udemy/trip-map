@@ -27,8 +27,6 @@ dependencies:
   gal: '>=2.3.0 <4.0.0'
   # spoken turn-by-turn directions and the audio guide (English, Tamil, Hindi)
   flutter_tts: ^4.2.0
-  # "Next stop" widget on the Android home screen
-  home_widget: ^0.8.0
   # photo diary: where each trip photo was taken (GPS in the photo)
   exif: ^3.3.0
 

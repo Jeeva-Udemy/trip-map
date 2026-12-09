@@ -40,32 +40,74 @@ if [ -f android/app/src/main/AndroidManifest.xml ]; then
     </queries>\
 </manifest>#' "$M" && rm -f "$M.bak"
   fi
-  # "Next stop" home-screen widget (home_widget package): the widget class, its layout and its manifest entry
+  # "Next stop" home-screen widget: the widget class, its layout and its manifest entry. No plugin: the app sends
+  # the text on the "tour_guide/widget" channel (MainActivity) and NextStopWidget draws it with plain Android code.
   MAIN_KT=$(find android/app/src/main -name 'MainActivity.kt' | head -1)
   if [ -n "$MAIN_KT" ]; then
     PKG=$(sed -n 's/^package \(.*\)$/\1/p' "$MAIN_KT" | head -1 | tr -d ' ;')
+    cat > "$MAIN_KT" <<EOF2
+package $PKG
+
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        // the app sends the "Next stop" text for the home-screen widget
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "tour_guide/widget").setMethodCallHandler { call, result ->
+            if (call.method == "update") {
+                getSharedPreferences(NextStopWidget.PREFS, MODE_PRIVATE).edit()
+                    .putString("ns_title", call.argument<String>("title"))
+                    .putString("ns_sub", call.argument<String>("sub"))
+                    .apply()
+                NextStopWidget.refresh(this)
+                result.success(true)
+            } else {
+                result.notImplemented()
+            }
+        }
+    }
+}
+EOF2
     cat > "$(dirname "$MAIN_KT")/NextStopWidget.kt" <<EOF2
 package $PKG
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
-import android.content.SharedPreferences
 import android.widget.RemoteViews
-import es.antonborri.home_widget.HomeWidgetProvider
 
-/** Home-screen widget: "Next stop: X · 25 min". The app writes ns_title / ns_sub with HomeWidget.saveWidgetData. */
-class NextStopWidget : HomeWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray, widgetData: SharedPreferences) {
-        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        val pi = if (open != null) PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) else null
-        for (id in appWidgetIds) {
-            val views = RemoteViews(context.packageName, R.layout.next_stop_widget)
-            views.setTextViewText(R.id.ns_title, widgetData.getString("ns_title", null) ?: "Tour Guide")
-            views.setTextViewText(R.id.ns_sub, widgetData.getString("ns_sub", null) ?: "Open a trip to see your next stop")
-            if (pi != null) views.setOnClickPendingIntent(R.id.ns_root, pi)
-            appWidgetManager.updateAppWidget(id, views)
+/** Home-screen widget: "Next stop: X · 25 min" (text saved by MainActivity). */
+class NextStopWidget : AppWidgetProvider() {
+    companion object {
+        const val PREFS = "next_stop_widget"
+
+        fun refresh(context: Context) {
+            val m = AppWidgetManager.getInstance(context)
+            val ids = m.getAppWidgetIds(ComponentName(context, NextStopWidget::class.java))
+            if (ids.isNotEmpty()) draw(context, m, ids)
         }
+
+        fun draw(context: Context, m: AppWidgetManager, ids: IntArray) {
+            val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            val pi = if (open != null) PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) else null
+            for (id in ids) {
+                val views = RemoteViews(context.packageName, R.layout.next_stop_widget)
+                views.setTextViewText(R.id.ns_title, p.getString("ns_title", null) ?: "Tour Guide")
+                views.setTextViewText(R.id.ns_sub, p.getString("ns_sub", null) ?: "Open a trip to see your next stop")
+                if (pi != null) views.setOnClickPendingIntent(R.id.ns_root, pi)
+                m.updateAppWidget(id, views)
+            }
+        }
+    }
+
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        draw(context, appWidgetManager, appWidgetIds)
     }
 }
 EOF2
