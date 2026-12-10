@@ -789,14 +789,22 @@ class TgMapState extends State<TgMap> {
       if (rt != null && rt.pts.length > 1) lines.add(_line(rt.pts, '#8e24aa', 5, .95, cas: true, z: 9));
       for (final m in fr.members) {
         if (m.me || !m.hasPos) continue;
-        final on = m.active;
+        final on = m.active && !m.quiet;
+        // the road they took (also the part sent late, after a stretch without signal)
+        if (m.trail.length > 1) lines.add(_line([...m.trail, m.ll], '#8e24aa', 3, on ? .55 : .4, dash: !on, z: 8));
+        // no update for a while (no signal): how far they could have gone since, from their speed then
+        final reach = m.reachKm;
+        if (reach != null && reach > .2) {
+          pts.add(_pt(m.ll, {'r': math.min(600, math.max(14, reach * 1000 / metersPerPixel(m.lat, zoom))), 'c': '#8e24aa', 'op': .07, 'sop': .35, 'sc': '#8e24aa', 'sw': 1, 'z': 34}));
+        }
+        final mins = m.mins;
         pts.add(_pt(m.ll, {
           'r': 13,
           'c': on ? '#8e24aa' : '#9e9e9e',
           'sw': 3,
           'num': m.short.isNotEmpty ? m.short[0].toUpperCase() : '?',
-          'lbl': on ? m.short : '${m.short} (last seen)',
-          'op': on ? 1 : .6,
+          'lbl': on ? m.short : '${m.short} · ${mins < 60 ? '$mins min' : '${mins ~/ 60} h'} ago',
+          'op': on ? 1 : .7,
           'z': 35,
         }));
       }

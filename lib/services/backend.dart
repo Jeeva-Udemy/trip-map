@@ -19,6 +19,9 @@ class Backend {
   /// Returns the current Google access token (set by Auth).
   static String? Function()? token;
 
+  /// Gets a fresh Google token after the server refused ours (set by Auth). True when there is a new one.
+  static Future<bool> Function()? renew;
+
   // Photos / videos: ids starting with "n:" are in Neon Object Storage (served through a short-lived
   // signed link from the backend); older ids are Google Drive files from the Apps Script days.
   // Photos of approved places are public; others need the app pass (the owner's or an admin's).
@@ -35,7 +38,19 @@ class Backend {
   }
 
   /// POST an action as JSON (text/plain avoids a CORS pre-flight on the web). 20 s, or [secs] for uploads.
+  /// When the server says the sign-in expired, a fresh token is fetched and the call is tried once more.
   static Future<Map<String, dynamic>> api(String action, [Map<String, dynamic>? data, int secs = 20]) async {
+    try {
+      return await _api(action, data, secs);
+    } on ServerErr catch (e) {
+      final sent = token?.call() != null;
+      if (!sent || !e.message.contains('sign-in has expired') || renew == null) rethrow;
+      if (!await renew!()) rethrow;
+      return _api(action, data, secs);
+    }
+  }
+
+  static Future<Map<String, dynamic>> _api(String action, Map<String, dynamic>? data, int secs) async {
     if (!on) throw 'Community places are not set up yet (BACKEND_URL is empty).';
     final body = jsonEncode({'action': action, 'token': token?.call(), ...?data});
     http.Response r;

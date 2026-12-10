@@ -12,9 +12,11 @@ import '../services/net.dart';
 import '../services/routing.dart';
 import '../services/trip_video.dart';
 import '../services/video_access.dart';
+import '../services/video_job.dart';
 import '../services/video_sink.dart';
 import '../state/app_state.dart';
 import 'common.dart';
+import 'trip_video_3d_sheet.dart';
 
 String _short(String s) => s.length > 42 ? '${s.substring(0, 41)}…' : s;
 
@@ -303,6 +305,11 @@ Future<List<LL>?> askReturn(BuildContext context, AppState a, VTrip out) async {
 /// 🎬 button (shown once the trip is completed). Guests go to the sign-in page first (then the
 /// video screen opens by itself); signed-in users get 1 free video, then need a subscription.
 Future<void> openTripVideo(BuildContext context) async {
+  // a video is being made: show it (only one at a time)
+  if (VideoJob.i.busy) {
+    openVideoJob();
+    return;
+  }
   final d = app.dest;
   if (d == null || !d.done) {
     app.toast('Finish the trip first (trip bar → Finish, or its menu) — then make its video from the road you travelled.');
@@ -510,38 +517,52 @@ class TripVideoSheet extends StatefulWidget {
 }
 
 class _TripVideoSheetState extends State<TripVideoSheet> {
-  final o = VOpts();
+  late VOpts o;
   Uint8List? preview;
   int _pv = 0; // preview request number (only the latest one is shown)
   Timer? _deb;
-  bool busy = false, cancel = false;
-  String msg = '';
-  double prog = 0;
-  String? out; // finished video: file path (phones) or '' (web, downloaded)
-  // the server's ticket for the next video (kept when a video failed or was cancelled, so trying again is not
-  // counted twice) and the ticket of the finished one: Save / Share stay disabled without it
-  VideoTicket? _tk, _outTk;
-  String? err;
+  String? _err; // a problem before the video started (access check)
+  final j = VideoJob.i;
+
+  /// This screen shows the video being made (or just made) — else it is a fresh screen for a new video.
+  bool get _mine => j.mine('map', widget.trip);
+  bool get busy => j.busy;
+  String? get out => _mine ? j.out : null;
+  VideoTicket? get _outTk => _mine ? j.outTk : null;
+  String? get err => _err ?? (_mine ? j.err : null);
 
   @override
   void initState() {
     super.initState();
-    if (widget.trip.km > 900) o.vehicle = 'plane';
+    // reopened while its video is being made: show that video's options
+    o = _mine && j.opts != null ? j.opts! : VOpts();
+    if (!_mine && widget.trip.km > 900) o.vehicle = 'plane';
+    j.attach();
+    j.addListener(_onJob);
     _preview();
+  }
+
+  void _onJob() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    cancel = true;
     _deb?.cancel();
+    j.removeListener(_onJob);
+    // closed or dragged away while making: it carries on (the pill on the map opens it again)
+    if (_mine && j.busy) {
+      Future.microtask(() => app.toast('Your trip video is still being made — tap “Making trip video” on the map to see it.', ms: 6000));
+    }
+    j.detach();
     super.dispose();
   }
 
   void _set(VoidCallback f) {
     setState(() {
       f();
-      out = null;
-      err = null;
+      _err = null;
+      if (_mine) j.clear();
     });
     _deb?.cancel();
     _deb = Timer(const Duration(milliseconds: 350), _preview);
@@ -573,7 +594,7 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
     try {
       if (st == null || !st.canMake) st = await VideoAccess.status();
     } catch (e) {
-      setState(() => err = errMsg(e, 'Could not check your video access.'));
+      setState(() => _err = errMsg(e, 'Could not check your video access.'));
       return false;
     }
     if (st.canMake) return true;
@@ -584,55 +605,33 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
   }
 
   Future<void> _make() async {
+    if (j.busy) return;
     if (!await _allowed() || !mounted) return;
-    // counted on the server BEFORE the video is made
-    if (_tk == null || !_tk!.valid) {
+    // counted on the server BEFORE the video is made (a ticket left from a failed / cancelled video is reused)
+    var tk = j.tk;
+    if (tk == null || !tk.valid) {
       try {
-        _tk = await VideoAccess.start();
+        tk = await VideoAccess.start();
       } catch (e) {
-        if (mounted) setState(() => err = errMsg(e, 'Could not check your video access.'));
+        if (mounted) setState(() => _err = errMsg(e, 'Could not check your video access.'));
         return;
       }
       if (!mounted) return;
     }
-    setState(() {
-      _outTk = null;
-      busy = true;
-      cancel = false;
-      out = null;
-      err = null;
-      msg = 'Getting ready…';
-      prog = 0;
-    });
-    try {
-      final v = TripVideo(_copy(widget.trip), o);
-      final r = await v.make(
-        onProgress: (m, p) {
-          if (mounted) {
-            setState(() {
-              msg = m;
-              prog = p;
-            });
-          }
-        },
-        cancelled: () => cancel,
-      );
-      if (!mounted) return;
-      setState(() {
-        busy = false;
-        out = r;
-        _outTk = _tk; // this video used the ticket; the next one needs a new ticket
-        _tk = null;
-      });
-    } on VideoCancelled {
-      if (mounted) setState(() => busy = false);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        busy = false;
-        err = errMsg(e, 'Could not make the video ($e).');
-      });
-    }
+    setState(() => _err = null);
+    final trip = widget.trip, opts = o;
+    // runs outside this screen: closing it does not stop the video
+    j.run(
+      kind: 'map',
+      trip: trip,
+      opts: opts,
+      ticket: tk,
+      make: (onProgress, cancelled) async {
+        final v = TripVideo(_copy(trip), opts);
+        return (out: await v.make(onProgress: onProgress, cancelled: cancelled), found: '');
+      },
+      onDone: videoDoneToast,
+    );
   }
 
   Widget _chips<T>(String label, T v, List<(T, String)> items, void Function(T) on) => Padding(
@@ -662,12 +661,9 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
           Icon(Icons.movie_creation_outlined, color: TG.mk),
         gap(10),
         const Expanded(child: Text('Trip video', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
-          IconButton(tooltip: 'Close', 
-              onPressed: () {
-                cancel = true;
-                Navigator.pop(context);
-              },
-              icon: const Icon(Icons.close)),
+          IconButton(tooltip: busy ? 'Hide (the video keeps being made)' : 'Close',
+              onPressed: () => Navigator.pop(context),
+              icon: Icon(busy ? Icons.keyboard_arrow_down : Icons.close)),
         ]),
         mu('An animated map of your trip to post on Instagram, WhatsApp Status, YouTube Shorts or Facebook: '
             'the route draws itself as your vehicle travels, each place pops up when you reach it, then the whole trip.'),
@@ -716,15 +712,10 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
           onChanged: busy ? null : (v) => setState(() => o.sound = v),
         ),
         gap(8),
-        if (busy) ...[
-          Text(msg, style: const TextStyle(fontWeight: FontWeight.w600)),
-          gap(6),
-          LinearProgressIndicator(value: prog),
-          gap(4),
-          mu('${(prog * 100).round()}% · keep the app open until it finishes', size: 12),
-          Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(onPressed: () => setState(() => cancel = true), child: const Text('Cancel'))),
+        if (busy && !_mine) ...[
+          const OtherVideoBusy(),
+        ] else if (busy) ...[
+          const VideoProgress(),
         ] else if (out != null) ...[
           Row(children: [
             Icon(Icons.check_circle, color: TG.ok),
@@ -782,4 +773,127 @@ class _TripVideoSheetState extends State<TripVideoSheet> {
       ]),
     );
   }
+}
+
+
+// ---------------- the video being made in the background ----------------
+
+/// The video finished while its screen was closed: say so (the pill on the map also shows it).
+void videoDoneToast(bool ok, String? err) {
+  app.toast(ok ? '🎬 Your trip video is ready!' : '⚠️ The trip video could not be made${err != null ? ': $err' : '.'}',
+      btn: 'View', fn: openVideoJob, ms: 10000);
+}
+
+/// Open the screen of the video being made (or just made): from the pill, the "ready" message or the menu.
+void openVideoJob() {
+  final j = VideoJob.i, t = j.trip;
+  final c = navKey.currentState?.overlay?.context;
+  if (t == null || c == null || j.viewers > 0) return;
+  showModalBottomSheet(
+      useSafeArea: true,
+      context: c,
+      isScrollControlled: true,
+      backgroundColor: TG.card,
+      builder: (_) => FractionallySizedBox(
+          heightFactor: .92, child: j.kind == '3d' ? TripVideo3DSheet(trip: t) : TripVideoSheet(trip: t)));
+}
+
+/// Progress of the video being made, with Cancel (on the video screens).
+class VideoProgress extends StatelessWidget {
+  const VideoProgress({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final j = VideoJob.i;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(j.msg, style: const TextStyle(fontWeight: FontWeight.w600)),
+      gap(6),
+      LinearProgressIndicator(value: j.prog),
+      gap(4),
+      mu('${(j.prog * 100).round()}% · you can close this screen — the video keeps being made while Tour Guide is open, '
+          'and the app tells you when it is ready.',
+          size: 12),
+      Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(onPressed: j.cancelled ? null : j.cancel, child: const Text('Cancel'))),
+    ]);
+  }
+}
+
+/// A video screen opened while another video (the other kind) is being made.
+class OtherVideoBusy extends StatelessWidget {
+  const OtherVideoBusy({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final j = VideoJob.i;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      mu('Another trip video is being made (${(j.prog * 100).round()}%). You can make this one when it is done.'),
+      gap(6),
+      OutlinedButton.icon(
+          onPressed: () {
+            Navigator.pop(context);
+            WidgetsBinding.instance.addPostFrameCallback((_) => openVideoJob());
+          },
+          icon: const Icon(Icons.visibility_outlined),
+          label: const Text('See that video')),
+    ]);
+  }
+}
+
+/// The small "Making trip video 42%" / "Trip video ready" pill on the app while its screen is closed.
+class VideoJobPill extends StatelessWidget {
+  const VideoJobPill({super.key});
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: VideoJob.i,
+        builder: (context, _) {
+          final j = VideoJob.i;
+          if (!j.active || j.viewers > 0 || j.trip == null) return const SizedBox.shrink();
+          final failed = !j.busy && (j.err != null || j.out == null);
+          final Widget lead = j.busy
+              ? SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                      value: j.prog > 0 ? j.prog : null, strokeWidth: 3, backgroundColor: Colors.white24, color: Colors.white))
+              : Icon(failed ? Icons.error_outline : Icons.check_circle, color: Colors.white, size: 22);
+          final text = j.busy
+              ? 'Making trip video · ${(j.prog * 100).round()}%'
+              : failed
+                  ? 'Trip video failed'
+                  : 'Trip video ready';
+          return Align(
+            alignment: const Alignment(-1, .35),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 10),
+              child: Material(
+                color: j.busy ? TG.rt : (failed ? TG.coral : TG.ok),
+                borderRadius: BorderRadius.circular(24),
+                elevation: 6,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(24),
+                  onTap: openVideoJob,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(10, 8, j.busy ? 14 : 4, 8),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      lead,
+                      gap(8),
+                      Text(text, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: TS.m)),
+                      if (!j.busy) ...[
+                        gap(6),
+                        const Text('View', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: TS.m)),
+                        IconButton(
+                          tooltip: 'Dismiss',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: j.clear,
+                          icon: const Icon(Icons.close, color: Colors.white, size: 18),
+                        ),
+                      ],
+                    ]),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      );
 }

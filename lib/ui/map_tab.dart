@@ -334,7 +334,8 @@ class _MapTabState extends State<MapTab> {
     }
 
     // tracking with a place to go to: offer the full-screen navigation (like Google Maps' Start)
-    if (a.trk.on && a.trk.navTo.isNotEmpty) {
+    // (not for a completed trip: it is only looked at until it is reopened)
+    if (a.trk.on && a.trk.navTo.isNotEmpty && !(a.dest?.done ?? false)) {
       add(Material(
         key: const ValueKey('start'),
         color: TG.rt,

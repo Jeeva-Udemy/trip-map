@@ -50,4 +50,39 @@ class BgLocation {
         return LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: df);
     }
   }
+
+  /// Sharing your location with friends while the app is not tracking: a fix every ~30 s / 40 m (light on the
+  /// battery). With [background] it keeps going with the screen off (Android: a "Sharing your location"
+  /// notification; iOS: the blue location bar), so the road is recorded even where there is no signal.
+  static LocationSettings shareSettings({required bool background}) {
+    if (kIsWeb) return const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 40);
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        return AndroidSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 40,
+          intervalDuration: const Duration(seconds: 30),
+          foregroundNotificationConfig: background
+              ? const ForegroundNotificationConfig(
+                  notificationTitle: 'Sharing your location with friends',
+                  notificationText: 'Your group sees where you are. Without signal, your road is sent when the network is back.',
+                  notificationChannelName: 'Location sharing',
+                  enableWakeLock: false,
+                  setOngoing: true,
+                )
+              : null,
+        );
+      case TargetPlatform.iOS:
+        return AppleSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 40,
+          activityType: ActivityType.otherNavigation,
+          pauseLocationUpdatesAutomatically: false,
+          showBackgroundLocationIndicator: background,
+          allowBackgroundLocationUpdates: background,
+        );
+      default:
+        return const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 40);
+    }
+  }
 }

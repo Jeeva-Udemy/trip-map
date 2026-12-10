@@ -113,16 +113,33 @@ class _FriendsSheetState extends State<FriendsSheet> {
               if (working) spin(18),
               IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close)),
             ]),
-            mu('See where your friends are (up to 10 people per group). Only people who turn on "Share my location" '
-                'appear, and only while their app is open.'),
+            mu('See where your friends are (up to 10 people per group). Only people who turn on "Share my location" appear. '
+                'No signal in the hills? Everyone stays on the map where they were last seen, and the road each phone '
+                'recorded without signal is sent as soon as there is any network.'),
             gap(10),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: f.sharing,
               title: const Text('Share my location', style: TextStyle(fontWeight: FontWeight.w700)),
-              subtitle: mu(f.sharing ? 'Your groups can see where you are' : 'Off — nobody can see you'),
+              subtitle: mu(f.sharing
+                  ? (f.waiting > 0
+                      ? 'No signal — ${f.waiting} point${f.waiting == 1 ? '' : 's'} of your road will be sent when the network is back'
+                      : 'Your groups can see where you are')
+                  : 'Off — nobody can see you'),
               onChanged: (v) => f.setSharing(v, askLocation: () => app.ensureLocation()),
             ),
+            if (f.sharing)
+              SwitchListTile(
+                contentPadding: const EdgeInsets.only(left: 16),
+                value: f.bgOn,
+                title: const Text('Keep sharing with the screen off'),
+                subtitle: mu(
+                    f.bgOn
+                        ? 'Your road is recorded all the way, even without signal (a notification shows it)'
+                        : 'Only while Tour Guide is open on the screen',
+                    size: 12),
+                onChanged: (v) => f.bgOn = v,
+              ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: f.show,
@@ -225,10 +242,10 @@ class _FriendsSheetState extends State<FriendsSheet> {
     final km = m.me ? null : f.kmTo(m);
     final status = m.me
         ? (f.sharing ? 'You · sharing' : 'You · not sharing')
-        : m.active
+        : m.active && !m.quiet
             ? 'Sharing · ${ago(m.at)}'
             : m.hasPos
-                ? 'Last seen ${ago(m.at)}'
+                ? 'Last seen ${ago(m.at)}${m.quiet && m.mins < 12 * 60 ? ' · probably no signal' : ''}'
                 : 'Not sharing';
     final open = f.routeTo?.email == m.email;
     final r = open ? f.route : null;
@@ -293,7 +310,9 @@ class _FriendAvatarsState extends State<FriendAvatars> {
                     onTap: () => friendDetails(context, m),
                     child: CircleAvatar(
                       radius: 14,
-                      backgroundColor: f.routeTo?.email == m.email ? const Color(0xFF6A1B9A) : const Color(0xFF8E24AA),
+                      backgroundColor: f.routeTo?.email == m.email
+                          ? const Color(0xFF6A1B9A)
+                          : (m.quiet ? const Color(0xFF9E9E9E) : const Color(0xFF8E24AA)), // grey: no update lately
                       child: Text(m.short.isNotEmpty ? m.short[0].toUpperCase() : '?',
                           style: const TextStyle(color: Colors.white, fontSize: TS.m, fontWeight: FontWeight.w700)),
                     ),
@@ -340,9 +359,26 @@ void friendDetails(BuildContext context, Friend m0) {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(m.name.isNotEmpty ? m.name : m.email,
                     style: const TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w800), maxLines: 1, overflow: TextOverflow.ellipsis),
-                mu(m.active ? 'Sharing · updated ${ago(m.at)}' : 'Last seen ${ago(m.at)}', size: 12),
+                mu(m.active && !m.quiet ? 'Sharing · updated ${ago(m.at)}' : 'Last seen ${ago(m.at)}', size: 12),
               ])),
             ]),
+            if (m.quiet) ...[
+              gap(10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(12)),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Icon(Icons.signal_cellular_connected_no_internet_0_bar, size: 20, color: TG.mu),
+                  gap(8),
+                  Expanded(
+                      child: mu(
+                          'No update for ${m.mins < 60 ? '${m.mins} min' : '${m.mins ~/ 60} h ${m.mins % 60} min'} — most likely no signal where they are. '
+                          '${m.kmh > 0 ? 'They were moving at about ${m.kmh.round()} km/h${m.h != null ? ' heading ${compass(m.h!)}' : ''}, so they could be up to ~${m.reachKm!.toStringAsFixed(m.reachKm! < 10 ? 1 : 0)} km from there (the purple circle). ' : 'They were not moving then. '}'
+                          'Their road is sent as soon as their phone gets network.',
+                          size: 12.5)),
+                ]),
+              ),
+            ],
             gap(12),
             if (me == null)
               mu('Your location is not known yet — tap the location button on the map to see how far they are.')

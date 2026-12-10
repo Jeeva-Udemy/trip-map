@@ -9,6 +9,7 @@ import '../services/auth.dart';
 import '../services/net.dart';
 import '../services/trip_video.dart';
 import '../services/video_access.dart';
+import '../services/video_job.dart';
 import '../services/video_sink.dart';
 import 'common.dart';
 import 'trip_video_sheet.dart';
@@ -27,6 +28,11 @@ double _len(List<LL> p) {
 /// 🧭 "3D view" button: same rules as the normal trip video — finished trip, signed in (guests go to the
 /// sign-in page first), 1 free video per account, then the subscription (the same paywall).
 Future<void> openTripVideo3D(BuildContext context) async {
+  // a video is being made: show it (only one at a time)
+  if (VideoJob.i.busy) {
+    openVideoJob();
+    return;
+  }
   final d = app.dest;
   if (d == null || !d.done) {
     app.toast('Finish the trip first (trip bar → Finish, or its menu) — then make its 3D video from the road you travelled.');
@@ -86,39 +92,51 @@ class TripVideo3DSheet extends StatefulWidget {
 }
 
 class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
-  final o = VOpts()..secs = 30;
+  late VOpts o;
   Uint8List? preview;
   int _pv = 0;
   Timer? _deb;
-  bool busy = false, cancel = false;
-  String msg = '';
-  double prog = 0;
-  String? out;
-  // the server's ticket for the next video (kept when a video failed or was cancelled, so trying again is not
-  // counted twice) and the ticket of the finished one: Save / Share stay disabled without it
-  VideoTicket? _tk, _outTk;
-  String? err;
-  String found = ''; // "Street views found for 7 of 9 places"
+  String? _err; // a problem before the video started (access check)
+  final j = VideoJob.i;
+
+  /// This screen shows the video being made (or just made) — else it is a fresh screen for a new video.
+  bool get _mine => j.mine('3d', widget.trip);
+  bool get busy => j.busy;
+  String? get out => _mine ? j.out : null;
+  VideoTicket? get _outTk => _mine ? j.outTk : null;
+  String? get err => _err ?? (_mine ? j.err : null);
+  String get found => _mine ? j.found : ''; // "Street views found for 7 of 9 places"
 
   @override
   void initState() {
     super.initState();
-    if (widget.trip.km > 900) o.vehicle = 'plane';
+    o = _mine && j.opts != null ? j.opts! : (VOpts()..secs = 30);
+    if (!_mine && widget.trip.km > 900) o.vehicle = 'plane';
+    j.attach();
+    j.addListener(_onJob);
     _preview();
+  }
+
+  void _onJob() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    cancel = true;
     _deb?.cancel();
+    j.removeListener(_onJob);
+    if (_mine && j.busy) {
+      Future.microtask(() => app.toast('Your 3D video is still being made — tap “Making trip video” on the map to see it.', ms: 6000));
+    }
+    j.detach();
     super.dispose();
   }
 
   void _set(VoidCallback f) {
     setState(() {
       f();
-      out = null;
-      err = null;
+      _err = null;
+      if (_mine) j.clear();
     });
     _deb?.cancel();
     _deb = Timer(const Duration(milliseconds: 350), _preview);
@@ -147,7 +165,7 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
     try {
       if (st == null || !st.canMake) st = await VideoAccess.status();
     } catch (e) {
-      setState(() => err = errMsg(e, 'Could not check your video access.'));
+      setState(() => _err = errMsg(e, 'Could not check your video access.'));
       return false;
     }
     if (st.canMake) return true;
@@ -158,60 +176,40 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
   }
 
   Future<void> _make() async {
+    if (j.busy) return;
     if (!await _allowed() || !mounted) return;
-    // counted on the server BEFORE the video is made
-    if (_tk == null || !_tk!.valid) {
+    // counted on the server BEFORE the video is made (a ticket left from a failed / cancelled video is reused)
+    var tk = j.tk;
+    if (tk == null || !tk.valid) {
       try {
-        _tk = await VideoAccess.start();
+        tk = await VideoAccess.start();
       } catch (e) {
-        if (mounted) setState(() => err = errMsg(e, 'Could not check your video access.'));
+        if (mounted) setState(() => _err = errMsg(e, 'Could not check your video access.'));
         return;
       }
       if (!mounted) return;
     }
-    setState(() {
-      _outTk = null;
-      busy = true;
-      cancel = false;
-      out = null;
-      err = null;
-      found = '';
-      msg = 'Getting ready…';
-      prog = 0;
-    });
-    try {
-      final v = TripVideo3D(_copy(widget.trip), o);
-      final r = await v.make3d(
-        onProgress: (m, p) {
-          if (mounted) {
-            setState(() {
-              msg = m;
-              prog = p;
-            });
-          }
-        },
-        cancelled: () => cancel,
-      );
-      if (!mounted) return;
-      setState(() {
-        busy = false;
-        out = r;
-        _outTk = _tk; // this video used the ticket; the next one needs a new ticket
-        _tk = null;
-        found = v.scenes.isEmpty
-            ? ''
-            : 'Street views for ${v.streetCount} of ${v.scenes.length} places'
-                '${v.streetCount < v.scenes.length ? ' (the others get a 3D orbit)' : ''}';
-      });
-    } on VideoCancelled {
-      if (mounted) setState(() => busy = false);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        busy = false;
-        err = errMsg(e, 'Could not make the video ($e).');
-      });
-    }
+    setState(() => _err = null);
+    final trip = widget.trip, opts = o;
+    // runs outside this screen: closing it does not stop the video
+    j.run(
+      kind: '3d',
+      trip: trip,
+      opts: opts,
+      ticket: tk,
+      make: (onProgress, cancelled) async {
+        final v = TripVideo3D(_copy(trip), opts);
+        final r = await v.make3d(onProgress: onProgress, cancelled: cancelled);
+        return (
+          out: r,
+          found: v.scenes.isEmpty
+              ? ''
+              : 'Street views for ${v.streetCount} of ${v.scenes.length} places'
+                  '${v.streetCount < v.scenes.length ? ' (the others get a 3D orbit)' : ''}',
+        );
+      },
+      onDone: videoDoneToast,
+    );
   }
 
   Widget _chips<T>(String label, T v, List<(T, String)> items, void Function(T) on) => Padding(
@@ -237,12 +235,9 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
           Icon(Icons.view_in_ar, color: TG.mk),
         gap(10),
         const Expanded(child: Text('3D trip video', style: TextStyle(fontSize: TS.xl, fontWeight: FontWeight.w700))),
-          IconButton(tooltip: 'Close', 
-              onPressed: () {
-                cancel = true;
-                Navigator.pop(context);
-              },
-              icon: const Icon(Icons.close)),
+          IconButton(tooltip: busy ? 'Hide (the video keeps being made)' : 'Close',
+              onPressed: () => Navigator.pop(context),
+              icon: Icon(busy ? Icons.keyboard_arrow_down : Icons.close)),
         ]),
         mu('The 3D map follows your vehicle along the highway; near each place the camera comes down behind the vehicle '
             'and drives through the streets with 3D buildings around it, then dives in to a street-level photo of the place '
@@ -297,15 +292,10 @@ class _TripVideo3DSheetState extends State<TripVideo3DSheet> {
           onChanged: busy ? null : (v) => setState(() => o.sound = v),
         ),
         gap(8),
-        if (busy) ...[
-          Text(msg, style: const TextStyle(fontWeight: FontWeight.w600)),
-          gap(6),
-          LinearProgressIndicator(value: prog),
-          gap(4),
-          mu('${(prog * 100).round()}% · keep the app open until it finishes', size: 12),
-          Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(onPressed: () => setState(() => cancel = true), child: const Text('Cancel'))),
+        if (busy && !_mine) ...[
+          const OtherVideoBusy(),
+        ] else if (busy) ...[
+          const VideoProgress(),
         ] else if (out != null) ...[
           Row(children: [
             Icon(Icons.check_circle, color: TG.ok),

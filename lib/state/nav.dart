@@ -86,6 +86,10 @@ mixin NavM on AppBase, TripsM {
 
   /// Full-screen live navigation to the next place (or the place open in the details).
   Future<void> startNavigation() async {
+    if (dest?.done ?? false) {
+      toast('This trip is completed. Reopen it (trip bar → Reopen) to navigate again.');
+      return;
+    }
     if (!trk.on) {
       await startTrk(nav: true);
       if (!trk.on) return; // location not allowed / off — startTrk already said why
@@ -206,6 +210,7 @@ mixin NavM on AppBase, TripsM {
   /// The GPS stream: with [bg] it keeps running with the screen off / another app open (see [BgLocation]).
   void _listen(bool bg) {
     trk.sub?.cancel();
+    Friends.i.tracking(true); // sharing stops its own GPS stream: it uses these fixes now
     trk.bg = bg && BgLocation.enabled;
     trk.sub = Geolocator.getPositionStream(locationSettings: BgLocation.settings(navigating: bg)).listen(onPos, onError: (e) {
       trk.banner1 = 'Location unavailable';
@@ -313,6 +318,7 @@ mixin NavM on AppBase, TripsM {
     navOn = false;
     trk.sub?.cancel();
     trk.sub = null;
+    Friends.i.tracking(false); // sharing with friends goes on with its own GPS stream
     trk.bg = false;
     trk.limit = 0;
     trk.over = false;
@@ -337,7 +343,7 @@ mixin NavM on AppBase, TripsM {
   void trkButton() {
     if (!trk.on) {
       // with a trip open, go straight to the full-screen live navigation (no extra "Start" step)
-      if (dest != null && (navTarget() != null || route != null)) {
+      if (dest != null && !dest!.done && (navTarget() != null || route != null)) {
         startNavigation();
         return;
       }

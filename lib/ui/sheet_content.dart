@@ -114,9 +114,10 @@ class SheetContent extends StatelessWidget {
                     ],
                   ]),
                 ),
-                if (a.tab == 'todo') TodoList(),
+                // a completed trip can't be changed: "Choose" is off (shows the list) until it is reopened
+                if (a.tab == 'todo' || (a.tab == 'pick' && (a.dest?.done ?? false))) TodoList(),
                 if (a.tab == 'done') VisitedList(),
-                if (a.tab == 'pick') PickList(),
+                if (a.tab == 'pick' && !(a.dest?.done ?? false)) PickList(),
               ],
             ],
           ];
@@ -144,7 +145,8 @@ class SheetContent extends StatelessWidget {
             ),
           ]);
           // the main action stays at the bottom of the panel while the list scrolls
-          final start = hasRoute && !detail && a.rcMode == 'car';
+          // a completed trip is only looked at (or made into a video): no navigation until it is reopened
+          final start = hasRoute && !detail && a.rcMode == 'car' && !(a.dest?.done ?? false);
           if (!start) return list;
           final next = a.nextIdx();
           final btn = FilledButton.icon(
@@ -693,6 +695,7 @@ class ListTabs extends StatelessWidget {
       if (!a.isV(o.p)) todo++;
     }
     final vis = a.viewed.keys.where(a.inTrip).length;
+    final done = a.dest?.done ?? false;
     return Padding(
       padding: const EdgeInsets.only(top: 2, bottom: 8),
       child: SizedBox(
@@ -702,9 +705,13 @@ class ListTabs extends StatelessWidget {
           segments: [
             ButtonSegment(value: 'todo', label: Text('To visit ($todo)', maxLines: 1)),
             ButtonSegment(value: 'done', label: Text('Visited ($vis)', maxLines: 1)),
-            ButtonSegment(value: 'pick', label: Text(a.dest?.sel != null ? 'Choose (${a.active().length})' : 'Choose', maxLines: 1)),
+            ButtonSegment(
+                value: 'pick',
+                enabled: !done, // a completed trip: reopen it to change its places
+                tooltip: done ? 'Reopen the trip to change its places' : null,
+                label: Text(a.dest?.sel != null ? 'Choose (${a.active().length})' : 'Choose', maxLines: 1)),
           ],
-          selected: {a.tab},
+          selected: {done && a.tab == 'pick' ? 'todo' : a.tab},
           onSelectionChanged: (v) => a.setTab(v.first),
         ),
       ),

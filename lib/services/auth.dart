@@ -88,6 +88,18 @@ class Auth {
 
   static void init() {
     Backend.token = token;
+    Backend.renew = renew;
+  }
+
+  /// The server said our Google token is no longer valid (Android can hand back an older cached token, so our own
+  /// "about an hour" guess was wrong). Drop it and get a really fresh one without a pop-up when possible.
+  static Future<bool> renew() async {
+    if (sess == null || sess!.guest) return false;
+    sess!.tok = null;
+    sess!.exp = 0;
+    save();
+    // never let a stuck Google service hold up the request that asked for the new token
+    return refreshSilently().timeout(const Duration(seconds: 15), onTimeout: () => false);
   }
 
   static Future<void> _fromAccount(GoogleSignInAccount acc) async {
@@ -174,6 +186,11 @@ class Auth {
     if (await refreshSilently() && tokValid()) return;
     final acc = await gs.signIn();
     if (acc == null) throw 'Please sign in with Google.';
+    if (!kIsWeb) {
+      try {
+        await acc.clearAuthCache(); // never reuse a cached (maybe old) token
+      } catch (_) {}
+    }
     await _fromAccount(acc);
   }
 

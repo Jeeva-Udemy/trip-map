@@ -21,6 +21,7 @@ import 'ui/history_tab.dart';
 import 'ui/login_page.dart';
 import 'ui/map_tab.dart';
 import 'ui/trip_tab.dart';
+import 'ui/trip_video_sheet.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -186,6 +187,8 @@ class Shell extends StatelessWidget {
                 ),
               ),
             ),
+            // "Making trip video 42%" / "Trip video ready" while the video screen is closed
+            const VideoJobPill(),
             const LoaderOverlay(),
           ]);
           return Scaffold(

@@ -868,28 +868,71 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
     case 'fgPut': { // my location, to all my groups (on=false: stop sharing)
       if (!b.on) {
         await q('update friend_members set sharing=false, lat=null, lng=null, at=null where email=$1', [u.email]);
+        await q('delete from friend_trail where email=$1', [u.email]);
         return { ok: true };
       }
+      const now = Date.now();
+      // a point's time from the phone: not in the future, not older than 12 hours
+      const when = (t: unknown) => {
+        const v = num(t);
+        return Number.isFinite(v) && v > now - 12 * 3600e3 ? Math.min(v, now) : NaN;
+      };
+      const okLL = (lat: number, lng: number) =>
+        Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+      // points recorded while there was no signal, sent together now (oldest first, at most 300)
+      const pts = (Array.isArray(b.pts) ? b.pts : []).slice(-300)
+        .map((p: any) => ({ lat: num(p?.lat), lng: num(p?.lng), t: when(p?.t), acc: num(p?.acc) }))
+        .filter((p: any) => okLL(p.lat, p.lng) && Number.isFinite(p.t));
       const lat = num(b.lat), lng = num(b.lng);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw 'Bad location.';
-      const h = num(b.h), spd = num(b.spd), acc = num(b.acc);
-      await q(`update friend_members set sharing=true, lat=$2, lng=$3, acc=$4, heading=$5, speed=$6, at=now() where email=$1`,
-        [u.email, lat, lng, Number.isFinite(acc) ? acc : null, Number.isFinite(h) ? h : null, Number.isFinite(spd) ? spd : null]);
-      return { ok: true };
+      const hasNow = okLL(lat, lng);
+      if (!hasNow && !pts.length) throw 'Bad location.';
+      const t = hasNow ? (Number.isFinite(when(b.t)) ? when(b.t) : now) : pts[pts.length - 1].t;
+      if (hasNow) pts.push({ lat, lng, t, acc: num(b.acc) });
+      if (pts.length) {
+        await q(`insert into friend_trail (email, at, lat, lng, acc)
+          select $1, to_timestamp(x.t / 1000.0), x.lat, x.lng, x.acc
+          from jsonb_to_recordset($2::jsonb) as x(t double precision, lat double precision, lng double precision, acc real)
+          on conflict (email, at) do nothing`,
+          [u.email, JSON.stringify(pts.map((p: any) => ({ t: p.t, lat: p.lat, lng: p.lng, acc: Number.isFinite(p.acc) ? p.acc : null })))]);
+      }
+      await q(`delete from friend_trail where email=$1 and at < now() - interval '12 hours'`, [u.email]);
+      // the newest point is where I am (an older batch never replaces a newer location)
+      const last = hasNow ? { lat, lng, acc: num(b.acc) } : pts[pts.length - 1];
+      const h = hasNow ? num(b.h) : NaN, spd = hasNow ? num(b.spd) : NaN;
+      await q(`update friend_members set sharing=true, lat=$2, lng=$3, acc=$4, heading=$5, speed=$6, at=to_timestamp($7 / 1000.0)
+        where email=$1 and (at is null or at <= to_timestamp($7 / 1000.0) or not sharing)`,
+        [u.email, last.lat, last.lng, Number.isFinite(last.acc) ? last.acc : null, Number.isFinite(h) ? h : null,
+          Number.isFinite(spd) ? spd : null, t]);
+      return { ok: true, saved: pts.length };
     }
 
-    case 'fgLocs': { // the group's members; locations only for those sharing in the last hour
+    case 'fgLocs': { // the group's members; locations of those sharing in the last 12 hours, with their recent road
       const code = str(b.code, 12);
       if (!(await q('select 1 from friend_members where code=$1 and email=$2', [code, u.email])).rowCount) throw 'You are not in this group.';
+      // 12 hours (not 1): someone out of signal in the hills still shows where they were last seen, and when
       const { rows } = await q(`select email, name,
-          case when sharing and at > now() - interval '1 hour' then lat end as lat,
-          case when sharing and at > now() - interval '1 hour' then lng end as lng,
-          case when sharing and at > now() - interval '1 hour' then acc end as acc,
-          case when sharing and at > now() - interval '1 hour' then heading end as h,
-          case when sharing and at > now() - interval '1 hour' then speed end as spd,
-          case when sharing and at > now() - interval '1 hour' then (extract(epoch from at) * 1000)::bigint else 0 end as at
+          case when sharing and at > now() - interval '12 hours' then lat end as lat,
+          case when sharing and at > now() - interval '12 hours' then lng end as lng,
+          case when sharing and at > now() - interval '12 hours' then acc end as acc,
+          case when sharing and at > now() - interval '12 hours' then heading end as h,
+          case when sharing and at > now() - interval '12 hours' then speed end as spd,
+          case when sharing and at > now() - interval '12 hours' then (extract(epoch from at) * 1000)::bigint else 0 end as at
         from friend_members where code=$1 order by joined`, [code]);
-      return { ok: true, members: rows.map((r) => ({ ...r, at: Number(r.at) || 0 })) };
+      // the last 3 hours of road of each member sharing (fewer points: at most 80 each)
+      const tr = (await q(`select t.email, t.lat, t.lng, (extract(epoch from t.at) * 1000)::bigint as t
+        from friend_trail t join friend_members m on m.email = t.email and m.code = $1 and m.sharing
+        where t.at > now() - interval '3 hours' order by t.email, t.at`, [code])).rows;
+      const by = new Map<string, any[]>();
+      for (const r of tr) {
+        const l = by.get(r.email) ?? [];
+        l.push([Math.round(r.lat * 1e5) / 1e5, Math.round(r.lng * 1e5) / 1e5, Number(r.t)]);
+        by.set(r.email, l);
+      }
+      const thin = (l: any[]) => (l.length <= 80 ? l : l.filter((_, i) => i % Math.ceil(l.length / 80) === 0 || i === l.length - 1));
+      return {
+        ok: true,
+        members: rows.map((r) => ({ ...r, at: Number(r.at) || 0, ...(r.lat != null && by.has(r.email) ? { trail: thin(by.get(r.email)!) } : {}) })),
+      };
     }
 
     case 'videoFreeSet': { // admin: give / take away free video access

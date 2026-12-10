@@ -88,3 +88,21 @@ describe('TomTom proxy counters', () => {
     expect((await q(sql, ['a:2', 5])).rows[0].n).toBe(1);
   });
 });
+
+describe('friends offline trail', () => {
+  test('points sent later (after no signal) are stored once, and an old batch never replaces a newer location', async () => {
+    const ins = sqlAfter("await q(`insert into friend_trail");
+    const upd = sqlAfter('await q(`update friend_members set sharing=true');
+    await q(`insert into friend_groups (code, name, owner) values ('TRAIL1', 'g', 'hill@x')`);
+    await q(`insert into friend_members (code, email) values ('TRAIL1', 'hill@x')`);
+    const now = Date.now();
+    const pts = [0, 1, 2].map((k) => ({ t: now - (30 - k) * 60e3, lat: 11.4 + k / 100, lng: 76.7, acc: 10 }));
+    await q(ins, ['hill@x', JSON.stringify(pts)]);
+    await q(ins, ['hill@x', JSON.stringify(pts)]); // sent again (the answer was lost): no duplicates
+    expect((await q(`select count(*)::int as n from friend_trail where email='hill@x'`)).rows[0].n).toBe(3);
+    // newest location first, then the late batch: the location stays the newest one
+    await q(upd, ['hill@x', 11.5, 76.8, 5, null, null, now]);
+    await q(upd, ['hill@x', 11.42, 76.7, 10, null, null, pts[2].t]);
+    expect((await q(`select lat from friend_members where email='hill@x'`)).rows[0].lat).toBe(11.5);
+  });
+});
