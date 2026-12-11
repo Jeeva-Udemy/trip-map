@@ -4,10 +4,12 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../core/models.dart';
+import '../core/place_types.dart';
 import '../core/store.dart';
 import '../core/util.dart';
 import '../services/auth.dart';
@@ -238,6 +240,20 @@ abstract class AppBase extends ChangeNotifier {
   Map<String, Viewed> viewed = {};
   final Map<String, Det> det = {};
   int dayF = -1;
+
+  /// Place kinds to show (Temple, Waterfall…); empty = all.
+  Set<String> typeF = {};
+  bool passType(Place p) => typeF.isEmpty || typeF.contains(PlaceTypes.of(p));
+  void toggleType(String id) {
+    if (!typeF.remove(id)) typeF.add(id);
+    selected = -1;
+    notifyListeners();
+  }
+
+  void clearTypes() {
+    typeF = {};
+    notifyListeners();
+  }
   final dm = Dm();
   int dmT = 0;
   String note = '';
@@ -967,13 +983,21 @@ abstract class AppBase extends ChangeNotifier {
     final d0 = dest;
     if (d0 == null || order.isEmpty || start == null) return out;
     final f0 = parseYmd(d0.dFrom) ?? DateTime.now();
+    // the trip is on today: today's plan starts now, from where you are, without the places already visited
+    final live = liveDay(), now = DateTime.now(), nowMin = now.hour * 60 + now.minute;
+    var startHere = false;
     var day = -1, t = 0, first = false;
     for (var i = 0; i < order.length; i++) {
       final o = order[i];
+      if (o.day == live && isV(o.p)) continue; // done already: no time for it today
       if (o.day != day) {
         day = o.day;
         t = DayPlan.startMin;
         first = true;
+        if (day == live) {
+          t = math.max(t, nowMin);
+          startHere = trk.on && trk.pos != null;
+        }
         if (day == 0 && d0.from != null && route != null && route!.pts.length > 1) {
           // the drive from home to where the tour starts
           final full = hav(d0.from!.lat, d0.from!.lng, d0.lat, d0.lng), part = hav(d0.from!.lat, d0.from!.lng, tour0.a, tour0.o);
@@ -981,12 +1005,17 @@ abstract class AppBase extends ChangeNotifier {
         }
       }
       final l = tour != null && i < tour!.legs.length ? tour!.legs[i] : null;
-      final drive = (l != null && !l.straight ? l.min : o.leg * 1.4 / 30 * 60).round();
+      var drive = (l != null && !l.straight ? l.min : o.leg * 1.4 / 30 * 60).round();
+      if (startHere) {
+        // the first place left today: from where you are now (hill roads: ~30 km/h, 1.4 × straight line)
+        drive = (hav(trk.pos!.a, trk.pos!.o, o.p.a, o.p.o) * 1.4 / 30 * 60).round();
+        startHere = false;
+      }
       final date = f0.add(Duration(days: day));
       final sun = DayPlan.sun(date, o.p.a, o.p.o);
       final rank = DayPlan.todRank(o.p);
       // a sunrise spot first thing in the day: leave early enough to be there at sunrise
-      if (first && rank == 0 && sun != null && t + drive > sun.$1 + 20) t = math.max(sun.$1 - 20 - drive, 4 * 60);
+      if (first && day != live && rank == 0 && sun != null && t + drive > sun.$1 + 20) t = math.max(sun.$1 - 20 - drive, 4 * 60);
       t += drive;
       var warn = '';
       var bad = false;
@@ -1034,6 +1063,146 @@ abstract class AppBase extends ChangeNotifier {
       mn += t + dwell(o.p);
     }
     return (n: n, v: v, min: mn, drive: dr);
+  }
+
+  // ================= a realistic day: how many places fit, and what to do with the rest =================
+  /// Today's trip day while the trip is on (its dates include today, or it has no dates and you are
+  /// tracking); -1 otherwise.
+  int liveDay() {
+    final d = dest;
+    if (d == null || d.done) return -1;
+    final f = parseYmd(d.dFrom);
+    final now = DateTime.now();
+    if (f == null) return trk.on ? 0 : -1;
+    final k = DateTime(now.year, now.month, now.day).difference(DateTime(f.year, f.month, f.day)).inDays;
+    return k >= 0 && k < nDays() ? k : -1;
+  }
+
+  /// The day is over (an earlier day of a trip that is on, or today after the day ends).
+  bool dayOver(int d) {
+    final l = liveDay();
+    if (l < 0) return false;
+    final now = DateTime.now();
+    return d < l || (d == l && now.hour * 60 + now.minute >= DayPlan.endMin);
+  }
+
+  /// Day [d]'s places not visited yet (in visiting order), and those of them that don't fit before the day
+  /// ends ([DayPlan.endMin]) — from the time plan: drive + time at each place, opening hours, now / where you
+  /// are for today.
+  ({List<Place> left, List<Place> extra}) dayFit(int d, List<Slot?> plan) {
+    final left = <Place>[], extra = <Place>[];
+    for (var i = 0; i < order.length; i++) {
+      final o = order[i];
+      if (o.day != d || isV(o.p)) continue;
+      left.add(o.p);
+      final sl = i < plan.length ? plan[i] : null;
+      if (sl != null && sl.leave > DayPlan.endMin + 15) extra.add(o.p);
+    }
+    return (left: left, extra: extra);
+  }
+
+  /// You chose "Keep all" for day [d] (asked again when places are added to or taken out of that day).
+  bool keptAll(int d) => dest?.keepAll['$d'] == dayStats(d).n;
+
+  void keepAll(List<int> ds) {
+    final t = dest;
+    if (t == null) return;
+    for (final d in ds) {
+      t.keepAll['$d'] = dayStats(d).n;
+    }
+    saveTrip(t);
+    render();
+  }
+
+  /// Move places to day [to] (an "Undo" puts them back).
+  void moveToDay(List<Place> ps, int to) {
+    final t = dest;
+    if (t == null || ps.isEmpty) return;
+    final prev = {for (final p in ps) p.key: t.days[p.key]};
+    for (final p in ps) {
+      t.days[p.key] = to;
+    }
+    saveTrip(t);
+    selected = -1;
+    closeDetail();
+    render();
+    toast('Moved ${ps.length} place${ps.length > 1 ? 's' : ''} to Day ${to + 1}', btn: 'Undo', ms: 7000, fn: () {
+      prev.forEach((k, v) {
+        if (v == null) {
+          t.days.remove(k);
+        } else {
+          t.days[k] = v;
+        }
+      });
+      saveTrip(t);
+      render();
+    });
+  }
+
+  /// One more day at the end of the trip (no dates yet: today and tomorrow); [then] runs on the new day count.
+  void addDay({List<Place> move = const []}) {
+    final t = dest;
+    if (t == null) return;
+    final f = parseYmd(t.dFrom), e = parseYmd(t.dTo);
+    final oF = t.dFrom, oT = t.dTo;
+    if (f == null || e == null) {
+      final n = DateTime.now();
+      t.dFrom = ymd(n);
+      t.dTo = ymd(n.add(const Duration(days: 1)));
+    } else {
+      t.dTo = ymd(e.add(const Duration(days: 1)));
+    }
+    final nd = nDays();
+    for (final p in move) {
+      t.days[p.key] = nd - 1;
+    }
+    saveTrip(t);
+    tourSig = '';
+    render();
+    toast('Trip is now $nd days${move.isNotEmpty ? ' · ${move.length} place${move.length > 1 ? 's' : ''} on Day $nd' : ''}',
+        btn: 'Undo', ms: 7000, fn: () {
+      t.dFrom = oF;
+      t.dTo = oT;
+      for (final p in move) {
+        t.days.remove(p.key);
+      }
+      saveTrip(t);
+      tourSig = '';
+      render();
+    });
+  }
+
+  /// Take places out of the trip (they stay in the "Choose" list, to put back any time).
+  void dropPlaces(List<Place> ps) {
+    final t = dest;
+    if (t == null || ps.isEmpty) return;
+    final drop = {for (final p in ps) p.key};
+    final keep = {for (final p in active()) if (!drop.contains(p.key)) p.key: 1};
+    if (keep.isEmpty) {
+      toast('Keep at least one place in the trip');
+      return;
+    }
+    final prev = t.sel == null ? null : Map.of(t.sel!);
+    _setSel(keep.length == places.length ? null : keep);
+    toast('Removed ${ps.length} place${ps.length > 1 ? 's' : ''} from the trip (add back in Choose)', btn: 'Undo', ms: 8000,
+        fn: () => _setSel(prev));
+  }
+
+  void _setSel(Map<String, int>? sel) {
+    final t = dest;
+    if (t == null) return;
+    t.sel = sel;
+    final r = Store.get('d', t.name);
+    if (r != null) {
+      final m = asMap(r);
+      m['sel'] = t.sel;
+      Store.put('d', t.name, m);
+    }
+    if (tr.containsKey(t.id)) saveTrip(t);
+    selected = -1;
+    tourSig = '';
+    closeDetail();
+    render();
   }
 
   void setDay(Place p, int d) {

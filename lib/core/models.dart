@@ -363,6 +363,16 @@ class Trip {
   /// {'id', 'path' (on this phone), 'lat', 'lng', 't' (ms), 'n' (caption)}.
   List<Map<String, dynamic>> photos = [];
 
+  /// Money actually spent during the trip (Budget → Spent): {id, cat, amt, who, note, t, day}.
+  List<Map<String, dynamic>> spend = [];
+
+  /// The people on the trip, for "who paid" (Budget → Spent). Empty = just you.
+  List<String> crew = [];
+
+  /// Days the user chose to keep all their places on, although they don't fit in the day ("Keep all").
+  /// Day number → how many places it had then (asked again when that changes).
+  Map<String, int> keepAll = {};
+
   Trip();
 
   bool get done => status == 'done';
@@ -413,6 +423,9 @@ class Trip {
       if (track.isNotEmpty) 'track': ptsTo(slim ? thinPts(track, 800) : track),
       if (ret != null) 'ret': slim ? ({...ret!}..remove('pts')) : ret,
       if (photos.isNotEmpty) 'photos': photos,
+      if (spend.isNotEmpty) 'spend': spend,
+      if (crew.isNotEmpty) 'crew': crew,
+      if (keepAll.isNotEmpty) 'keepAll': keepAll,
     };
   }
 
@@ -454,7 +467,10 @@ class Trip {
       ..uid = toS(j['uid'])
       ..track = ptsFrom(j['track'])
       ..ret = j['ret'] is Map ? asMap(j['ret']) : null
-      ..photos = asList(j['photos']).map(asMap).toList();
+      ..photos = asList(j['photos']).map(asMap).toList()
+      ..spend = asList(j['spend']).map(asMap).toList()
+      ..crew = asList(j['crew']).map(toS).where((x) => x.isNotEmpty).toList()
+      ..keepAll = asMap(j['keepAll']).map((k, v) => MapEntry(k, toI(v)));
     return t;
   }
 

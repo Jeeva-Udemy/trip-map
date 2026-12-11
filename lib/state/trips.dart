@@ -5,6 +5,7 @@ mixin TripsM on AppBase {
   void load(Trip d) {
     viewed = d.viewed;
     dayF = -1;
+    typeF = {};
     dest = d;
     places = d.places;
     route = d.route;

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 import '../core/config.dart';
+import '../core/log.dart';
 import '../core/models.dart';
 import '../core/store.dart';
 import '../core/util.dart';
@@ -103,7 +104,8 @@ class TgMapState extends State<TgMap> {
     () async {
       try {
         await m.setStyle(ns);
-      } catch (_) {
+      } catch (e) {
+        Log.add('map: setStyle failed ($e) - new map');
         if (mounted && seq == _styleSeq) {
           setState(() {
             _mapGen++; // last resort: a new map
@@ -137,6 +139,7 @@ class TgMapState extends State<TgMap> {
 
   Future<void> _onStyle() async {
     final m = c;
+    Log.add('map: style loaded${m == null ? ' (no map yet)' : ''}');
     if (m == null) return;
     _sent.clear();
     _navInset = false; // a new map starts without the navigation offset
@@ -765,6 +768,7 @@ class TgMapState extends State<TgMap> {
       final mk = '#${TG.mk.toARGB32().toRadixString(16).substring(2)}';
       for (var i = 0; i < a.order.length; i++) {
         final o = a.order[i];
+        if (!a.passType(o.p) && i != a.selected) continue; // hidden by the kind filter (Temple, Waterfall…)
         final v = a.isV(o.p), off = offDay(i);
         final n = o.p.n.length > 32 ? '${o.p.n.substring(0, 31)}…' : o.p.n;
         pts.add(_pt(o.p.ll, {
@@ -939,6 +943,7 @@ class TgMapState extends State<TgMap> {
       }
       final h = MediaQuery.sizeOf(context).height;
       final pd = widget.padFn?.call();
+      Log.add('map: fit ${p.length} pts, pad ${pd?.left.round() ?? 0}/${math.min(pd?.bottom ?? widget.bottomPad, h * .5).round()} of h ${h.round()}');
       m.animateCamera(CameraUpdate.newLatLngBounds(
           LatLngBounds(southwest: LatLng(a0, o0), northeast: LatLng(a1, o1)),
           left: 50 + (pd?.left ?? 0),
@@ -1089,6 +1094,7 @@ class TgMapState extends State<TgMap> {
         tiltGesturesEnabled: MapStyle.terrain(), // two-finger tilt to see the hills
         attributionButtonPosition: AttributionButtonPosition.bottomLeft,
         onMapCreated: (ctl) {
+          Log.add('map: created (gen $_mapGen)');
           c = ctl;
           ready = false;
           _sent.clear();

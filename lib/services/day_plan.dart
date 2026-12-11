@@ -21,6 +21,11 @@ class DayPlan {
   static int get startMin => toI(Store.ls('dayStart') ?? 480);
   static set startMin(int v) => Store.lsSet('dayStart', v == 480 ? null : v);
 
+  /// When sightseeing ends each day (minutes after midnight), 7:30 pm by default: places that would end later
+  /// don't fit in the day.
+  static int get endMin => toI(Store.ls('dayEnd') ?? 1170);
+  static set endMin(int v) => Store.lsSet('dayEnd', v == 1170 ? null : v);
+
   /// "9:05 am"
   static String clock(int m) {
     final h = (m ~/ 60) % 24, mm = m % 60;

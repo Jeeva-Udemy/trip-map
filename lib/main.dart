@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import 'package:package_info_plus/package_info_plus.dart';
@@ -83,6 +84,14 @@ class _TourGuideAppState extends State<TourGuideApp> with WidgetsBindingObserver
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // frames that take very long go into the app log (sent with Help & support messages)
+    SchedulerBinding.instance.addTimingsCallback((ts) {
+      for (final t in ts) {
+        if (t.totalSpan.inMilliseconds > 700) {
+          Log.add('slow frame: ${t.totalSpan.inMilliseconds} ms (build ${t.buildDuration.inMilliseconds}, raster ${t.rasterDuration.inMilliseconds})');
+        }
+      }
+    });
     app.toastFn = (m, {btn, fn, ms = 4000}) => toastKey.currentState?.show(m, btn: btn, fn: fn, ms: ms);
     app.askFn = permPopup;
     Net.onToast = (m) => app.toast(m, ms: 6000);
@@ -200,25 +209,27 @@ class Shell extends StatelessWidget {
             // screen underneath, and the other tabs are drawn as an opaque page on top of it.
             // The rail and divider keep their places in the Row (an empty box on phones), so turning the
             // tablet never rebuilds the map.
-            body: Row(children: [
-              if (wide && showTabs)
-                SafeArea(
-                  right: false,
-                  child: NavigationRail(
-                    selectedIndex: idx,
-                    labelType: NavigationRailLabelType.all,
-                    onDestinationSelected: (i) => app.go(tabs[i]),
-                    destinations: [
-                      for (final d in shown)
-                        NavigationRailDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: Text(d.$3)),
-                    ],
-                  ),
-                )
-              else
-                const SizedBox.shrink(),
-              if (wide && showTabs) VerticalDivider(width: 1, color: TG.bd) else const SizedBox.shrink(),
-              Expanded(child: pages),
-            ]),
+            // phones: the pages directly, exactly as before the redesign (the native map view is sensitive to
+            // what it sits in); wide screens: a navigation rail on the left
+            body: !wide
+                ? pages
+                : Row(children: [
+                    if (showTabs)
+                      SafeArea(
+                        right: false,
+                        child: NavigationRail(
+                          selectedIndex: idx,
+                          labelType: NavigationRailLabelType.all,
+                          onDestinationSelected: (i) => app.go(tabs[i]),
+                          destinations: [
+                            for (final d in shown)
+                              NavigationRailDestination(icon: Icon(d.$1), selectedIcon: Icon(d.$2), label: Text(d.$3)),
+                          ],
+                        ),
+                      ),
+                    if (showTabs) VerticalDivider(width: 1, color: TG.bd),
+                    Expanded(child: pages),
+                  ]),
             bottomNavigationBar: wide || !showTabs
                 ? null
                 : NavigationBar(

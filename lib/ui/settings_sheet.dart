@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/config.dart';
 import '../services/auth.dart';
+import '../services/day_plan.dart';
 import '../services/offline_tiles.dart';
 import 'common.dart';
 import 'content_ui.dart';
@@ -9,6 +10,7 @@ import 'help_sheet.dart';
 import 'nav_extras_ui.dart';
 import 'places_sheet.dart';
 import 'regions_sheet.dart';
+import 'trip_extras_ui.dart';
 import 'trip_tab.dart';
 
 /// Settings: account, appearance, navigation, offline maps, contributing and help — everything that used to
@@ -85,6 +87,20 @@ class SettingsSheet extends StatelessWidget {
               section('Navigation'),
               tile(Icons.record_voice_over_outlined, 'Voice & navigation', 'Spoken directions, language, avoid tolls…',
                   () => then(openNavSettings)),
+              SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                secondary: Icon(Icons.where_to_vote_outlined, color: TG.tx),
+                value: a.autoVisit,
+                title: const Text('Mark places visited on arrival', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text('While navigating, a place is ticked once you stop there, and navigation goes on to the next one',
+                    style: TextStyle(color: TG.mu, fontSize: TS.s)),
+                onChanged: (v) => a.autoVisit = v,
+              ),
+              section('Trip days'),
+              tile(Icons.wb_twilight, 'Day starts at ${DayPlan.clock(DayPlan.startMin)}', 'The day plan counts from here',
+                  () => pickDayStart(context)),
+              tile(Icons.nights_stay_outlined, 'Day ends at ${DayPlan.clock(DayPlan.endMin)}',
+                  'Places that would end later don’t fit in the day', () => pickDayEnd(context)),
               section('Offline'),
               tile(
                   Icons.download_for_offline_outlined,

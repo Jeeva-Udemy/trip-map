@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/models.dart';
+import '../core/place_types.dart';
 import '../core/util.dart';
 import '../services/details.dart';
 import '../services/geocode.dart';
@@ -25,15 +28,12 @@ import 'trip_extras_ui.dart';
 class SheetContent extends StatelessWidget {
   final ScrollController sc;
 
-  /// The bottom panel's controller (phones), to show the Start button only when the panel is open enough.
-  final DraggableScrollableController? sheet;
-
   /// Drawn as the side panel of a wide screen: no drag handle.
   final bool side;
   final GestureDragUpdateCallback? onDrag;
   final GestureDragEndCallback? onDragEnd;
   final VoidCallback? onTap;
-  const SheetContent({super.key, required this.sc, this.sheet, this.side = false, this.onDrag, this.onDragEnd, this.onTap});
+  const SheetContent({super.key, required this.sc, this.side = false, this.onDrag, this.onDragEnd, this.onTap});
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -79,7 +79,7 @@ class SheetContent extends StatelessWidget {
                         Expanded(child: Text(plainMsg(a.msg), maxLines: 3, overflow: TextOverflow.ellipsis, style: TextStyle(color: TG.mu, fontSize: TS.m))),
                       ]),
                     ),
-                  if (tripList) ...[DayBar(), ListTabs()],
+                  if (tripList) ...[DayBar(), ListTabs(), const TypeFilter()],
                 ]),
               ),
             ),
@@ -91,6 +91,20 @@ class SheetContent extends StatelessWidget {
               DetailView()
             else ...[
               if (hasRoute) RoutesPanel(),
+              // a completed trip is only looked at (or made into a video): no navigation until it is reopened
+              if (hasRoute && a.rcMode == 'car' && !(a.dest?.done ?? false))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: TG.rt, minimumSize: const Size.fromHeight(48)),
+                    onPressed: a.startNavigation,
+                    icon: const Icon(Icons.navigation),
+                    label: Text(
+                        a.nextIdx() >= 0 && a.tripMode ? 'Start · ${a.order[a.nextIdx()].p.n}' : 'Start navigation',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                  ),
+                ),
               if (!a.tripMode && a.dest != null) ...[
                 // Trip Mode off: just the road, like Google Maps
                 if (!hasRoute) DestCard(a.dest!),
@@ -144,33 +158,7 @@ class SheetContent extends StatelessWidget {
               ),
             ),
           ]);
-          // the main action stays at the bottom of the panel while the list scrolls
-          // a completed trip is only looked at (or made into a video): no navigation until it is reopened
-          final start = hasRoute && !detail && a.rcMode == 'car' && !(a.dest?.done ?? false);
-          if (!start) return list;
-          final next = a.nextIdx();
-          final btn = FilledButton.icon(
-            style: FilledButton.styleFrom(backgroundColor: TG.rt, minimumSize: const Size.fromHeight(48), elevation: 4),
-            onPressed: a.startNavigation,
-            icon: const Icon(Icons.navigation),
-            label: Text(next >= 0 && a.tripMode ? 'Start · ${a.order[next].p.n}' : 'Start navigation',
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-          );
-          final sh = sheet;
-          return Stack(children: [
-            list,
-            Positioned(
-              left: 14,
-              right: 14,
-              bottom: 12,
-              child: sh == null
-                  ? btn
-                  : ListenableBuilder(
-                      listenable: sh,
-                      builder: (_, __) => sh.isAttached && sh.size > .3 ? btn : const SizedBox.shrink(),
-                    ),
-            ),
-          ]);
+          return list;
         },
       );
 }
@@ -754,12 +742,14 @@ class TodoList extends StatelessWidget {
     final a = app;
     final st = a.dayStats(d);
     final wx = dayWeather(d);
-    final busy = st.min > 600 && st.v < st.n;
+    final fit = a.dayFit(d, a.timePlan());
+    final busy = fit.extra.isNotEmpty || (st.min > 600 && st.v < st.n);
     final r = st.n == 0
         ? 'Free day — move places here with the Day menu'
         : st.v == st.n
             ? 'All ${st.n} visited'
-            : '${st.n} place${st.n > 1 ? 's' : ''} · ~${fmt(st.min)} incl. ~${fmt(st.drive)} travel${busy ? ' · busy day' : ''}';
+            : '${st.n} place${st.n > 1 ? 's' : ''} · ~${fmt(st.min)} incl. ~${fmt(st.drive)} travel'
+                '${fit.extra.isNotEmpty ? ' · ${fit.left.length - fit.extra.length} of ${fit.left.length} fit' : busy ? ' · busy day' : ''}';
     return Padding(
       padding: const EdgeInsets.only(top: 10, bottom: 4),
       child: Row(children: [
@@ -801,6 +791,11 @@ class TodoList extends StatelessWidget {
     var lastDay = -1;
     var todo = 0;
     final plan = a.timePlan(); // arrive / leave times, opening hours, sunrise / sunset
+    // how many places really fit: one card for the whole trip before it starts, then per day while it is on
+    if (a.dest != null && !a.dest!.done && a.tripMode) {
+      items.add(TripFitCard(plan));
+      if (nd < 2) items.add(DayFixCard(0, plan));
+    }
     for (var i = 0; i < a.order.length; i++) {
       final o = a.order[i];
       if (a.isV(o.p)) continue;
@@ -810,7 +805,9 @@ class TodoList extends StatelessWidget {
         lastDay = o.day;
         shownDays.add(o.day);
         items.add(_dayHead(context, o.day));
+        if (!a.dest!.done) items.add(DayFixCard(o.day, plan));
       }
+      if (!a.passType(o.p)) continue; // filtered out by kind (Temple, Waterfall…)
       final l = a.tour != null && i < a.tour!.legs.length ? a.tour!.legs[i] : null;
       final rd = l != null && !l.straight;
       final sl = i < plan.length ? plan[i] : null;
@@ -972,7 +969,9 @@ class VisitedList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final a = app;
-    final ks = a.viewed.keys.where(a.inTrip).toList()..sort((x, y) => a.viewed[y]!.t.compareTo(a.viewed[x]!.t));
+    final byKey = {for (final p in a.places) p.key: p};
+    final ks = a.viewed.keys.where(a.inTrip).where((k) => byKey[k] == null || a.passType(byKey[k]!)).toList()
+      ..sort((x, y) => a.viewed[y]!.t.compareTo(a.viewed[x]!.t));
     if (ks.isEmpty) {
       return EmptyState(
           icon: Icons.check_circle_outline,
@@ -1023,13 +1022,24 @@ class _PickListState extends State<PickList> {
     final a = app;
     if (a.dest == null || a.places.isEmpty) return const EmptyState(icon: Icons.travel_explore, text: 'Search a destination first.');
     final n = a.pickSel.length;
-    final ps = [...a.places]..sort((x, y) => a.dkm(x).compareTo(a.dkm(y)));
+    final ps = [...a.places.where(a.passType)]..sort((x, y) => a.dkm(x).compareTo(a.dkm(y)));
+    final some = a.typeF.isNotEmpty;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Wrap(spacing: 6, runSpacing: 6, children: [
         FilledButton.icon(onPressed: n == 0 ? null : a.applyPick, icon: const Icon(Icons.check, size: 18), label: Text('Show $n selected')),
         OutlinedButton(
-            onPressed: () => setState(() => a.pickSel = {for (final p in a.places) p.key: 1}), child: const Text('Select all')),
-        OutlinedButton(onPressed: () => setState(() => a.pickSel = {}), child: const Text('Clear')),
+            onPressed: () => setState(() => a.pickSel = {...a.pickSel, for (final p in ps) p.key: 1}),
+            child: Text(some ? 'Select these ${ps.length}' : 'Select all')),
+        OutlinedButton(
+            onPressed: () => setState(() {
+                  if (some) {
+                    final shown = {for (final p in ps) p.key};
+                    a.pickSel.removeWhere((k, _) => shown.contains(k));
+                  } else {
+                    a.pickSel = {};
+                  }
+                }),
+            child: Text(some ? 'Clear these' : 'Clear')),
       ]),
       gap(6),
       mu('Tick only the places you want to visit, then tap “Show selected”. The trip is re-planned — order, numbers, road route and distances — using just those places.',
@@ -1102,3 +1112,247 @@ IconData routeModeIcon(String m) => const {
       'bike': Icons.two_wheeler,
     }[m] ??
     Icons.directions;
+
+
+// ---------------- place kinds: Temple, Viewpoint, Museum, Waterfall… ----------------
+/// Chips to show only some kinds of places (in the lists and on the map).
+class TypeFilter extends StatelessWidget {
+  const TypeFilter({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final a = app;
+    if (a.dest == null || !a.tripMode) return const SizedBox.shrink();
+    final kinds = PlaceTypes.present(a.tab == 'pick' ? a.places : a.active());
+    if (kinds.length < 2) return const SizedBox.shrink();
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(children: [
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: FilterChip(
+            label: const Text('All kinds'),
+            selected: a.typeF.isEmpty,
+            showCheckmark: false,
+            onSelected: (_) => a.clearTypes(),
+          ),
+        ),
+        for (final (k, n) in kinds)
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: FilterChip(
+              label: Text('${k.emoji} ${k.label} · $n'),
+              selected: a.typeF.contains(k.id),
+              showCheckmark: false,
+              onSelected: (_) => a.toggleType(k.id),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
+// ---------------- a realistic day: how many places fit ----------------
+/// Before the trip: "About 9 of 14 places fit in 2 days" — take the suggested ones, add a day, or keep all.
+class TripFitCard extends StatelessWidget {
+  final List<Slot?> plan;
+  const TripFitCard(this.plan, {super.key});
+  @override
+  Widget build(BuildContext context) {
+    final a = app;
+    if (a.liveDay() >= 0) return const SizedBox.shrink(); // the trip is on: each day says it (DayFixCard)
+    final nd = a.nDays();
+    var n = 0;
+    final extra = <Place>[], days = <int>[];
+    for (var d = 0; d < nd; d++) {
+      final f = a.dayFit(d, plan);
+      n += f.left.length;
+      if (f.extra.isEmpty || a.keptAll(d)) continue;
+      extra.addAll(f.extra);
+      days.add(d);
+    }
+    if (extra.isEmpty) return const SizedBox.shrink();
+    final fit = n - extra.length;
+    return _FitBox(
+      icon: Icons.insights_outlined,
+      title: 'Realistically about $fit of $n places fit in $nd day${nd > 1 ? 's' : ''}',
+      text: 'Counting the drive between places and time at each (${DayPlan.clock(DayPlan.startMin)} – '
+          '${DayPlan.clock(DayPlan.endMin)} each day), ${extra.length} would end after the day is over: '
+          '${extra.take(4).map((p) => p.n).join(', ')}${extra.length > 4 ? '…' : ''}.',
+      actions: [
+        FilledButton(onPressed: () => a.dropPlaces(extra), child: Text('Take the $fit suggested')),
+        if (nd < 14) OutlinedButton(onPressed: () => a.addDay(), child: const Text('Add a day')),
+        TextButton(onPressed: () => a.keepAll(days), child: Text('Keep all $n')),
+      ],
+    );
+  }
+}
+
+/// While the trip is on, for day [d]: places that won't fit before the day ends (move them on, remove some or
+/// keep all), and a day that is over with places not covered (move them to the next day or remove them).
+/// Updates every minute — the plan for today starts from now and from where you are.
+class DayFixCard extends StatefulWidget {
+  final int d;
+  final List<Slot?> plan;
+  const DayFixCard(this.d, this.plan, {super.key});
+  @override
+  State<DayFixCard> createState() => _DayFixCardState();
+}
+
+class _DayFixCardState extends State<DayFixCard> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted && app.liveDay() == widget.d) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  /// The next day after [d] that is not over yet (-1: none — the trip needs one more day).
+  int _next(int d) {
+    final a = app;
+    for (var k = d + 1; k < a.nDays(); k++) {
+      if (!a.dayOver(k)) return k;
+    }
+    return -1;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = app, d = widget.d;
+    final live = a.liveDay();
+    if (live < 0 || d < 0) return const SizedBox.shrink();
+    final plan = d == live ? a.timePlan() : widget.plan; // today: from now, from where you are
+    final f = a.dayFit(d, plan);
+    if (f.left.isEmpty) return const SizedBox.shrink();
+    final nx = _next(d);
+    final nd = a.nDays();
+    final label = d == live ? 'today' : 'Day ${d + 1}';
+    String to(int k) => k == live ? 'today' : 'Day ${k + 1}';
+    final canMove = nx >= 0 || nd < 14;
+    void move(List<Place> ps) {
+      if (nx >= 0) {
+        a.moveToDay(ps, nx);
+      } else {
+        a.addDay(move: ps);
+      }
+    }
+
+    if (a.dayOver(d)) {
+      final n = f.left.length;
+      return _FitBox(
+        icon: Icons.event_busy_outlined,
+        warn: true,
+        title: '${d == live ? 'Today is over' : 'Day ${d + 1} is over'} — $n place${n > 1 ? 's' : ''} not covered',
+        text: '${f.left.take(4).map((p) => p.n).join(', ')}${n > 4 ? '…' : ''}. Move them on, or remove the ones you will skip.',
+        actions: [
+          if (canMove)
+            FilledButton(
+                onPressed: () => move(f.left), child: Text(nx >= 0 ? 'Move ${n > 1 ? 'all ' : ''}to ${to(nx)}' : 'Add a day for them')),
+          OutlinedButton(onPressed: () => showDayFix(context, d, f.left, f.left.toSet(), nx), child: const Text('Choose…')),
+        ],
+      );
+    }
+    if (f.extra.isEmpty || a.keptAll(d)) return const SizedBox.shrink();
+    final fit = f.left.length - f.extra.length, k = f.extra.length;
+    return _FitBox(
+      icon: Icons.schedule_outlined,
+      warn: true,
+      title: 'Realistically $fit of ${f.left.length} place${f.left.length > 1 ? 's' : ''} fit $label',
+      text: '${d == live ? 'From now and where you are, ' : ''}the day ends at ${DayPlan.clock(DayPlan.endMin)}: '
+          '${f.extra.map((p) => p.n).take(3).join(', ')}${k > 3 ? '…' : ''} would be too late.',
+      actions: [
+        if (canMove) FilledButton(onPressed: () => move(f.extra), child: Text(nx >= 0 ? 'Move $k to ${to(nx)}' : 'Add a day for $k')),
+        OutlinedButton(onPressed: () => a.dropPlaces(f.extra), child: Text('Remove $k')),
+        TextButton(onPressed: () => a.keepAll([d]), child: const Text('Keep all')),
+        TextButton(onPressed: () => showDayFix(context, d, f.left, f.extra.toSet(), nx), child: const Text('Choose…')),
+      ],
+    );
+  }
+}
+
+class _FitBox extends StatelessWidget {
+  final IconData icon;
+  final String title, text;
+  final List<Widget> actions;
+  final bool warn;
+  const _FitBox({required this.icon, required this.title, required this.text, required this.actions, this.warn = false});
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.only(top: 6, bottom: 6),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+        decoration: BoxDecoration(
+          color: (warn ? TG.warn : TG.rt).withValues(alpha: .08),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: (warn ? TG.warn : TG.rt).withValues(alpha: .35)),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(icon, size: 20, color: warn ? TG.warn : TG.rt),
+            gap(8),
+            Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w700))),
+          ]),
+          gap(4),
+          mu(text, size: 12.5),
+          gap(6),
+          Wrap(spacing: 6, runSpacing: 2, children: actions),
+        ]),
+      );
+}
+
+/// Pick which of day [d]'s places to move to the next day (or a new day) or take out of the trip.
+Future<void> showDayFix(BuildContext context, int d, List<Place> left, Set<Place> pre, int next) async {
+  final a = app;
+  final sel = {...pre};
+  final nd = a.nDays();
+  final r = await showDialog<String>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, set) => AlertDialog(
+        title: Text('Day ${d + 1}: places not covered'),
+        content: SizedBox(
+          width: 420,
+          child: ListView(shrinkWrap: true, children: [
+            mu('Tick the places to move on or to remove.', size: 12.5),
+            for (final p in left)
+              CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: sel.contains(p),
+                title: Text(p.n, style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text('${PlaceTypes.byId(PlaceTypes.of(p)).emoji} ${p.t}', style: TextStyle(color: TG.mu, fontSize: TS.s)),
+                onChanged: (v) => set(() => v == true ? sel.add(p) : sel.remove(p)),
+              ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+              onPressed: sel.isEmpty ? null : () => Navigator.pop(ctx, 'drop'),
+              child: Text('Remove ${sel.length}', style: TextStyle(color: TG.coral))),
+          FilledButton(
+              onPressed: sel.isEmpty || (next < 0 && nd >= 14) ? null : () => Navigator.pop(ctx, 'move'),
+              child: Text(next >= 0 ? 'Move ${sel.length} to Day ${next + 1}' : 'Add a day for ${sel.length}')),
+        ],
+      ),
+    ),
+  );
+  final ps = left.where(sel.contains).toList();
+  if (r == 'drop') a.dropPlaces(ps);
+  if (r == 'move') {
+    if (next >= 0) {
+      a.moveToDay(ps, next);
+    } else {
+      a.addDay(move: ps);
+    }
+  }
+}

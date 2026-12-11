@@ -636,9 +636,14 @@ mixin NavM on AppBase, TripsM {
     final n0 = nextIdx();
     if (n0 >= 0) {
       final p0 = order[n0].p, k = p0.key;
-      if (hav(pos.a, pos.o, p0.a, p0.o) * 1000 < math.max(60, pos.acc) && !trk.arr.contains(k)) {
+      final dm = hav(pos.a, pos.o, p0.a, p0.o) * 1000;
+      // live navigation: the place is marked visited once you have stopped there (not while driving past it)
+      final auto = navOn && autoVisit && !(dest?.done ?? false);
+      if (dm < math.max(60, pos.acc) && !trk.arr.contains(k)) {
         trk.arr.add(k);
-        toast('📍 You reached ${p0.n}', btn: 'Mark visited', ms: 12000, fn: () => markViewed(p0));
+        if (!auto || trk.spd >= 3) {
+          toast('📍 You reached ${p0.n}', btn: 'Mark visited', ms: 12000, fn: () => markViewed(p0));
+        }
         if (navOn) Voice.i.once('arr:$k', 'arrived', p: p0.n);
         GroupTrip.i.arrivedAt(k); // the group sees who reached which stop
         if (Voice.i.autoGuide) {
@@ -648,6 +653,7 @@ mixin NavM on AppBase, TripsM {
           }).catchError((_) {});
         }
       }
+      if (auto && trk.arr.contains(k) && !isV(p0) && dm < math.max(150, pos.acc) && trk.spd < 3) _autoVisit(p0);
     }
     // a detour (petrol pump, hotel…) reached: offer to go back to the trip
     final dt = curTo;
@@ -657,6 +663,29 @@ mixin NavM on AppBase, TripsM {
       toast('📍 You reached ${dt.n}', btn: 'Resume trip', ms: 30000, fn: endDetour);
     }
     notifyListeners();
+  }
+
+  /// Mark places visited by themselves when live navigation reaches them (Settings → Navigation).
+  bool get autoVisit => Store.ls('autoVisit') != 'off';
+  set autoVisit(bool v) {
+    Store.lsSet('autoVisit', v ? null : 'off');
+    notifyListeners();
+  }
+
+  /// Reached [p] while navigating: visited — and navigation goes on to the next place.
+  void _autoVisit(Place p) {
+    final k = p.key;
+    viewed[k] = Viewed(p.n, nowMs(), dest?.name ?? '', p.a, p.o);
+    lsSet();
+    render();
+    HapticFeedback.mediumImpact();
+    Future.microtask(navUpdate); // the next place becomes the target
+    toast('✅ Reached ${p.n} — marked as visited', btn: 'Undo', ms: 10000, fn: () {
+      viewed.remove(k);
+      lsSet();
+      render();
+      if (trk.on) navUpdate();
+    });
   }
 
   void onPos(Position c) {

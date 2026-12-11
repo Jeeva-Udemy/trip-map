@@ -1,4 +1,6 @@
 import 'package:flutter_map_app/core/models.dart';
+import 'package:flutter_map_app/core/place_types.dart';
+import 'package:flutter_map_app/services/budget.dart';
 import 'package:flutter_map_app/core/util.dart';
 import 'package:flutter_map_app/services/opening_hours.dart';
 import 'package:flutter_map_app/services/video_access.dart';
@@ -67,5 +69,39 @@ void main() {
       expect(h.text(DateTime(2026, 12, 8)), '9:30–17:30');
     });
     test('24/7', () => expect(Hours.parse('24/7')!.text(DateTime(2026, 12, 9)), 'Open 24 hours'));
+  });
+
+  group('place kinds', () {
+    String k(String t, String n) => PlaceTypes.of(Place(n: n, a: 11.7, o: 78.2, t: t));
+    test('from the category or the name', () {
+      expect(k('attraction', "Lady's Seat"), 'viewpoint');
+      expect(k('waterfall', 'Kiliyur Falls'), 'waterfall');
+      expect(k('place_of_worship', 'St Mary Church'), 'temple');
+      expect(k('museum', 'Tea Museum'), 'museum');
+      expect(k('national_park', 'Mudumalai'), 'wildlife');
+      expect(k('attraction', 'Yercaud Lake'), 'lake');
+      expect(k('attraction', 'Something'), 'other');
+    });
+  });
+
+  group('trip spending', () {
+    test('split equally: who pays whom', () {
+      final st = Spend.settle({'Me': 3000, 'Ravi': 600}, ['Me', 'Ravi', 'Anu']);
+      expect(st.length, 2);
+      expect(st.every((x) => x.$2 == 'Me'), true);
+      expect(st.fold<double>(0, (s, x) => s + x.$3), closeTo(1800, 1));
+    });
+    test('totals per kind and person', () {
+      final t = Trip()
+        ..spend = [
+          Spend.make('fuel', 2000, 'Ravi', '', 0),
+          Spend.make('lunch', 450, 'Me', '', 0),
+          Spend.make('other', 300, 'Me', 'Jeep safari', 1),
+        ];
+      final s = Spend.sums(t);
+      expect(s.total, 2750);
+      expect(s.byWho['Me'], 750);
+      expect(s.byCat['fuel'], 2000);
+    });
   });
 }

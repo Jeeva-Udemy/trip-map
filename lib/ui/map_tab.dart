@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../core/log.dart';
 import '../core/store.dart';
 import '../core/util.dart';
 import '../services/diary_store.dart';
@@ -44,28 +45,17 @@ class _MapTabState extends State<MapTab> {
   /// The search starts as a small "Where to?" bar; tapping it opens the full start / stops / destination editor.
   bool barMin = true;
 
-  /// Height of the page the panel lives in (set on every build).
+  /// Height of the page the panel lives in (screen minus the bottom tabs; set on every build).
   double _h = 700;
 
   /// Panel size the app last asked for (the map keeps fitted routes above it).
   double _req = .46;
 
-  /// The panel's starting size, worked out once: changing it later would make the panel report a new size
-  /// while the page is being built.
-  double? _initPeek;
-
   static const panelW = 400.0;
 
-  /// The closed panel shows just its header: the handle and the trip summary row.
-  double get peek => (150 / _h).clamp(.12, .3);
-
-  /// The same list object while the peek size doesn't change: the panel re-snaps whenever it gets a new list.
-  List<double> _snaps = const [.16, .46, .88];
-  List<double> get snaps {
-    final p = peek;
-    if (p != _snaps.first) _snaps = List.unmodifiable([p, .46, .88]);
-    return _snaps;
-  }
+  /// Fixed panel sizes (as before the redesign): closed = handle + trip summary, half, full.
+  static const peek = .2;
+  static const snaps = [peek, .46, .88];
 
   @override
   void initState() {
@@ -117,6 +107,7 @@ class _MapTabState extends State<MapTab> {
     final r = app.sheetReq.value;
     final s = r == 'peek' ? peek : (r == 'full' ? .88 : .46);
     _req = s;
+    Log.add('panel: $r');
     _listTop();
     if (sheetCtl.isAttached) {
       sheetCtl.animateTo(s, duration: const Duration(milliseconds: 280), curve: Curves.easeOut);
@@ -183,10 +174,9 @@ class _MapTabState extends State<MapTab> {
   @override
   Widget build(BuildContext context) {
     final wide = isWide(context);
-    return LayoutBuilder(builder: (context, box) {
-      _h = box.maxHeight.isFinite ? box.maxHeight : MediaQuery.sizeOf(context).height;
-      _initPeek ??= peek;
-      return ListenableBuilder(
+    final mq = MediaQuery.of(context);
+    _h = mq.size.height - (wide ? 0 : 64 + mq.padding.bottom);
+    return ListenableBuilder(
         listenable: app,
         builder: (context, _) {
           final a = app;
@@ -230,8 +220,8 @@ class _MapTabState extends State<MapTab> {
                         key: const ValueKey('sheet'),
                         child: DraggableScrollableSheet(
                           controller: sheetCtl,
-                          initialChildSize: _initPeek!,
-                          minChildSize: math.min(.1, peek),
+                          initialChildSize: peek,
+                          minChildSize: .1,
                           maxChildSize: .9,
                           snap: true,
                           snapSizes: snaps,
@@ -242,8 +232,7 @@ class _MapTabState extends State<MapTab> {
                               elevation: 12,
                               borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
                               clipBehavior: Clip.antiAlias,
-                              child: SheetContent(
-                                  sc: sc, sheet: sheetCtl, onDrag: _handleDrag, onDragEnd: _handleEnd, onTap: _handleTap),
+                              child: SheetContent(sc: sc, onDrag: _handleDrag, onDragEnd: _handleEnd, onTap: _handleTap),
                             );
                           },
                         )),
@@ -321,7 +310,6 @@ class _MapTabState extends State<MapTab> {
               ]));
         },
       );
-    });
   }
 
   /// Cards under the search bar, stacked so they never overlap: Start navigation, Suggest-a-place pin, tapped name.

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../core/models.dart';
@@ -31,6 +33,8 @@ class _BudgetSheet extends StatefulWidget {
 
 class _BudgetSheetState extends State<_BudgetSheet> {
   late final Budget b = Budget.of(widget.t);
+  // the trip already started (or is done): open on what was actually spent
+  late String view = widget.t.spend.isNotEmpty || widget.t.done ? 'spent' : 'plan';
   late final TextEditingController mil = TextEditingController(text: _n(Budget.mileage)),
       price = TextEditingController(text: _n(Budget.fuelPrice)),
       food = TextEditingController(text: _n(b.food)),
@@ -99,6 +103,20 @@ class _BudgetSheetState extends State<_BudgetSheet> {
         ]),
         mu(t.titleText),
         gap(10),
+        SegmentedButton<String>(
+          showSelectedIcon: false,
+          segments: [
+            const ButtonSegment(value: 'plan', label: Text('Plan'), icon: Icon(Icons.calculate_outlined, size: 18)),
+            ButtonSegment(
+                value: 'spent',
+                label: Text(t.spend.isEmpty ? 'Spent' : 'Spent · ${Budget.rupees(Spend.sums(t).total)}', maxLines: 1),
+                icon: const Icon(Icons.receipt_long_outlined, size: 18)),
+          ],
+          selected: {view},
+          onSelectionChanged: (v) => setState(() => view = v.first),
+        ),
+        gap(10),
+        if (view == 'spent') _SpentView(t, estimate: s.total, onChange: () => setState(() {})) else ...[
         Row(children: [
           const Text('People', style: TextStyle(fontWeight: FontWeight.w600)),
           const Spacer(),
@@ -146,9 +164,269 @@ class _BudgetSheetState extends State<_BudgetSheet> {
         row('Total', s.total, bold: true),
         row('Each person pays', s.each, bold: true, sub: 'split equally among ${b.people}'),
         gap(6),
-        mu('Track what everyone actually paid during the trip in Friends → your group → Expenses.', size: 12),
+        mu('Track what everyone actually paid in the “Spent” tab above.', size: 12),
+        ],
       ]),
     );
+  }
+}
+
+/// Budget → Spent: what was actually spent — fuel, breakfast / lunch / dinner / snacks, stay, others with a
+/// remark — who paid how much, and who owes whom when it is split equally.
+class _SpentView extends StatefulWidget {
+  final Trip t;
+  final double estimate;
+  final VoidCallback onChange;
+  const _SpentView(this.t, {required this.estimate, required this.onChange});
+  @override
+  State<_SpentView> createState() => _SpentViewState();
+}
+
+class _SpentViewState extends State<_SpentView> {
+  String cat = 'fuel';
+  String who = 'Me';
+  late int day = _today();
+  final amt = TextEditingController(), note = TextEditingController();
+  bool byPerson = false;
+
+  Trip get t => widget.t;
+
+  /// Today's trip day (0 = the first day), or the first day.
+  int _today() {
+    final f = parseYmd(t.dFrom);
+    if (f == null) return 0;
+    final d = DateTime.now().difference(DateTime(f.year, f.month, f.day)).inDays;
+    return d.clamp(0, t.nDays - 1);
+  }
+
+  @override
+  void dispose() {
+    amt.dispose();
+    note.dispose();
+    super.dispose();
+  }
+
+  void _saved() {
+    app.saveTrip(t);
+    setState(() {});
+    widget.onChange();
+  }
+
+  void _add() {
+    final v = toD(amt.text.replaceAll(',', '').trim());
+    if (v <= 0) {
+      app.toast('Enter how much was spent');
+      return;
+    }
+    final r = note.text.trim();
+    if (cat == 'other' && r.isEmpty) {
+      app.toast('Add a remark — what was it for?');
+      return;
+    }
+    t.spend.add(Spend.make(cat, v, who, r, day));
+    amt.clear();
+    note.clear();
+    FocusManager.instance.primaryFocus?.unfocus();
+    _saved();
+    app.toast('${Spend.cat(cat).emoji} ${Budget.rupees(v)} added${who != 'Me' ? ' · paid by $who' : ''}');
+  }
+
+  void _remove(Map<String, dynamic> e) {
+    final i = t.spend.indexOf(e);
+    if (i < 0) return;
+    t.spend.removeAt(i);
+    _saved();
+    app.toast('Removed ${Budget.rupees(toD(e['amt']))}', btn: 'Undo', ms: 6000, fn: () {
+      t.spend.insert(math.min(i, t.spend.length), e);
+      _saved();
+    });
+  }
+
+  Future<void> _addPerson() async {
+    final c = TextEditingController();
+    final n = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              title: const Text('Add a person'),
+              content: TextField(
+                  controller: c,
+                  autofocus: true,
+                  maxLength: 30,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(labelText: 'Name', counterText: ''),
+                  onSubmitted: (v) => Navigator.pop(ctx, v.trim())),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('Add')),
+              ],
+            ));
+    if (n == null || n.isEmpty) return;
+    if (Spend.people(t).any((x) => x.toLowerCase() == n.toLowerCase())) {
+      app.toast('$n is already in the list');
+      return;
+    }
+    t.crew.add(n);
+    who = n;
+    _saved();
+  }
+
+  void _removePerson(String n) {
+    if (t.spend.any((e) => toS(e['who']) == n)) {
+      app.toast('$n has paid for something — remove those first');
+      return;
+    }
+    t.crew.remove(n);
+    if (who == n) who = 'Me';
+    _saved();
+  }
+
+  String _catText(Map<String, double> m) {
+    final l = m.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    return l.map((e) => '${Spend.cat(e.key).emoji} ${Budget.rupees(e.value)}').join('  ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ppl = Spend.people(t);
+    if (!ppl.contains(who)) who = 'Me';
+    if (day >= t.nDays) day = 0;
+    final sm = Spend.sums(t);
+    final food = Spend.food.fold<double>(0, (s, c) => s + (sm.byCat[c] ?? 0));
+    final st = Spend.settle(sm.byWho, ppl);
+    final nd = t.nDays;
+    final list = Spend.of(t);
+    Widget line(String l, double v, {String sub = '', bool bold = false, double pad = 0}) => Padding(
+          padding: EdgeInsets.only(left: pad, top: 3, bottom: 3),
+          child: Row(children: [
+            Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(l, style: TextStyle(fontWeight: bold ? FontWeight.w800 : FontWeight.w600, fontSize: pad > 0 ? TS.s + 1 : null)),
+              if (sub.isNotEmpty) mu(sub, size: 12),
+            ])),
+            Text(Budget.rupees(v), style: TextStyle(fontWeight: bold ? FontWeight.w800 : FontWeight.w600, fontSize: bold ? 17 : 14)),
+          ]),
+        );
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      // ---- who is on the trip ----
+      const Text('Who paid', style: TextStyle(fontWeight: FontWeight.w700)),
+      gap(4),
+      Wrap(spacing: 6, runSpacing: 4, children: [
+        for (final n in ppl)
+          InputChip(
+            label: Text(n),
+            selected: who == n,
+            onSelected: (_) => setState(() => who = n),
+            onDeleted: n == 'Me' ? null : () => _removePerson(n),
+            deleteButtonTooltipMessage: 'Remove $n',
+          ),
+        ActionChip(avatar: const Icon(Icons.person_add_alt, size: 18), label: const Text('Add person'), onPressed: _addPerson),
+      ]),
+      gap(10),
+      // ---- what for ----
+      const Text('Spent on', style: TextStyle(fontWeight: FontWeight.w700)),
+      gap(4),
+      Wrap(spacing: 6, runSpacing: 4, children: [
+        for (final c in Spend.cats)
+          ChoiceChip(label: Text('${c.emoji} ${c.label}'), selected: cat == c.id, onSelected: (_) => setState(() => cat = c.id)),
+      ]),
+      gap(8),
+      Row(children: [
+        SizedBox(
+            width: 120,
+            child: TextField(
+                controller: amt,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(labelText: 'Amount', prefixText: '₹ '))),
+        gap(10),
+        if (nd > 1)
+          DropdownButton<int>(
+            value: day,
+            underline: const SizedBox.shrink(),
+            items: [for (var d = 0; d < nd; d++) DropdownMenuItem(value: d, child: Text('Day ${d + 1}'))],
+            onChanged: (v) => setState(() => day = v ?? day),
+          ),
+      ]),
+      TextField(
+        controller: note,
+        maxLength: 120,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: InputDecoration(
+            labelText: cat == 'other' ? 'Remark (what was it for?)' : 'Remark (optional)',
+            hintText: cat == 'other' ? 'e.g. Jeep safari, rain coats, tips' : null,
+            counterText: ''),
+        onSubmitted: (_) => _add(),
+      ),
+      gap(8),
+      FilledButton.icon(
+          onPressed: _add,
+          icon: const Icon(Icons.add),
+          label: Text('Add ${Spend.cat(cat).label.toLowerCase()}${who != 'Me' ? ' paid by $who' : ''}')),
+      const Divider(height: 28),
+      if (list.isEmpty)
+        mu('Nothing spent yet. Add each payment as it happens — fuel, breakfast, lunch, dinner, snacks, stay or anything else with a remark.')
+      else ...[
+        line('Spent so far', sm.total,
+            bold: true,
+            sub: widget.estimate > 0
+                ? (sm.total <= widget.estimate
+                    ? '${Budget.rupees(widget.estimate - sm.total)} left of the ${Budget.rupees(widget.estimate)} plan'
+                    : '${Budget.rupees(sm.total - widget.estimate)} over the ${Budget.rupees(widget.estimate)} plan')
+                : ''),
+        gap(4),
+        SegmentedButton<bool>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(value: false, label: Text('By kind')),
+            ButtonSegment(value: true, label: Text('By person')),
+          ],
+          selected: {byPerson},
+          onSelectionChanged: (v) => setState(() => byPerson = v.first),
+        ),
+        gap(4),
+        if (!byPerson) ...[
+          for (final c in Spend.cats)
+            if (!Spend.food.contains(c.id) && (sm.byCat[c.id] ?? 0) > 0) line('${c.emoji} ${c.label}', sm.byCat[c.id]!),
+          if (food > 0) ...[
+            line('🍴 Food', food),
+            for (final c in Spend.cats)
+              if (Spend.food.contains(c.id) && (sm.byCat[c.id] ?? 0) > 0) line('${c.emoji} ${c.label}', sm.byCat[c.id]!, pad: 18),
+          ],
+        ] else ...[
+          for (final n in [...ppl, ...sm.byWho.keys.where((k) => !ppl.contains(k))])
+            if ((sm.byWho[n] ?? 0) > 0 || ppl.length > 1)
+              line(n == 'Me' ? 'You' : n, sm.byWho[n] ?? 0, sub: _catText(sm.whoCat[n] ?? const {})),
+        ],
+        if (ppl.length > 1) ...[
+          gap(6),
+          mu('Split equally: ${Budget.rupees(sm.total / ppl.length)} each (${ppl.length} people)', size: 12.5),
+          if (st.isEmpty) mu('Everyone has paid their share 👍', size: 12.5),
+          for (final x in st)
+            Text('${x.$1 == 'Me' ? 'You' : x.$1} → ${x.$2 == 'Me' ? 'you' : x.$2}: ${Budget.rupees(x.$3)}',
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+        ],
+        const Divider(height: 24),
+        const Text('All payments', style: TextStyle(fontWeight: FontWeight.w700)),
+        for (final e in list)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            leading: Text(Spend.cat(toS(e['cat'])).emoji, style: const TextStyle(fontSize: 22)),
+            title: Text(
+                '${Spend.cat(toS(e['cat'])).label} · ${Budget.rupees(toD(e['amt']))}',
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: mu(
+                [
+                  '${toS(e['who']).isEmpty || toS(e['who']) == 'Me' ? 'You' : toS(e['who'])} paid',
+                  if (nd > 1) 'Day ${toI(e['day']) + 1}',
+                  ftShort(toI(e['t'])),
+                  if (toS(e['note']).isNotEmpty) '“${toS(e['note'])}”',
+                ].join(' · '),
+                size: 12),
+            trailing: IconButton(
+                tooltip: 'Remove', onPressed: () => _remove(e), icon: Icon(Icons.delete_outline, color: TG.coral, size: 20)),
+          ),
+      ],
+    ]);
   }
 }
 
@@ -538,6 +816,20 @@ Future<void> pickDayStart(BuildContext context) async {
   final t = await showTimePicker(context: context, initialTime: TimeOfDay(hour: m ~/ 60, minute: m % 60), helpText: 'Start each day at');
   if (t == null) return;
   DayPlan.startMin = t.hour * 60 + t.minute;
+  app.notify();
+}
+
+/// When sightseeing ends each day: later places "don't fit" (Settings → Trip days).
+Future<void> pickDayEnd(BuildContext context) async {
+  final m = DayPlan.endMin;
+  final t = await showTimePicker(context: context, initialTime: TimeOfDay(hour: m ~/ 60, minute: m % 60), helpText: 'End each day at');
+  if (t == null) return;
+  final v = t.hour * 60 + t.minute;
+  if (v <= DayPlan.startMin + 60) {
+    app.toast('The day must end after it starts (${DayPlan.clock(DayPlan.startMin)})');
+    return;
+  }
+  DayPlan.endMin = v;
   app.notify();
 }
 

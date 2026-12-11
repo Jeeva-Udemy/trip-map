@@ -97,3 +97,89 @@ class Budget {
     return '₹${v < 0 ? '-' : ''}${parts.join(',')},$last3';
   }
 }
+
+/// One kind of spending in Budget → Spent.
+class SpendCat {
+  final String id, label, emoji;
+  const SpendCat(this.id, this.label, this.emoji);
+}
+
+/// Money actually spent during the trip: what for, how much, who paid, a remark. Kept in the trip.
+class Spend {
+  static const cats = [
+    SpendCat('fuel', 'Fuel', '⛽'),
+    SpendCat('breakfast', 'Breakfast', '🍳'),
+    SpendCat('lunch', 'Lunch', '🍛'),
+    SpendCat('dinner', 'Dinner', '🍽️'),
+    SpendCat('snacks', 'Snacks', '🍿'),
+    SpendCat('stay', 'Stay', '🏨'),
+    SpendCat('tolls', 'Tolls', '🛣️'),
+    SpendCat('fees', 'Entry fees', '🎟️'),
+    SpendCat('parking', 'Parking', '🅿️'),
+    SpendCat('other', 'Others', '🧾'),
+  ];
+
+  /// Food is shown as one total with breakfast / lunch / dinner / snacks under it.
+  static const food = {'breakfast', 'lunch', 'dinner', 'snacks'};
+
+  static SpendCat cat(String id) => cats.firstWhere((c) => c.id == id, orElse: () => cats.last);
+
+  /// The trip's spending, newest first.
+  static List<Map<String, dynamic>> of(Trip t) => [...t.spend]..sort((a, b) => toI(b['t']).compareTo(toI(a['t'])));
+
+  /// The people who can pay: you first, then the names added to the trip.
+  static List<String> people(Trip t) => ['Me', ...t.crew.where((n) => n != 'Me')];
+
+  static Map<String, dynamic> make(String cat, double amt, String who, String note, int day) => {
+        'id': '${nowMs().toRadixString(36)}${math.Random().nextInt(1 << 20).toRadixString(36)}',
+        'cat': cat,
+        'amt': amt,
+        'who': who,
+        if (note.isNotEmpty) 'note': note,
+        't': nowMs(),
+        'day': day,
+      };
+
+  /// Totals: per kind, per person, per person and kind, all.
+  static ({Map<String, double> byCat, Map<String, double> byWho, Map<String, Map<String, double>> whoCat, double total})
+      sums(Trip t) {
+    final byCat = <String, double>{}, byWho = <String, double>{};
+    final whoCat = <String, Map<String, double>>{};
+    var total = 0.0;
+    for (final e in t.spend) {
+      final c = toS(e['cat']), w = toS(e['who']).isEmpty ? 'Me' : toS(e['who']);
+      final v = toD(e['amt']);
+      byCat[c] = (byCat[c] ?? 0) + v;
+      byWho[w] = (byWho[w] ?? 0) + v;
+      (whoCat[w] ??= {})[c] = (whoCat[w]![c] ?? 0) + v;
+      total += v;
+    }
+    return (byCat: byCat, byWho: byWho, whoCat: whoCat, total: total);
+  }
+
+  /// Split equally among [people]: who pays whom, fewest payments (biggest debts first).
+  static List<(String, String, double)> settle(Map<String, double> paid, List<String> people) {
+    if (people.length < 2) return const [];
+    final total = paid.values.fold<double>(0, (a, b) => a + b);
+    final share = total / people.length;
+    final bal = {for (final p in people) p: (paid[p] ?? 0) - share};
+    for (final e in paid.entries) {
+      if (!bal.containsKey(e.key)) bal[e.key] = e.value - share; // paid but no longer in the list
+    }
+    final owe = bal.entries.where((e) => e.value < -.5).map((e) => [e.key, -e.value]).toList()
+      ..sort((a, b) => (b[1] as double).compareTo(a[1] as double));
+    final get = bal.entries.where((e) => e.value > .5).map((e) => [e.key, e.value]).toList()
+      ..sort((a, b) => (b[1] as double).compareTo(a[1] as double));
+    final out = <(String, String, double)>[];
+    var i = 0, j = 0;
+    while (i < owe.length && j < get.length) {
+      final x = math.min(owe[i][1] as double, get[j][1] as double);
+      out.add((owe[i][0] as String, get[j][0] as String, x));
+      owe[i][1] = (owe[i][1] as double) - x;
+      get[j][1] = (get[j][1] as double) - x;
+      if ((owe[i][1] as double) < .5) i++;
+      if ((get[j][1] as double) < .5) j++;
+    }
+    return out;
+  }
+}
