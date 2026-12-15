@@ -21,7 +21,7 @@ void openFriends(BuildContext context) {
   }
   if (!f.show) f.setShow(true);
   f.loadGroups().catchError((_) {});
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -337,7 +337,7 @@ void friendDetails(BuildContext context, Friend m0) {
       if (f.routeTo?.email == m0.email) app.cam(CamReq(fit: r != null && r.pts.length > 1 ? r.pts : [me, m0.ll]));
     });
   }
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     builder: (_) => ListenableBuilder(

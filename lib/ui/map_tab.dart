@@ -300,13 +300,22 @@ class _MapTabState extends State<MapTab> {
                     ),
                   ),
                 ],
-                if (a.busyN > 0)
+                if (a.busyN > 0 && a.reroute.isEmpty)
                   Positioned(
                       key: const ValueKey('busy'),
                       left: 0,
                       right: 0,
                       top: MediaQuery.paddingOf(context).top,
                       child: const LinearProgressIndicator(minHeight: 2.5)),
+                // another road chosen: "Rerouting…" in the middle of the map until its places are planned
+                Positioned.fill(
+                    key: const ValueKey('reroute'),
+                    child: IgnorePointer(
+                      ignoring: a.reroute.isEmpty,
+                      child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 220),
+                          child: a.reroute.isEmpty ? const SizedBox.shrink() : RerouteCard(a.reroute)),
+                    )),
               ]));
         },
       );
@@ -416,7 +425,7 @@ class _MapTabState extends State<MapTab> {
   /// Layers: map type (picture tiles), map colours, hills, traffic and the map source.
   void _styleSheet(BuildContext context) {
     final a = app;
-    showModalBottomSheet(
+    showAppSheet(
       useSafeArea: true,
       context: context,
       isScrollControlled: true,
@@ -865,5 +874,81 @@ class _PinBarState extends State<PinBar> {
     a.cam(CamReq(center: LL(la, lo), zoom: 16));
     a.notify();
   }
+}
+
+/// Shown while another road to the destination is taken: the route icon travels along a little road
+/// (a dashed line), with what is being done written under it.
+class RerouteCard extends StatefulWidget {
+  final String text;
+  const RerouteCard(this.text, {super.key});
+  @override
+  State<RerouteCard> createState() => _RerouteCardState();
+}
+
+class _RerouteCardState extends State<RerouteCard> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))
+    ..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+        color: Colors.black26,
+        child: Center(
+          child: Container(
+            margin: const EdgeInsets.all(32),
+            padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
+            constraints: const BoxConstraints(maxWidth: 340),
+            decoration: BoxDecoration(
+                color: TG.card,
+                borderRadius: BorderRadius.circular(22),
+                boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 18, offset: Offset(0, 6))]),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              SizedBox(
+                height: 44,
+                width: 200,
+                child: AnimatedBuilder(
+                  animation: _c,
+                  builder: (context, _) {
+                    final t = Curves.easeInOut.transform(_c.value);
+                    return Stack(alignment: Alignment.centerLeft, children: [
+                      // the road
+                      Positioned(
+                          left: 0,
+                          right: 0,
+                          child: Row(children: [
+                            for (var i = 0; i < 12; i++)
+                              Expanded(
+                                  child: Container(
+                                      height: 4,
+                                      margin: const EdgeInsets.symmetric(horizontal: 3),
+                                      decoration: BoxDecoration(
+                                          color: i / 12 < t ? TG.rt : TG.bd, borderRadius: BorderRadius.circular(2)))),
+                          ])),
+                      // travelling along it
+                      Positioned(
+                        left: t * 170,
+                        child: Container(
+                          padding: const EdgeInsets.all(5),
+                          decoration: BoxDecoration(color: TG.rt, shape: BoxShape.circle),
+                          child: const Icon(Icons.alt_route, color: Colors.white, size: 20),
+                        ),
+                      ),
+                    ]);
+                  },
+                ),
+              ),
+              gap(12),
+              const Text('Rerouting…', style: TextStyle(fontSize: TS.l, fontWeight: FontWeight.w800)),
+              gap(4),
+              mu(widget.text, size: 13),
+            ]),
+          ),
+        ),
+      );
 }
 

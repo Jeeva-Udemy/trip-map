@@ -11,7 +11,7 @@ String _mb(int b) => b < 1e6 ? '${(b / 1e3).round()} KB' : '${(b / 1e6).toString
 
 /// ⋯ → "📌 Offline place search": space used, download places for offline search, clear.
 void openPlacesSheet(BuildContext context) {
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
     context: context,
     isScrollControlled: true,
     backgroundColor: TG.card,

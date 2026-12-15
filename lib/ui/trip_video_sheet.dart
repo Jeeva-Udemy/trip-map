@@ -353,7 +353,7 @@ Future<void> openTripVideo(BuildContext context) async {
     if (back == null || !context.mounted) return;
   }
   final t = videoTrip(app, back: back) ?? out;
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -789,7 +789,7 @@ void openVideoJob() {
   final j = VideoJob.i, t = j.trip;
   final c = navKey.currentState?.overlay?.context;
   if (t == null || c == null || j.viewers > 0) return;
-  showModalBottomSheet(
+  showAppSheet(
       useSafeArea: true,
       context: c,
       isScrollControlled: true,

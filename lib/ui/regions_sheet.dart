@@ -35,7 +35,7 @@ const regionBoxes = <String, (double, double, double, double)>{
 
 /// ⋯ → "🗺️ Download regions": the map and the place search of a whole state, with size, progress and delete.
 void openRegions(BuildContext context) {
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,

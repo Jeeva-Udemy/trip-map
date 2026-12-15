@@ -397,7 +397,7 @@ Future<void> _loadSeasonal() async {
 }
 
 void openSeasonal(BuildContext context) {
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,

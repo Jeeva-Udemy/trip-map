@@ -177,7 +177,7 @@ class _PointsChipState extends State<PointsChip> {
 
 void openPoints(BuildContext context, Map<String, dynamic> v) {
   final next = asMap(v['next']);
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     isScrollControlled: true,

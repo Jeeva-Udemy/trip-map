@@ -17,7 +17,7 @@ import 'common.dart';
 
 // ---------------------------------------------------------------- 💰 budget
 void openBudget(BuildContext context, Trip t) {
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -54,6 +54,28 @@ class _BudgetSheetState extends State<_BudgetSheet> {
       ..other = toD(other.text)
       ..save(widget.t);
     setState(() {});
+  }
+
+  /// Plan → Clear: empty this trip's estimate (people back to 2). Mileage and fuel price stay — they are your
+  /// vehicle's, used for every trip. "Undo" puts everything back.
+  void _clear() {
+    final was = (p: b.people, f: food.text, s: stay.text, t: tolls.text, o: other.text, r: b.ret);
+    b.people = 2;
+    b.ret = true;
+    for (final c in [food, stay, tolls, other]) {
+      c.clear();
+    }
+    _save();
+    app.toast('Estimate cleared', btn: 'Undo', ms: 7000, fn: () {
+      if (!mounted) return;
+      b.people = was.p;
+      b.ret = was.r;
+      food.text = was.f;
+      stay.text = was.s;
+      tolls.text = was.t;
+      other.text = was.o;
+      _save();
+    });
   }
 
   Widget _f(String label, TextEditingController c, {String suffix = ''}) => Expanded(
@@ -117,6 +139,10 @@ class _BudgetSheetState extends State<_BudgetSheet> {
         ),
         gap(10),
         if (view == 'spent') _SpentView(t, estimate: s.total, onChange: () => setState(() {})) else ...[
+        Row(children: [
+          const Expanded(child: Text('Your estimate', style: TextStyle(fontWeight: FontWeight.w700))),
+          TextButton.icon(onPressed: _clear, icon: const Icon(Icons.delete_sweep_outlined, size: 20), label: const Text('Clear')),
+        ]),
         Row(children: [
           const Text('People', style: TextStyle(fontWeight: FontWeight.w600)),
           const Spacer(),
@@ -187,7 +213,7 @@ class _SpentViewState extends State<_SpentView> {
   String who = 'Me';
   late int day = _today();
   final amt = TextEditingController(), note = TextEditingController();
-  bool byPerson = false;
+  String show = 'kind'; // the totals by kind, by person, or every payment
 
   Trip get t => widget.t;
 
@@ -213,12 +239,13 @@ class _SpentViewState extends State<_SpentView> {
   }
 
   void _add() {
+    if (t.done) return; // a completed trip's spending is closed
     final v = toD(amt.text.replaceAll(',', '').trim());
     if (v <= 0) {
       app.toast('Enter how much was spent');
       return;
     }
-    final r = note.text.trim();
+    final r = cat == 'other' ? note.text.trim() : ''; // a remark only goes with "Others"
     if (cat == 'other' && r.isEmpty) {
       app.toast('Add a remark — what was it for?');
       return;
@@ -307,6 +334,13 @@ class _SpentViewState extends State<_SpentView> {
           ]),
         );
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (t.done) ...[
+        // the trip is over: no more payments; how the money went, as a dashboard
+        FilledButton.icon(
+            onPressed: null, icon: const Icon(Icons.lock_outline), label: const Text('Trip completed — adding is closed')),
+        gap(12),
+        if (list.isNotEmpty) _SpendDashboard(t),
+      ] else ...[
       // ---- who is on the trip ----
       const Text('Who paid', style: TextStyle(fontWeight: FontWeight.w700)),
       gap(4),
@@ -327,7 +361,13 @@ class _SpentViewState extends State<_SpentView> {
       gap(4),
       Wrap(spacing: 6, runSpacing: 4, children: [
         for (final c in Spend.cats)
-          ChoiceChip(label: Text('${c.emoji} ${c.label}'), selected: cat == c.id, onSelected: (_) => setState(() => cat = c.id)),
+          ChoiceChip(
+              label: Text('${c.emoji} ${c.label}'),
+              selected: cat == c.id,
+              onSelected: (_) => setState(() {
+                    cat = c.id;
+                    if (cat != 'other') note.clear(); // the remark is only for "Others"
+                  })),
       ]),
       gap(8),
       Row(children: [
@@ -348,10 +388,11 @@ class _SpentViewState extends State<_SpentView> {
       ]),
       TextField(
         controller: note,
+        enabled: cat == 'other', // only "Others" needs saying what it was
         maxLength: 120,
         textCapitalization: TextCapitalization.sentences,
         decoration: InputDecoration(
-            labelText: cat == 'other' ? 'Remark (what was it for?)' : 'Remark (optional)',
+            labelText: cat == 'other' ? 'Remark (what was it for?)' : 'Remark — for Others only',
             hintText: cat == 'other' ? 'e.g. Jeep safari, rain coats, tips' : null,
             counterText: ''),
         onSubmitted: (_) => _add(),
@@ -361,6 +402,7 @@ class _SpentViewState extends State<_SpentView> {
           onPressed: _add,
           icon: const Icon(Icons.add),
           label: Text('Add ${Spend.cat(cat).label.toLowerCase()}${who != 'Me' ? ' paid by $who' : ''}')),
+      ],
       const Divider(height: 28),
       if (list.isEmpty)
         mu('Nothing spent yet. Add each payment as it happens — fuel, breakfast, lunch, dinner, snacks, stay or anything else with a remark.')
@@ -373,17 +415,18 @@ class _SpentViewState extends State<_SpentView> {
                     : '${Budget.rupees(sm.total - widget.estimate)} over the ${Budget.rupees(widget.estimate)} plan')
                 : ''),
         gap(4),
-        SegmentedButton<bool>(
+        SegmentedButton<String>(
           showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(value: false, label: Text('By kind')),
-            ButtonSegment(value: true, label: Text('By person')),
+          segments: [
+            const ButtonSegment(value: 'kind', label: Text('By kind')),
+            const ButtonSegment(value: 'person', label: Text('By person')),
+            ButtonSegment(value: 'list', label: Text('Payments (${list.length})', maxLines: 1)),
           ],
-          selected: {byPerson},
-          onSelectionChanged: (v) => setState(() => byPerson = v.first),
+          selected: {show},
+          onSelectionChanged: (v) => setState(() => show = v.first),
         ),
         gap(4),
-        if (!byPerson) ...[
+        if (show == 'kind') ...[
           for (final c in Spend.cats)
             if (!Spend.food.contains(c.id) && (sm.byCat[c.id] ?? 0) > 0) line('${c.emoji} ${c.label}', sm.byCat[c.id]!),
           if (food > 0) ...[
@@ -391,21 +434,19 @@ class _SpentViewState extends State<_SpentView> {
             for (final c in Spend.cats)
               if (Spend.food.contains(c.id) && (sm.byCat[c.id] ?? 0) > 0) line('${c.emoji} ${c.label}', sm.byCat[c.id]!, pad: 18),
           ],
-        ] else ...[
+        ] else if (show == 'person') ...[
           for (final n in [...ppl, ...sm.byWho.keys.where((k) => !ppl.contains(k))])
             if ((sm.byWho[n] ?? 0) > 0 || ppl.length > 1)
               line(n == 'Me' ? 'You' : n, sm.byWho[n] ?? 0, sub: _catText(sm.whoCat[n] ?? const {})),
-        ],
-        if (ppl.length > 1) ...[
-          gap(6),
-          mu('Split equally: ${Budget.rupees(sm.total / ppl.length)} each (${ppl.length} people)', size: 12.5),
-          if (st.isEmpty) mu('Everyone has paid their share 👍', size: 12.5),
-          for (final x in st)
-            Text('${x.$1 == 'Me' ? 'You' : x.$1} → ${x.$2 == 'Me' ? 'you' : x.$2}: ${Budget.rupees(x.$3)}',
-                style: const TextStyle(fontWeight: FontWeight.w600)),
-        ],
-        const Divider(height: 24),
-        const Text('All payments', style: TextStyle(fontWeight: FontWeight.w700)),
+          if (ppl.length > 1) ...[
+            gap(6),
+            mu('Split equally: ${Budget.rupees(sm.total / ppl.length)} each (${ppl.length} people)', size: 12.5),
+            if (st.isEmpty) mu('Everyone has paid their share 👍', size: 12.5),
+            for (final x in st)
+              Text('${x.$1 == 'Me' ? 'You' : x.$1} → ${x.$2 == 'Me' ? 'you' : x.$2}: ${Budget.rupees(x.$3)}',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+          ],
+        ] else ...[
         for (final e in list)
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -422,9 +463,12 @@ class _SpentViewState extends State<_SpentView> {
                   if (toS(e['note']).isNotEmpty) '“${toS(e['note'])}”',
                 ].join(' · '),
                 size: 12),
-            trailing: IconButton(
-                tooltip: 'Remove', onPressed: () => _remove(e), icon: Icon(Icons.delete_outline, color: TG.coral, size: 20)),
+            trailing: t.done
+                ? null
+                : IconButton(
+                    tooltip: 'Remove', onPressed: () => _remove(e), icon: Icon(Icons.delete_outline, color: TG.coral, size: 20)),
           ),
+        ],
       ],
     ]);
   }
@@ -442,7 +486,7 @@ void openStayEat(BuildContext context, int day) {
   final l = a.order.where((o) => o.day == day).toList();
   if (l.isEmpty) return;
   final end = l.last.p;
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -658,7 +702,7 @@ Future<void> saveAsTemplate(BuildContext context, Trip t) async {
 
 // ---------------------------------------------------------------- 📷 photo diary
 void openPhotoDiary(BuildContext context, Trip t) {
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,
@@ -837,3 +881,147 @@ Future<void> pickDayEnd(BuildContext context) async {
 String slotText(Slot s) => '${DayPlan.clock(s.arrive)} – ${DayPlan.clock(s.leave)}';
 
 bool get signedInAdmin => Auth.signedIn && Auth.sess?.admin == true;
+
+/// After the trip: where the money went — who spent more / less than an equal share, on what, and on which
+/// day — as simple bars (one colour; the names and amounts are written beside each bar).
+class _SpendDashboard extends StatelessWidget {
+  final Trip t;
+  const _SpendDashboard(this.t);
+
+  Widget _bars(String title, List<(String, double, String)> rows, {double? mark, String markLabel = ''}) {
+    if (rows.isEmpty) return const SizedBox.shrink();
+    final mx = math.max(rows.map((r) => r.$2).reduce(math.max), mark ?? 0);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+      if (mark != null) mu('The grey line is an equal share: ${Budget.rupees(mark)}$markLabel', size: 12),
+      gap(6),
+      for (final r in rows)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(children: [
+            SizedBox(
+                width: 96,
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(r.$1, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  if (r.$3.isNotEmpty) mu(r.$3, size: 11),
+                ])),
+            Expanded(
+              child: LayoutBuilder(builder: (context, c) {
+                final w = c.maxWidth;
+                return SizedBox(
+                  height: 16,
+                  child: Stack(clipBehavior: Clip.none, children: [
+                    Positioned.fill(
+                        child: DecoratedBox(
+                            decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(4)))),
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: mx > 0 ? math.max(3, w * r.$2 / mx) : 0,
+                      child: DecoratedBox(
+                          decoration: BoxDecoration(color: TG.rt, borderRadius: BorderRadius.circular(4))),
+                    ),
+                    if (mark != null && mx > 0)
+                      Positioned(
+                        left: (w * mark / mx - 1).clamp(0.0, w - 2),
+                        top: -3,
+                        bottom: -3,
+                        width: 2,
+                        child: ColoredBox(color: TG.mu),
+                      ),
+                  ]),
+                );
+              }),
+            ),
+            SizedBox(
+                width: 78,
+                child: Text(Budget.rupees(r.$2),
+                    textAlign: TextAlign.right, style: const TextStyle(fontWeight: FontWeight.w700))),
+          ]),
+        ),
+      gap(14),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sm = Spend.sums(t);
+    final ppl = Spend.people(t);
+    final n = math.max(1, ppl.length);
+    final share = sm.total / n;
+    // people, most spent first
+    final who = [for (final p in {...ppl, ...sm.byWho.keys}) (p, sm.byWho[p] ?? 0.0)]..sort((a, b) => b.$2.compareTo(a.$2));
+    String tag(int i) {
+      if (who.length < 2) return '';
+      if (i == 0) return 'spent most';
+      if (i == who.length - 1) return 'spent least';
+      return '';
+    }
+
+    // kinds: food as one bar (its meals written under it)
+    final food = Spend.food.fold<double>(0, (a, c) => a + (sm.byCat[c] ?? 0));
+    final kinds = <(String, double, String)>[
+      for (final c in Spend.cats)
+        if (!Spend.food.contains(c.id) && (sm.byCat[c.id] ?? 0) > 0) ('${c.emoji} ${c.label}', sm.byCat[c.id]!, ''),
+      if (food > 0)
+        ('🍴 Food', food,
+            [for (final c in Spend.cats) if (Spend.food.contains(c.id) && (sm.byCat[c.id] ?? 0) > 0) c.label].join(' · ')),
+    ]..sort((a, b) => b.$2.compareTo(a.$2));
+    // days
+    final nd = t.nDays;
+    final days = List<double>.filled(nd, 0);
+    for (final e in t.spend) {
+      final d = toI(e['day']).clamp(0, nd - 1);
+      days[d] += toD(e['amt']);
+    }
+    final st = Spend.settle(sm.byWho, ppl);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: TG.card, borderRadius: BorderRadius.circular(14), border: Border.all(color: TG.bd)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Icon(Icons.insights_outlined, color: TG.rt),
+          gap(8),
+          const Expanded(child: Text('Trip spending summary', style: TextStyle(fontSize: TS.l, fontWeight: FontWeight.w800))),
+        ]),
+        gap(8),
+        Row(children: [
+          Expanded(child: _stat('Total spent', Budget.rupees(sm.total))),
+          gap(8),
+          Expanded(child: _stat(n > 1 ? 'Each pays' : 'Per day', Budget.rupees(n > 1 ? share : sm.total / math.max(1, nd)))),
+          gap(8),
+          Expanded(child: _stat('Payments', '${t.spend.length}')),
+        ]),
+        gap(14),
+        if (who.length > 1)
+          _bars('Who spent more, who spent less',
+              [for (var i = 0; i < who.length; i++) (who[i].$1 == 'Me' ? 'You' : who[i].$1, who[i].$2, tag(i))],
+              mark: share, markLabel: ' each'),
+        _bars('Spent on', kinds),
+        if (nd > 1) _bars('By day', [for (var d = 0; d < nd; d++) ('Day ${d + 1}', days[d], '')]),
+        if (n > 1) ...[
+          const Text('Settle up (split equally)', style: TextStyle(fontWeight: FontWeight.w700)),
+          gap(4),
+          if (st.isEmpty) mu('Everyone has paid their share 👍'),
+          for (final x in st)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Text('${x.$1 == 'Me' ? 'You pay' : '${x.$1} pays'} ${x.$2 == 'Me' ? 'you' : x.$2}: ${Budget.rupees(x.$3)}',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+            ),
+        ],
+      ]),
+    );
+  }
+
+  Widget _stat(String l, String v) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+        decoration: BoxDecoration(color: TG.soft, borderRadius: BorderRadius.circular(10)),
+        child: Column(children: [
+          Text(v, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: TS.l, fontWeight: FontWeight.w800)),
+          mu(l, size: 11.5),
+        ]),
+      );
+}
+

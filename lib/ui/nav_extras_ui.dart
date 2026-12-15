@@ -21,7 +21,7 @@ void openReportHazard(BuildContext context) {
     a.toast('Waiting for your location…');
     return;
   }
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     builder: (c) => SafeArea(
@@ -71,7 +71,7 @@ void openHazardVote(BuildContext context, String id) {
   final h = Hazards.i.list.where((x) => x.id == id).firstOrNull;
   if (h == null) return;
   final k = Hazards.kinds[h.type] ?? Hazards.kinds['other']!;
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     builder: (c) => SafeArea(
@@ -115,7 +115,7 @@ final _evName = RegExp(r'charging station|ev charg|ev station|tata power ez|stat
 
 /// ⛽ Fuel stops ahead on the road you are following (or the trip's route): within 2 km of the line.
 void openFuelStops(BuildContext context) {
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
     context: context,
     isScrollControlled: true,
     backgroundColor: TG.card,
@@ -253,7 +253,7 @@ class _FuelSheetState extends State<_FuelSheet> {
 
 // ---------------------------------------------------------------- voice & navigation settings
 void openNavSettings(BuildContext context) {
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
     context: context,
     backgroundColor: TG.card,
     isScrollControlled: true,
@@ -321,7 +321,7 @@ void openLiveShare(BuildContext context) {
     app.toast('Sign in with Google to share your live trip.', ms: 5000);
     return;
   }
-  showModalBottomSheet(useSafeArea: true, context: context, backgroundColor: TG.card, isScrollControlled: true, builder: (_) => const _LiveSheet());
+  showAppSheet(useSafeArea: true, context: context, backgroundColor: TG.card, isScrollControlled: true, builder: (_) => const _LiveSheet());
 }
 
 class _LiveSheet extends StatefulWidget {

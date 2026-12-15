@@ -16,7 +16,7 @@ import 'trip_tab.dart';
 /// Settings: account, appearance, navigation, offline maps, contributing and help — everything that used to
 /// sit in the map's "⋯" options, the theme switches and the profile cards at the top of each tab.
 void openSettings(BuildContext context) {
-  showModalBottomSheet(
+  showAppSheet(
       useSafeArea: true,
       context: context,
       isScrollControlled: true,

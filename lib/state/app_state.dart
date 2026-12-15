@@ -319,6 +319,39 @@ abstract class AppBase extends ChangeNotifier {
   void busyOff() {
     busyN = math.max(0, busyN - 1);
     notifyListeners();
+    // the road changed and all its work is done (allow a moment: the next step may start right after)
+    if (busyN == 0 && reroute.isNotEmpty) {
+      Future.delayed(const Duration(milliseconds: 350), () {
+        if (busyN == 0 && reroute.isNotEmpty && nowMs() - _rerouteT > 600) {
+          reroute = '';
+          notifyListeners();
+        }
+      });
+    }
+  }
+
+  /// "Rerouting…" in the middle of the map while another road to the destination, and the trip's places on it,
+  /// are worked out (instead of the thin bar at the top). [reroute] is the line under the title.
+  String reroute = '';
+  int _rerouteT = 0;
+
+  void _rerouting(String why) {
+    reroute = why;
+    final t = _rerouteT = nowMs();
+    notifyListeners();
+    // nothing to wait for: hide it after a short moment; never stay longer than 25 s
+    Future.delayed(const Duration(milliseconds: 1200), () {
+      if (_rerouteT == t && busyN == 0 && reroute.isNotEmpty) {
+        reroute = '';
+        notifyListeners();
+      }
+    });
+    Future.delayed(const Duration(seconds: 25), () {
+      if (_rerouteT == t && reroute.isNotEmpty) {
+        reroute = '';
+        notifyListeners();
+      }
+    });
   }
 
   // ================= visited =================
@@ -1518,6 +1551,8 @@ abstract class AppBase extends ChangeNotifier {
     dest!.route = TripRoute.make(alts, k);
     route = dest!.route;
     saveTrip(dest!);
+    _rerouting(route!.via.isNotEmpty ? 'Taking the road via ${route!.via} and re-planning your places on it'
+        : 'Taking the new road and re-planning your places on it');
     // the entry point, the "on the way" places and the ranking all depend on which road you take
     routeChanged();
     toast('Route via ${route!.via.isNotEmpty ? route!.via : 'the selected roads'} · ${fmt(route!.min)}');
@@ -1525,6 +1560,7 @@ abstract class AppBase extends ChangeNotifier {
 
   Future<void> refreshRoutes() async {
     if (dest == null || dest!.from == null) return;
+    _rerouting('Checking live traffic for the best road, then re-planning your places');
     busyOn();
     try {
       final l = await Routing.altRoutes(dest!.from!, Pt(dest!.name, dest!.lat, dest!.lng), dest!.stops);

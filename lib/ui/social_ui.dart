@@ -168,7 +168,7 @@ class _GroupExtrasState extends State<GroupExtras> {
     MapExtras.i.set('meet', [XPt(spot.ll, 'M', '#00897b', label: spot.n)]);
     final link = 'https://www.google.com/maps/search/?api=1&query=${spot.a},${spot.o}';
     if (!context.mounted) return;
-    await showModalBottomSheet(useSafeArea: true,
+    await showAppSheet(useSafeArea: true,
       context: context,
       backgroundColor: TG.card,
       builder: (c2) => SafeArea(
@@ -203,7 +203,7 @@ class _GroupExtrasState extends State<GroupExtras> {
 void openExpenses(BuildContext context) {
   final code = Friends.i.cur;
   if (code.isEmpty) return;
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,

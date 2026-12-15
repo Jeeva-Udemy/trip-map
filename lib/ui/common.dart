@@ -385,6 +385,43 @@ class ModalErr {
   ModalErr(this.text);
 }
 
+/// A bottom panel that keeps clear of the phone's own back / home buttons or gesture bar (whatever the phone
+/// uses — nothing is added when it has none) and of the keyboard. Use it instead of showModalBottomSheet:
+/// Flutter's own one only keeps clear of the top and the sides.
+Future<T?> showAppSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  Color? backgroundColor,
+  bool isScrollControlled = false,
+  bool useSafeArea = true,
+  bool? showDragHandle,
+}) =>
+    showModalBottomSheet<T>(
+      context: context,
+      backgroundColor: backgroundColor,
+      isScrollControlled: isScrollControlled,
+      useSafeArea: useSafeArea,
+      showDragHandle: showDragHandle,
+      builder: (ctx) => _SheetSafe(child: builder(ctx)),
+    );
+
+class _SheetSafe extends StatelessWidget {
+  final Widget child;
+  const _SheetSafe({required this.child});
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    // the system bar at the bottom (buttons or gesture line), and the keyboard when it is open
+    final bottom = mq.viewInsets.bottom > 0 ? mq.viewInsets.bottom : mq.viewPadding.bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottom),
+      // what is inside already sits above the bar: don't let it add the same space again
+      child: MediaQuery.removePadding(context: context, removeBottom: true, child: MediaQuery.removeViewInsets(
+          context: context, removeBottom: true, child: child)),
+    );
+  }
+}
+
 /// A dialog with an optional body; the action shows a spinner while it runs and can return an error text.
 Future<bool> uiModal(
   BuildContext context, {

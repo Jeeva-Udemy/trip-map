@@ -169,7 +169,7 @@ class HistoryTab extends StatelessWidget {
 
 /// Normal video or 3D street-view video? (same sign-in / free video / subscription rules for both)
 Future<void> _video(BuildContext context, Trip t) async {
-  final which = await showModalBottomSheet<String>(
+  final which = await showAppSheet<String>(
     useSafeArea: true,
     context: context,
     builder: (c) => Padding(

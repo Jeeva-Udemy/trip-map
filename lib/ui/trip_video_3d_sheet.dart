@@ -77,7 +77,7 @@ Future<void> openTripVideo3D(BuildContext context) async {
     if (back == null || !context.mounted) return;
   }
   final t = videoTrip(app, back: back) ?? out;
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,

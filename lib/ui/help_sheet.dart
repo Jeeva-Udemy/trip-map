@@ -66,7 +66,7 @@ String devInfoSafe() {
 }
 
 void openHelp(BuildContext context, [String? type]) {
-  showModalBottomSheet(useSafeArea: true,
+  showAppSheet(useSafeArea: true,
       context: context,
       isScrollControlled: true,
       backgroundColor: TG.card,

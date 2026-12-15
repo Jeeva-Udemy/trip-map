@@ -222,7 +222,8 @@ class _SuggestPageState extends State<SuggestPage> {
     final guest = !Auth.signedIn;
     return Scaffold(
       appBar: AppBar(title: const Text('Suggest a tourist place'), backgroundColor: TG.bg),
-      body: ListView(padding: const EdgeInsets.all(14), children: [
+      // keeps the last fields above the phone's back / home buttons
+      body: ListView(padding: EdgeInsets.fromLTRB(14, 14, 14, 14 + MediaQuery.of(context).viewPadding.bottom), children: [
         TgCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             mu('Location'),
