@@ -300,7 +300,7 @@ class _MapTabState extends State<MapTab> {
                     ),
                   ),
                 ],
-                if (a.busyN > 0 && a.reroute.isEmpty)
+                if (a.busyN > 0 && a.rerouteMsg.isEmpty)
                   Positioned(
                       key: const ValueKey('busy'),
                       left: 0,
@@ -311,10 +311,10 @@ class _MapTabState extends State<MapTab> {
                 Positioned.fill(
                     key: const ValueKey('reroute'),
                     child: IgnorePointer(
-                      ignoring: a.reroute.isEmpty,
+                      ignoring: a.rerouteMsg.isEmpty,
                       child: AnimatedSwitcher(
                           duration: const Duration(milliseconds: 220),
-                          child: a.reroute.isEmpty ? const SizedBox.shrink() : RerouteCard(a.reroute)),
+                          child: a.rerouteMsg.isEmpty ? const SizedBox.shrink() : RerouteCard(a.rerouteMsg)),
                     )),
               ]));
         },

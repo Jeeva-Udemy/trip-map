@@ -320,10 +320,10 @@ abstract class AppBase extends ChangeNotifier {
     busyN = math.max(0, busyN - 1);
     notifyListeners();
     // the road changed and all its work is done (allow a moment: the next step may start right after)
-    if (busyN == 0 && reroute.isNotEmpty) {
+    if (busyN == 0 && rerouteMsg.isNotEmpty) {
       Future.delayed(const Duration(milliseconds: 350), () {
-        if (busyN == 0 && reroute.isNotEmpty && nowMs() - _rerouteT > 600) {
-          reroute = '';
+        if (busyN == 0 && rerouteMsg.isNotEmpty && nowMs() - _rerouteT > 600) {
+          rerouteMsg = '';
           notifyListeners();
         }
       });
@@ -331,24 +331,24 @@ abstract class AppBase extends ChangeNotifier {
   }
 
   /// "Rerouting…" in the middle of the map while another road to the destination, and the trip's places on it,
-  /// are worked out (instead of the thin bar at the top). [reroute] is the line under the title.
-  String reroute = '';
+  /// are worked out (instead of the thin bar at the top). [rerouteMsg] is the line under the title.
+  String rerouteMsg = '';
   int _rerouteT = 0;
 
   void _rerouting(String why) {
-    reroute = why;
+    rerouteMsg = why;
     final t = _rerouteT = nowMs();
     notifyListeners();
     // nothing to wait for: hide it after a short moment; never stay longer than 25 s
     Future.delayed(const Duration(milliseconds: 1200), () {
-      if (_rerouteT == t && busyN == 0 && reroute.isNotEmpty) {
-        reroute = '';
+      if (_rerouteT == t && busyN == 0 && rerouteMsg.isNotEmpty) {
+        rerouteMsg = '';
         notifyListeners();
       }
     });
     Future.delayed(const Duration(seconds: 25), () {
-      if (_rerouteT == t && reroute.isNotEmpty) {
-        reroute = '';
+      if (_rerouteT == t && rerouteMsg.isNotEmpty) {
+        rerouteMsg = '';
         notifyListeners();
       }
     });
