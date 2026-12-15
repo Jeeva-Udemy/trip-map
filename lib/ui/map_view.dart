@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 import '../core/config.dart';
@@ -32,7 +33,7 @@ class TgMap extends StatefulWidget {
   State<TgMap> createState() => TgMapState();
 }
 
-class TgMapState extends State<TgMap> {
+class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   MapLibreMapController? c;
   bool ready = false;
   String styleKey = '';
@@ -80,7 +81,91 @@ class TgMapState extends State<TgMap> {
     Net.ttChanged.removeListener(_restyle);
     Net.onlineChanges.removeListener(_restyle);
     _deb?.cancel();
+    _tk.dispose();
     super.dispose();
+  }
+
+  // ---------------- smooth vehicle + camera while navigating (like Google Maps) ----------------
+  // The GPS gives a fix about once a second. Instead of jumping there, the vehicle glides from where it is
+  // drawn to the new fix over the time until the next one (and turns the short way round), at screen speed;
+  // the camera moves with it in the same frame, so the vehicle stays still on screen and the map flows under it.
+  late final Ticker _tk = createTicker(_tick);
+  ({double a, double o, double h})? _pFrom, _pTo, _pNow;
+  String _ic = 'nav-car';
+  int _t0 = 0, _lastFix = 0, _lastPush = 0;
+  double _dur = 1000;
+  bool _pushing = false;
+  // following camera: zoom / tilt we glide towards, and where they are now
+  bool _fol = false;
+  double? _fz, _ft, _cz, _ct;
+  int _holdUntil = 0;
+
+  static double _lerpH(double a, double b, double f) {
+    final d = ((b - a + 540) % 360) - 180; // the short way round
+    return (a + d * f + 360) % 360;
+  }
+
+  /// A new fix for the vehicle while navigating.
+  void _animTo(double a, double o, double h, String ic) {
+    final t = _pTo;
+    if (t != null && t.a == a && t.o == o && t.h == h && ic == _ic) return; // nothing new
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _ic = ic;
+    final cur = _pNow;
+    // first fix, or a jump (re-route, GPS back after a tunnel): go straight there
+    if (cur == null || hav(cur.a, cur.o, a, o) * 1000 > 250) {
+      _pFrom = _pTo = _pNow = (a: a, o: o, h: h);
+      _dur = 1;
+    } else {
+      _pFrom = cur;
+      _pTo = (a: a, o: o, h: h);
+      // glide over about the time between fixes (a little longer, so it never stops and starts)
+      _dur = ((now - _lastFix) * 1.1).clamp(300, 1800).toDouble();
+    }
+    _lastFix = now;
+    _t0 = now;
+    if (!_tk.isActive) _tk.start();
+  }
+
+  void _stopAnim() {
+    if (_tk.isActive) _tk.stop();
+    _pFrom = _pTo = _pNow = null;
+    _fol = false;
+    _sent.remove('me'); // the normal drawing takes the vehicle back
+  }
+
+  void _tick(Duration _) {
+    final m = c, to = _pTo, from = _pFrom;
+    if (m == null || !ready || to == null || from == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_pushing || now - _lastPush < 30) return; // ~30 frames a second is smooth and light on the phone
+    final f = ((now - _t0) / _dur).clamp(0.0, 1.0);
+    final pose = (a: from.a + (to.a - from.a) * f, o: from.o + (to.o - from.o) * f, h: _lerpH(from.h, to.h, f));
+    _pNow = pose;
+    final follow = _fol && app.trk.follow && now >= _holdUntil;
+    if (follow) {
+      _cz = _cz == null || _fz == null ? _fz : _cz! + (_fz! - _cz!) * .08; // zoom / tilt ease in, never jump
+      _ct = _ct == null || _ft == null ? _ft : _ct! + (_ft! - _ct!) * .08;
+    }
+    final settled = f >= 1 && (!follow || ((_fz ?? 0) - (_cz ?? 0)).abs() < .01 && ((_ft ?? 0) - (_ct ?? 0)).abs() < .1);
+    _lastPush = now;
+    _pushing = true;
+    final fc = {
+      'type': 'FeatureCollection',
+      'features': [
+        _pt(LL(pose.a, pose.o), {'h': pose.h, 'ic': _ic})
+      ]
+    };
+    Future.wait([
+      m.setGeoJsonSource('me', fc),
+      if (follow)
+        m.moveCamera(CameraUpdate.newCameraPosition(CameraPosition(
+            target: LatLng(pose.a, pose.o),
+            zoom: _cz ?? m.cameraPosition?.zoom ?? 16,
+            bearing: pose.h,
+            tilt: _ct ?? 55))),
+    ]).catchError((_) => <Object?>[]).whenComplete(() => _pushing = false);
+    if (settled) _tk.stop();
   }
 
   /// Map type / provider / traffic / theme changed → new style.
@@ -151,12 +236,20 @@ class TgMapState extends State<TgMap> {
       await m.addGeoJsonSource('cone', empty);
       await m.addGeoJsonSource('me', empty);
       await m.addFillLayer('cone', 'cone', const FillLayerProperties(fillColor: _rt, fillOpacity: .35));
+      // widths grow with zoom like the roads do, so the route covers its road (like Google Maps)
+      List<dynamic> zw(num add) => [
+            'interpolate', ['exponential', 1.5], ['zoom'],
+            8, ['+', ['*', ['get', 'w'], .7], add * .6],
+            13, ['+', ['get', 'w'], add],
+            16, ['+', ['*', ['get', 'w'], 1.7], add * 1.3],
+            18, ['+', ['*', ['get', 'w'], 2.8], add * 1.6],
+          ];
       await m.addLineLayer(
           'lines',
           'l-casing',
           LineLayerProperties(
-              lineColor: '#ffffff',
-              lineWidth: ['+', ['get', 'w'], 4],
+              lineColor: ['coalesce', ['get', 'cc'], '#ffffff'],
+              lineWidth: zw(4),
               lineOpacity: ['*', ['get', 'op'], .9],
               lineJoin: 'round',
               lineCap: 'round',
@@ -167,7 +260,7 @@ class TgMapState extends State<TgMap> {
           'l-solid',
           LineLayerProperties(
               lineColor: ['get', 'c'],
-              lineWidth: ['get', 'w'],
+              lineWidth: zw(0),
               lineOpacity: ['get', 'op'],
               lineJoin: 'round',
               lineCap: 'round',
@@ -259,7 +352,8 @@ class TgMapState extends State<TgMap> {
               ],
               iconRotate: ['get', 'h'],
               iconRotationAlignment: 'map',
-              iconPitchAlignment: 'map',
+              // faces the screen on the tilted map (not squashed flat), turning with the road
+              iconPitchAlignment: 'viewport',
               iconAllowOverlap: true,
               iconIgnorePlacement: true));
       ready = true;
@@ -647,14 +741,14 @@ class TgMapState extends State<TgMap> {
 
   // ---------------- what to draw (port of the web app's draw()) ----------------
   Map<String, dynamic> _line(List<LL> pts, String c, double w, double op,
-          {bool dash = false, bool cas = false, int z = 0, String kind = '', int k = -1}) =>
+          {bool dash = false, bool cas = false, int z = 0, String kind = '', int k = -1, String? cc}) =>
       {
         'type': 'Feature',
         'geometry': {
           'type': 'LineString',
           'coordinates': pts.map((p) => [p.o, p.a]).toList()
         },
-        'properties': {'c': c, 'w': w, 'op': op, 'dash': dash ? 1 : 0, 'cas': cas ? 1 : 0, 'z': z, 'kind': kind, 'k': k}
+        'properties': {'c': c, 'w': w, 'op': op, 'dash': dash ? 1 : 0, 'cas': cas ? 1 : 0, 'z': z, 'kind': kind, 'k': k, if (cc != null) 'cc': cc}
       };
 
   Map<String, dynamic> _pt(LL p, Map<String, dynamic> props) => {
@@ -691,7 +785,8 @@ class TgMapState extends State<TgMap> {
             lines.add(_line(al[k].pts, '#8ab4f8', 5, dim ? .25 : .95, cas: !dim, z: 1, kind: 'alt', k: k));
           }
         }
-        lines.add(_line(r.pts, _rt, al != null ? 5 : 4, dim ? .3 : (al != null ? .95 : .6), cas: al != null && !dim, z: 2));
+        lines.add(_line(r.pts, nav ? '#4285f4' : _rt, nav ? 6 : (al != null ? 5 : 4), dim ? .3 : (nav || al != null ? .95 : .6),
+            cas: (nav || al != null) && !dim, z: 2, cc: nav ? '#1a4fa0' : null));
         if (!dim) {
           for (final t in r.traffic) {
             final i1 = math.min(t.i1 + 1, r.pts.length);
@@ -757,12 +852,15 @@ class TgMapState extends State<TgMap> {
         lines.add(_line(g.pts, g.c, g.dash ? 3.5 : 6, 1, dash: g.dash, cas: !g.dash, z: 6));
       }
       if (a.trk.on && a.trk.rr != null) {
-        lines.add(_line(a.trk.rr!.p.pts, _rt, nav ? 7 : 5, 1, cas: true, z: 7));
+        lines.add(_line(a.trk.rr!.p.pts, nav ? '#4285f4' : _rt, nav ? 6 : 5, 1, cas: true, z: 7, cc: nav ? '#1a4fa0' : null));
       }
       // the road already driven: grey, drawn over the blue (like Google Maps)
       if (navLeg != null) {
         final done = _travelled(navLeg, a.trk.navS);
-        if (done.length > 1) lines.add(_line(done, MapStyle.darkBase(TG.light) ? '#5f6b7a' : '#9aa0a6', nav ? 7 : 5, .95, z: 8));
+        if (done.length > 1) {
+          lines.add(_line(done, MapStyle.darkBase(TG.light) ? '#5f6b7a' : '#a6adb4', nav ? 6 : 5, 1,
+              cas: nav, z: 8, cc: MapStyle.darkBase(TG.light) ? '#3a4452' : '#7d858d'));
+        }
       }
       if (trip) pts.add(_pt(a.start!.ll, {'r': 8, 'c': '#ffffff', 'sc': _rt, 'sw': 4, 'z': 6}));
       final mk = '#${TG.mk.toARGB32().toRadixString(16).substring(2)}';
@@ -852,8 +950,8 @@ class TgMapState extends State<TgMap> {
       }
       if (g.h != null) _lastH = g.h!;
       if (nav) {
-        // navigating: your vehicle, pointing the way you go
-        me.add(_pt(LL(g.a, g.o), {'h': g.h ?? _lastH, 'ic': a.navIcon()}));
+        // navigating: your vehicle, pointing the way you go — glided there smoothly by the animator
+        _animTo(g.a, g.o, g.h ?? _lastH, a.navIcon());
       } else if (g.h != null) {
         // direction known (you have moved a little): arrow pointing that way
         me.add(_pt(LL(g.a, g.o), {'h': g.h, 'ic': 'nav-arrow'}));
@@ -863,7 +961,8 @@ class TgMapState extends State<TgMap> {
     }
     // Only send what changed: typing in the search box (and other UI updates) notifies the app on every
     // key press, and re-sending unchanged lines / markers made the map flicker.
-    final src = {'lines': lines, 'pts': pts, 'bub': bub, 'cone': cone, 'me': me};
+    if (!nav && _pTo != null) _stopAnim();
+    final src = {'lines': lines, 'pts': pts, 'bub': bub, 'cone': cone, if (!nav || _pTo == null) 'me': me};
     for (final e in src.entries) {
       final fc = {'type': 'FeatureCollection', 'features': e.value};
       final sig = deepHash(fc); // a number per source, not the whole GeoJSON text kept in memory
@@ -928,6 +1027,31 @@ class TgMapState extends State<TgMap> {
     final r = app.camReq.value;
     final m = c;
     if (r == null || m == null) return;
+    if (r.follow && r.center != null && app.navOn && app.trk.on) {
+      // navigating: the animator moves the camera with the vehicle every frame
+      final cp = m.cameraPosition;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _fz = r.zoom ?? _fz ?? cp?.zoom ?? 16;
+      _ft = r.tilt ?? 55;
+      final far = !_fol || cp == null || hav(cp.target.latitude, cp.target.longitude, r.center!.a, r.center!.o) > .3 ||
+          (cp.zoom - _fz!).abs() > 2;
+      if (far) {
+        // coming from somewhere else (start, re-centre): one smooth flight there, then follow frame by frame
+        _cz = _fz;
+        _ct = _ft;
+        _holdUntil = now + 750;
+        m.animateCamera(
+            CameraUpdate.newCameraPosition(
+                CameraPosition(target: LatLng(r.center!.a, r.center!.o), zoom: _fz!, bearing: r.bearing ?? cp?.bearing ?? 0, tilt: _ft!)),
+            duration: const Duration(milliseconds: 700));
+      }
+      _cz ??= cp?.zoom ?? _fz;
+      _ct ??= cp?.tilt ?? _ft;
+      _fol = true;
+      if (!_tk.isActive && _pTo != null) _tk.start();
+      return;
+    }
+    _fol = false;
     if (r.fit != null && r.fit!.isNotEmpty) {
       final p = r.fit!;
       var a0 = 90.0, a1 = -90.0, o0 = 180.0, o1 = -180.0;

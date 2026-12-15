@@ -105,7 +105,7 @@ mixin NavM on AppBase, TripsM {
     _prepOffline();
     barMinReq.value = true;
     final d = trk.disp ?? trk.pos;
-    if (d != null) cam(CamReq(center: LL(d.a, d.o), zoom: navZoom(), tilt: 55, bearing: d.h));
+    if (d != null) cam(CamReq(center: LL(d.a, d.o), zoom: navZoom(), tilt: 55, bearing: d.h, follow: true));
     notifyListeners();
   }
 
@@ -168,7 +168,7 @@ mixin NavM on AppBase, TripsM {
       final navigating = navOn || (trk.banner1.isNotEmpty && navTarget() != null);
       if (navigating) {
         trk.rotated = d.h != null;
-        cam(CamReq(center: LL(d.a, d.o), zoom: navZoom(), bearing: d.h ?? 0, tilt: d.h != null ? 55 : 0));
+        cam(CamReq(center: LL(d.a, d.o), zoom: navZoom(), bearing: d.h ?? 0, tilt: d.h != null ? 55 : 0, follow: navOn));
       } else {
         cam(CamReq(center: LL(d.a, d.o), zoom: math.max(16.0, camZoom)));
       }
@@ -375,6 +375,34 @@ mixin NavM on AppBase, TripsM {
     }
   }
 
+  /// Direction of the road at [s] metres along [p] (looking ~15 m ahead, so a bend turns the vehicle as it
+  /// enters it, like Google Maps).
+  double? _roadHeading(Leg p, double s) {
+    prep(p);
+    final c = p.cum!;
+    if (p.pts.length < 2 || p.len <= 0) return null;
+    LL at(double x) {
+      x = x.clamp(0.0, p.len).toDouble();
+      var lo = 1, hi = c.length - 1;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (c[mid] < x) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      final seg = c[lo] - c[lo - 1];
+      final t = seg > 0 ? (x - c[lo - 1]) / seg : 0.0;
+      final a0 = p.pts[lo - 1], b0 = p.pts[lo];
+      return LL(a0.a + (b0.a - a0.a) * t, a0.o + (b0.o - a0.o) * t);
+    }
+
+    final a0 = at(s - 3), b0 = at(s + 15);
+    if (havLL(a0, b0) * 1000 < 2) return null;
+    return bearing(a0, b0);
+  }
+
   void prep(Leg p) {
     if (p.cum != null && p.cum!.length == p.pts.length) return;
     final c = <double>[0];
@@ -554,7 +582,8 @@ mixin NavM on AppBase, TripsM {
       trk
         ..navLeg = p
         ..navS = r.s;
-      if (r.d < 30) trk.disp = (a: r.a, o: r.o, acc: pos.acc, h: pos.h);
+      // on the road: drawn on it, pointing along it (turns follow the road's own bends, not GPS noise)
+      if (r.d < 30) trk.disp = (a: r.a, o: r.o, acc: pos.acc, h: _roadHeading(p, r.s) ?? pos.h);
       final rem = math.max(0.0, p.len - r.s);
       var sum = 0.0;
       final ds = <double>[];
@@ -713,7 +742,7 @@ mixin NavM on AppBase, TripsM {
         // like Google Maps: close in town, a little further out at highway speed
         final z = navZoom();
         cam(CamReq(center: LL(d.a, d.o), zoom: (!navOn && _keepZoom) || (navOn && (z - camZoom).abs() < .5 && camZoom >= 12) ? null : z,
-            bearing: d.h, tilt: 55));
+            bearing: d.h, tilt: 55, follow: navOn));
       } else {
         if (trk.rotated && !navigating) {
           trk.rotated = false;

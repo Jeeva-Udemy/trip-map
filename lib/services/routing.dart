@@ -230,10 +230,122 @@ class Routing {
   static Future<List<Leg>> legsFor(String m, List<LL> p) async {
     if (Net.ttOn()) {
       try {
-        return await ttRoute(m, p);
+        final ls = await ttRoute(m, p);
+        // a few at a time: the free OSM router is shared
+        for (var i = 0; i < ls.length; i += 3) {
+          await Future.wait(ls.sublist(i, math.min(i + 3, ls.length)).map((l) => snapOsm(l, m: m)));
+        }
+        return ls;
       } catch (_) {}
     }
     return osrmLegs(m, p);
+  }
+
+  // ---------------- TomTom's line put on the map's roads ----------------
+  /// TomTom picks the route (live traffic), but its road line comes from TomTom's own road data, which differs
+  /// from the OpenStreetMap roads drawn on the map: the line ran beside the road or straight across blocks.
+  /// The same route is traced again on OpenStreetMap roads (OSRM, through points along TomTom's line, each with
+  /// the direction you travel there so it keeps to the right carriageway of a divided road) and that line is
+  /// used — only when it really is the same route (same length within 5%, never more than ~250 m apart).
+  /// Times, traffic, speed limits and directions stay TomTom's. On any problem TomTom's line is kept.
+  static Future<void> snapOsm(Leg r, {String m = 'car'}) async {
+    if (r.src != 'tomtom' || r.pts.length < 3 || !Net.online) return;
+    try {
+      final old = r.pts;
+      final oc = _cumM(old);
+      final total = oc.last;
+      if (total < 300) return;
+      // a point every ~800 m (at most ~70), with the direction of travel there
+      final sp = math.max(800.0, total / 70);
+      final idx = <int>[0];
+      var next = sp;
+      for (var i = 1; i < old.length - 1; i++) {
+        if (oc[i] >= next && total - oc[i] > sp * .4) {
+          idx.add(i);
+          next = oc[i] + sp;
+        }
+      }
+      idx.add(old.length - 1);
+      String brg(int i) {
+        final a = old[i == old.length - 1 ? i - 1 : i], b = old[i == old.length - 1 ? i : i + 1];
+        return '${bearing(a, b).round() % 360},60';
+      }
+
+      final coords = idx.map((i) => '${old[i].o.toStringAsFixed(6)},${old[i].a.toStringAsFixed(6)}').join(';');
+      final bearings = idx.map(brg).join(';');
+      final radii = [for (var k = 0; k < idx.length; k++) k == 0 || k == idx.length - 1 ? '80' : '45'].join(';');
+      final hosts = rh[m] ?? rh['car']!;
+      List<LL>? got;
+      for (final base in hosts) {
+        try {
+          final j = asMap(await Net.getJson(
+              '$base/route/v1/driving/$coords?overview=full&geometries=polyline6&steps=false&continue_straight=true'
+              '&bearings=$bearings&radiuses=$radii${_osrmExclude(m)}',
+              ms: 9000));
+          final rs = asList(j['routes']);
+          if (rs.isEmpty) continue;
+          got = _poly6(toS(asMap(rs.first)['geometry']));
+          break;
+        } catch (_) {}
+      }
+      if (got == null || got.length < 2) return;
+      final nw = got;
+      final nc = _cumM(nw);
+      final nl = nc.last;
+      if ((nl - total).abs() > total * .05 + 150) return; // a different way round
+      // the same route all along: compare points at the same share of the way
+      var far = 0;
+      for (var f = 0.0; f <= 1.0001; f += .02) {
+        if (havLL(_atFrac(old, oc, f), _atFrac(nw, nc, f)) * 1000 > 250) far++;
+      }
+      if (far > 2) return;
+      // indexes into the old line (speed limits, traffic) → the same place on the new line
+      int map(int i) {
+        if (i <= 0) return 0;
+        if (i >= old.length - 1) return nw.length - 1;
+        final want = oc[i] / total * nl;
+        var lo = 0, hi = nc.length - 1;
+        while (lo < hi) {
+          final mid = (lo + hi) >> 1;
+          if (nc[mid] < want) {
+            lo = mid + 1;
+          } else {
+            hi = mid;
+          }
+        }
+        return lo;
+      }
+
+      r.sl = [for (final x in r.sl) [map(x[0]), x[1]]];
+      if (r is RouteAlt) {
+        r.traffic = [for (final t in r.traffic) Tr(map(t.i0), math.max(map(t.i0), map(t.i1)), t.m)];
+      }
+      r.pts = nw;
+      r.cum = null; // measured again for navigation
+      r.len = 0;
+    } catch (_) {}
+  }
+
+  /// Metres along a line at each point.
+  static List<double> _cumM(List<LL> p) {
+    final c = List<double>.filled(p.length, 0);
+    for (var i = 1; i < p.length; i++) {
+      c[i] = c[i - 1] + havLL(p[i - 1], p[i]) * 1000;
+    }
+    return c;
+  }
+
+  /// The point [f] of the way along a line (0 = start, 1 = end).
+  static LL _atFrac(List<LL> p, List<double> c, double f) {
+    final s = c.last * f.clamp(0.0, 1.0);
+    for (var i = 1; i < p.length; i++) {
+      if (c[i] >= s) {
+        final seg = c[i] - c[i - 1];
+        final t = seg > 0 ? (s - c[i - 1]) / seg : 0.0;
+        return LL(p[i - 1].a + (p[i].a - p[i - 1].a) * t, p[i - 1].o + (p[i].o - p[i - 1].o) * t);
+      }
+    }
+    return p.last;
   }
 
   static final Map<String, Leg> _lc = {};
@@ -601,7 +713,10 @@ class Routing {
       Future<List<RouteAlt>> prim() async {
         if (Net.ttOn()) {
           try {
-            return await ttAlts(a, b, tm, via);
+            final r = await ttAlts(a, b, tm, via);
+            // put TomTom's lines on the map's roads (all at once: a second or so)
+            await Future.wait(r.map((x) => snapOsm(x, m: tm == 'motorcycle' ? 'moto' : 'car')));
+            return r;
           } catch (_) {}
         }
         if (_osrmCantAvoid) return <RouteAlt>[]; // OSRM can't leave out two kinds of road: Valhalla does it

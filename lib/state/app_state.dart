@@ -105,7 +105,10 @@ class CamReq {
   final List<LL>? fit;
   /// map rotation (degrees, 0 = north up) and tilt — used while navigating, like Google Maps
   final double? bearing, tilt;
-  CamReq({this.center, this.zoom, this.fit, this.bearing, this.tilt});
+
+  /// Navigating: the map glides with your vehicle frame by frame (instead of one jump per GPS fix).
+  final bool follow;
+  CamReq({this.center, this.zoom, this.fit, this.bearing, this.tilt, this.follow = false});
 }
 
 class Pin {
@@ -662,7 +665,8 @@ abstract class AppBase extends ChangeNotifier {
   void _fetchMatrix() {
     final st = start;
     if (st == null || dest == null) return;
-    final P = [st, ...active()];
+    final org = _origin();
+    final P = [st, ...active(), if (org != null) org];
     if (P.length < 3 || P.length > 90) return;
     final key = P.map(_ck).join(';');
     if (key == rkKey) return;
@@ -899,6 +903,11 @@ abstract class AppBase extends ChangeNotifier {
       return;
     }
     final a = active(), nd = nDays();
+    final org = _origin();
+    if (org != null && a.isNotEmpty) {
+      _computeFrom(org, a, nd);
+      return;
+    }
     final ow = onTheWay(a);
     if (ow.leave != null) tourFrom = Place(n: 'On the way', a: ow.leave!.a, o: ow.leave!.o);
     final lastWay = ow.way.isNotEmpty ? ow.way.last.p : start!;
@@ -951,6 +960,120 @@ abstract class AppBase extends ChangeNotifier {
       for (final o in r) {
         o.day = d;
         out.add(o);
+      }
+      if (r.isNotEmpty) cur = r.last.p;
+    }
+    order = out;
+  }
+
+  /// Where you really set off from (your home / "My location" when you planned), when it is far from the
+  /// destination (over 3 km). Null when you plan from the destination itself.
+  Place? _origin() {
+    final f = dest?.from, st = start;
+    if (f == null || st == null || !isFin(f.lat) || !isFin(f.lng)) return null;
+    if (hav(f.lat, f.lng, st.a, st.o) < 3) return null;
+    return Place(n: 'Start', a: f.lat, o: f.lng);
+  }
+
+  /// Where the road to the destination passes closest to [p], when that is well before the destination's entry
+  /// point (more than 1 km before it): the point where you would leave the road for [p]. Null otherwise.
+  LL? _leaveFor(Place p) {
+    final r = route, st = start;
+    if (r == null || st == null || r.pts.length < 2) return null;
+    final pts = r.pts;
+    var ei = pts.length - 1, be = 1e9;
+    for (var i = 0; i < pts.length; i++) {
+      final x = hav(pts[i].a, pts[i].o, st.a, st.o);
+      if (x < be) {
+        be = x;
+        ei = i;
+      }
+    }
+    if (ei < 1) return null;
+    final k = math.cos(p.a * math.pi / 180) * 111.32;
+    const kk = 110.54;
+    var bd = 1e9, bat = 0.0, run = 0.0, total = 0.0;
+    LL bon = pts.first;
+    for (var j = 0; j < ei; j++) {
+      final aa = pts[j], bb = pts[j + 1];
+      final seg = hav(aa.a, aa.o, bb.a, bb.o);
+      final ax = (aa.o - p.o) * k, ay = (aa.a - p.a) * kk, dx = (bb.o - aa.o) * k, dy = (bb.a - aa.a) * kk;
+      final l2 = dx * dx + dy * dy;
+      final t = l2 > 0 ? (-(ax * dx + ay * dy) / l2).clamp(0.0, 1.0).toDouble() : 0.0;
+      final px = ax + t * dx, py = ay + t * dy;
+      final dd = math.sqrt(px * px + py * py);
+      if (dd < bd) {
+        bd = dd;
+        bat = run + t * seg;
+        bon = LL(aa.a + t * (bb.a - aa.a), aa.o + t * (bb.o - aa.o));
+      }
+      run += seg;
+    }
+    total = run;
+    // closer to that road than to the destination, and well before the entry point
+    if (total - bat <= 1.0 || bd >= hav(p.a, p.o, st.a, st.o)) return null;
+    return bon;
+  }
+
+  /// Visiting order when you come from far away (home → hill station): the shortest way from where you set off
+  /// through all the places — so the places you pass on the way (or near it) come first, in the order you
+  /// reach them, and the ones around the destination after. Used on every trip, not only one road.
+  void _computeFrom(Place org, List<Place> a, int nd) {
+    var res = _todOrder(rankFromEntry(a, org), org);
+    // on-the-way places at the start of the order: day 1, and the tour line leaves the road for the first one
+    final wayKeys = <String>{};
+    LL? leave;
+    for (final o in res) {
+      final l = _leaveFor(o.p);
+      if (l == null) break;
+      leave ??= l;
+      wayKeys.add(o.p.key);
+    }
+    if (leave != null) tourFrom = Place(n: 'On the way', a: leave.a, o: leave.o);
+    // legs are measured from where the tour line starts (not from home)
+    Ord again(Ord o, Place from, int day) => Ord(o.p, hav(from.a, from.o, o.p.a, o.p.o), day);
+    if (nd < 2) {
+      final out = <Ord>[];
+      Place cur = tour0;
+      for (final o in res) {
+        out.add(again(o, cur, 0));
+        cur = o.p;
+      }
+      order = out;
+      return;
+    }
+    res = [for (var i = 0; i < res.length; i++) again(res[i], i == 0 ? tour0 : res[i - 1].p, 0)];
+    final auto = partition(res.map((o) => dwell(o.p) + o.leg * 1.4 / 30 * 60).toList(), nd);
+    final man = dest!.days;
+    final g = List.generate(nd, (_) => <Place>[]);
+    for (var i = 0; i < res.length; i++) {
+      final m = man[res[i].p.key];
+      g[(m != null && m < nd) ? m : (wayKeys.contains(res[i].p.key) ? 0 : auto[i])].add(res[i].p);
+    }
+    final f0 = parseYmd(dest!.dFrom);
+    if (f0 != null) {
+      for (var d = 0; d < nd; d++) {
+        for (final p in [...g[d]]) {
+          if (man[p.key] != null || wayKeys.contains(p.key)) continue;
+          final h = OpeningHours.i.of(p);
+          if (h == null || !h.closedOn(f0.add(Duration(days: d)))) continue;
+          for (var k = 1; k < nd; k++) {
+            final c = [d - k, d + k].where((x) => x >= 0 && x < nd && !h.closedOn(f0.add(Duration(days: x)))).toList();
+            if (c.isNotEmpty) {
+              g[d].remove(p);
+              g[c.first].add(p);
+              break;
+            }
+          }
+        }
+      }
+    }
+    final out = <Ord>[];
+    Place cur = org;
+    for (var d = 0; d < nd; d++) {
+      final r = _todOrder(rankFromEntry(g[d], cur), cur);
+      for (var i = 0; i < r.length; i++) {
+        out.add(again(r[i], d == 0 && i == 0 ? tour0 : (i == 0 ? cur : r[i - 1].p), d));
       }
       if (r.isNotEmpty) cur = r.last.p;
     }
