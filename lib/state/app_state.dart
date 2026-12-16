@@ -30,6 +30,7 @@ import '../services/map_extras.dart';
 import '../services/offline_router.dart';
 import '../services/opening_hours.dart';
 import '../services/reviews.dart';
+import '../services/road_in.dart';
 import '../services/routing.dart';
 import '../services/video_sink.dart';
 import '../services/voice.dart';
@@ -677,6 +678,27 @@ abstract class AppBase extends ChangeNotifier {
   int _rkFailT = 0;
   final Map<String, List<int>> _planCache = {};
 
+  RoadIn? _road;
+  RouteAlt? _roadOf;
+  String _roadPl = '';
+
+  /// The chosen road and where you can leave it for the trip's places (worked out once per road and set of places).
+  RoadIn? _roadIn() {
+    final r = route;
+    if (r == null || r.pts.length < 2) return null;
+    final a = active();
+    final pl = a.map(_ck).join(';');
+    if (!identical(r, _roadOf) || pl != _roadPl) {
+      _roadOf = r;
+      _roadPl = pl;
+      // (the road distance table takes up to 90 points; with more places than that, straight lines are used anyway)
+      _road = RoadIn.of(r.pts, r.km, a.map((p) => p.ll).toList(), max: a.length > 86 ? 14 : math.min(14, 88 - a.length));
+    }
+    return _road;
+  }
+
+  static Place _gate(LL q) => Place(n: '', a: q.a, o: q.o);
+
   static String _ck(Place p) => '${p.a.toStringAsFixed(5)},${p.o.toStringAsFixed(5)}';
 
   /// Road km from [a] to [b]: the road distance when known, else the straight line × 1.4 (roads wind, more so in hills).
@@ -704,7 +726,16 @@ abstract class AppBase extends ChangeNotifier {
     final st = start;
     if (st == null || dest == null) return;
     final org = _origin();
-    final P = [st, ...active(), if (org != null) org];
+    // coming from home: the points where you can leave the chosen road (without a road: home itself)
+    final road = org == null ? null : _roadIn();
+    final P = [
+      st,
+      ...active(),
+      if (road != null)
+        for (final g in road.gates) _gate(g.$1)
+      else if (org != null)
+        org
+    ];
     if (P.length < 3 || P.length > 90) return;
     final key = P.map(_ck).join(';');
     if (key == rkKey) return;
@@ -743,18 +774,25 @@ abstract class AppBase extends ChangeNotifier {
   /// Visiting order from [prev] (the entry point, or the last place before): the order with the least total
   /// road distance, ending wherever is best. This finishes one side before crossing to the other, never makes a
   /// U-turn for a single place, and leaves the places that are far out for the end — less driving and fuel.
+  /// With [road], [prev] is your home and the way to each place is measured along the road you chose: the places
+  /// you reach first on it come first, so another road (from the other side) gives another order.
   /// leg = straight km from the previous place.
-  List<Ord> rankFromEntry(List<Place> list, Place prev) {
+  List<Ord> rankFromEntry(List<Place> list, Place prev, {RoadIn? road}) {
     final n = list.length;
     if (n == 0) return [];
     final nodes = [prev, ...list];
-    // the plan only changes when the places, the start or the known road distances change
-    final sig = '${nodes.map(_ck).join(';')}|${rk.length}|${ekKey == _ekSig() ? ek.length : 0}';
+    // the plan only changes when the places, the start, the chosen road or the known road distances change
+    final sig = '${road?.sig ?? ''}|$rkKey|${nodes.map(_ck).join(';')}|${rk.length}|${ekKey == _ekSig() ? ek.length : 0}';
     var seq = _planCache[sig];
     if (seq == null || seq.length != n) {
       final D = [
         for (var i = 0; i <= n; i++) [for (var j = 0; j <= n; j++) i == j ? 0.0 : roadKm(nodes[i], nodes[j])]
       ];
+      if (road != null) {
+        for (var j = 1; j <= n; j++) {
+          D[0][j] = road.kmTo(nodes[j].ll, (g, _) => roadKm(_gate(g), nodes[j]));
+        }
+      }
       seq = n <= 13 ? _exactPath(D) : _bestPath(D);
       if (_planCache.length > 12) _planCache.clear();
       _planCache[sig] = seq;
@@ -1053,11 +1091,12 @@ abstract class AppBase extends ChangeNotifier {
     return bon;
   }
 
-  /// Visiting order when you come from far away (home → hill station): the shortest way from where you set off
-  /// through all the places — so the places you pass on the way (or near it) come first, in the order you
-  /// reach them, and the ones around the destination after. Used on every trip, not only one road.
+  /// Visiting order when you come from far away (home → hill station): the shortest way along the road you chose
+  /// and through all the places — so the places you pass on the way (or near it) come first, in the order you
+  /// reach them, and the ones around the destination after. Choosing another road orders them again.
   void _computeFrom(Place org, List<Place> a, int nd) {
-    var res = _todOrder(rankFromEntry(a, org), org);
+    final road = _roadIn();
+    var res = _todOrder(rankFromEntry(a, org, road: road), org);
     // on-the-way places at the start of the order: day 1, and the tour line leaves the road for the first one
     final wayKeys = <String>{};
     LL? leave;
@@ -1109,7 +1148,8 @@ abstract class AppBase extends ChangeNotifier {
     final out = <Ord>[];
     Place cur = org;
     for (var d = 0; d < nd; d++) {
-      final r = _todOrder(rankFromEntry(g[d], cur), cur);
+      // until the first place you are still on the road from home
+      final r = _todOrder(rankFromEntry(g[d], cur, road: identical(cur, org) ? road : null), cur);
       for (var i = 0; i < r.length; i++) {
         out.add(again(r[i], d == 0 && i == 0 ? tour0 : (i == 0 ? cur : r[i - 1].p), d));
       }

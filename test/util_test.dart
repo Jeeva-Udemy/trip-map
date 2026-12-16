@@ -5,6 +5,7 @@ import 'package:flutter_map_app/core/util.dart';
 import 'package:flutter_map_app/core/validate.dart';
 import 'package:flutter_map_app/services/local_services.dart';
 import 'package:flutter_map_app/services/opening_hours.dart';
+import 'package:flutter_map_app/services/road_in.dart';
 import 'package:flutter_map_app/services/video_access.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -83,6 +84,30 @@ void main() {
       expect(k('national_park', 'Mudumalai'), 'wildlife');
       expect(k('attraction', 'Yercaud Lake'), 'lake');
       expect(k('attraction', 'Something'), 'other');
+    });
+  });
+
+  group('the chosen road decides which place comes first', () {
+    const monkey = LL(10.535, 76.932), sholayar = LL(10.301, 76.921);
+    const ghat = [LL(10.468, 76.962), LL(10.412, 76.951), LL(10.327, 76.955)];
+    double off(LL g, LL p) => havLL(g, p) * 1.4;
+    test('Kochi → Valparai from the north: Monkey Falls before Sholayar Dam', () {
+      final r = RoadIn.of(const [LL(9.98, 76.30), LL(10.6, 76.5), LL(10.65, 76.8), LL(10.58, 76.99), ...ghat], 213, const [monkey, sholayar])!;
+      expect(r.kmTo(monkey, off) + 20 < r.kmTo(sholayar, off), isTrue);
+    });
+    test('from the south (Athirappilly): Sholayar Dam before Monkey Falls', () {
+      final r = RoadIn.of(const [LL(9.98, 76.30), LL(10.30, 76.34), LL(10.29, 76.75), LL(10.301, 76.90), LL(10.327, 76.955)], 125,
+          const [monkey, sholayar])!;
+      expect(r.kmTo(sholayar, off) + 20 < r.kmTo(monkey, off), isTrue);
+    });
+    test('never more gates than asked, in driving order; nothing without a road', () {
+      final ps = [for (var i = 0; i < 40; i++) LL(10 + i * .02, 76.5)];
+      final r = RoadIn.of(const [LL(9.98, 76.30), LL(10.9, 76.6)], 120, ps)!;
+      expect(r.gates.length, lessThanOrEqualTo(14));
+      for (var i = 1; i < r.gates.length; i++) {
+        expect(r.gates[i].$2, greaterThan(r.gates[i - 1].$2));
+      }
+      expect(RoadIn.of(const [LL(10, 76)], 0, ps), isNull);
     });
   });
 
