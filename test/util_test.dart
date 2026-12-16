@@ -2,6 +2,7 @@ import 'package:flutter_map_app/core/models.dart';
 import 'package:flutter_map_app/core/place_types.dart';
 import 'package:flutter_map_app/services/budget.dart';
 import 'package:flutter_map_app/core/util.dart';
+import 'package:flutter_map_app/core/validate.dart';
 import 'package:flutter_map_app/services/local_services.dart';
 import 'package:flutter_map_app/services/opening_hours.dart';
 import 'package:flutter_map_app/services/video_access.dart';
@@ -82,6 +83,33 @@ void main() {
       expect(k('national_park', 'Mudumalai'), 'wildlife');
       expect(k('attraction', 'Yercaud Lake'), 'lake');
       expect(k('attraction', 'Something'), 'other');
+    });
+  });
+
+  group('phone and vehicle numbers', () {
+    test('mobile numbers', () {
+      for (final s in ['9840012345', '98400 12345', '+91 98400-12345', '919840012345', '09840012345']) {
+        expect(mobileNo(s), '9840012345', reason: s);
+      }
+      expect(mobileNo('+44 7700 900123'), '+447700900123');
+      for (final s in ['', '12345', '5840012345', '98400123456', '98400abcde', '044 2222 3333']) {
+        expect(mobileNo(s), isNull, reason: s);
+      }
+      expect(mobilesErr(''), '');
+      expect(mobilesErr('9840012345, 123'), isNotEmpty);
+      expect(mobilesTidy('98400 12345, +91 98400 54321,'), '9840012345, 9840054321');
+      expect(officePhoneErr('0832 222 3333, 1800-425-4747'), '');
+      expect(officePhoneErr('call me'), isNotEmpty);
+    });
+    test('registration numbers', () {
+      expect(vehicleNo('ga03ab1234'), 'GA 03 AB 1234');
+      expect(vehicleNo('TN-37-X-0012'), 'TN 37 X 0012');
+      expect(vehicleNo('DL 3C AB 1234'), 'DL 3C AB 1234');
+      expect(vehicleNo('22bh1234aa'), '22 BH 1234 AA');
+      for (final s in ['', 'XX 03 AB 1234', 'GA 03 AB 123', 'GA AB 1234', 'GA 03 AB 0000', '1234']) {
+        expect(vehicleNo(s), isNull, reason: s);
+      }
+      expect(vehicleErr(''), '');
     });
   });
 

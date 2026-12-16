@@ -458,6 +458,28 @@ async function ratingsNear(lat: number, lng: number, r: number) {
 // ---------------------------------------------------------------- rentals, guides and gate passes (entered by admins)
 const SV_VEHICLES = ['scooter', 'bike', 'car', 'cab', 'jeep', 'van', 'auto', 'cycle'];
 const svTime = (v: unknown) => { const t = str(v, 5).trim(); return /^([01]\d|2[0-3]):[0-5]\d$|^24:00$/.test(t) ? t : ''; };
+/** Same rules as lib/core/validate.dart in the app. Returns the tidied number, or '' when it is not valid. */
+function svMobile(v: string) {
+  const t = v.trim();
+  if (!/^\+?[\d\s()-]+$/.test(t)) return '';
+  let d = t.replace(/\D/g, '');
+  if (t.startsWith('+') && !d.startsWith('91')) return /^[1-9]\d{7,14}$/.test(d) ? '+' + d : '';
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  return /^[6-9]\d{9}$/.test(d) ? d : '';
+}
+const RTO = new Set(('AN AP AR AS BR CG CH DD DL DN GA GJ HP HR JH JK KA KL LA LD MH ML MN MP MZ NL OD OR PB PY RJ SK TG TN TR TS '
+  + 'UA UK UP WB').split(' '));
+function svVehicleNo(v: unknown) {
+  const t = str(v, 30).toUpperCase().replace(/[\s.-]/g, '');
+  const bh = /^(\d{2})BH(\d{4})([A-Z]{1,2})$/.exec(t);
+  if (bh) return `${bh[1]} BH ${bh[2]} ${bh[3]}`;
+  const m = /^([A-Z]{2})(\d{1,2})([A-Z]{0,3})(\d{4})$/.exec(t);
+  if (!m || !RTO.has(m[1]) || m[4] === '0000') return '';
+  // Delhi writes the vehicle's class with the office number: DL 3C AB 1234
+  if (m[1] === 'DL' && m[3].length === 3) return `DL ${m[2]}${m[3][0]} ${m[3].slice(1)} ${m[4]}`;
+  return m.slice(1).filter(Boolean).join(' ');
+}
 /** Checks what the admin typed; throws a message for the admin when something is wrong. */
 function svClean(x: Record<string, any>) {
   const t = (k: string, n: number) => str(x[k], n).trim();
@@ -465,17 +487,26 @@ function svClean(x: Record<string, any>) {
   if (!['rental', 'guide', 'pass'].includes(kind)) throw 'Choose rental, guide or gate pass.';
   if (!t('name', 120)) throw 'Please give it a name.';
   if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw 'The location is not valid.';
-  const phone = t('phone', 60), whatsapp = t('whatsapp', 30), link = t('link', 400);
-  // one or more numbers, comma separated
-  if (phone && !phone.split(',').every((p) => /^\+?[\d\s()-]{3,20}$/.test(p.trim()))) throw 'The phone number is not valid.';
-  if (whatsapp && !/^\+?[\d\s()-]{8,20}$/.test(whatsapp)) throw 'The WhatsApp number is not valid.';
+  let phone = t('phone', 60), whatsapp = t('whatsapp', 30);
+  const link = t('link', 400);
+  // one or more numbers, comma separated; a pass office can also have a landline or helpline
+  const nums = phone.split(',').map((p) => p.trim()).filter(Boolean);
+  if (kind === 'pass') {
+    if (!nums.every((p) => /^\+?[\d\s()-]{3,20}$/.test(p))) throw 'The phone number is not valid.';
+  } else if (!nums.every(svMobile)) throw 'The mobile number is not valid.';
+  phone = nums.map((p) => (kind === 'pass' ? p : svMobile(p))).join(', ');
+  if (whatsapp && !(whatsapp = svMobile(whatsapp))) throw 'The WhatsApp number is not valid.';
   if (kind !== 'pass' && !phone && !whatsapp) throw 'Add a phone or WhatsApp number.';
   if (link && !/^https?:\/\/[^\s]+$/i.test(link)) throw 'The website must start with http:// or https://';
   const opens = svTime(x.opens), closes = svTime(x.closes);
   if (!opens !== !closes) throw 'Give both the opening and the closing time.';
   const days = String(x.closedDays || '').split(',').map((d) => +d).filter((d, i, a) => d >= 1 && d <= 7 && a.indexOf(d) === i).sort();
   const vehicles = kind !== 'rental' || !Array.isArray(x.vehicles) ? [] : x.vehicles.slice(0, 40)
-    .map((v: any) => ({ t: SV_VEHICLES.includes(String(v?.t)) ? String(v.t) : 'car', n: str(v?.n, 80).trim(), r: str(v?.r, 60).trim() }));
+    .map((v: any) => {
+      const g = str(v?.g, 30).trim() && v?.t !== 'cycle' ? svVehicleNo(v.g) : '';
+      if (!g && str(v?.g, 30).trim() && v?.t !== 'cycle') throw `The vehicle number ${str(v.g, 30)} is not valid.`;
+      return { t: SV_VEHICLES.includes(String(v?.t)) ? String(v.t) : 'car', n: str(v?.n, 80).trim(), g, r: str(v?.r, 60).trim() };
+    });
   return {
     kind, name: t('name', 120), area: t('area', 120), lat, lng, radius: Math.min(200, Math.max(0, num(x.radiusKm) || 0)),
     address: t('address', 300), phone, whatsapp, opens, closes, closedDays: days.join(','), vehicles,

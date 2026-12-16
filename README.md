@@ -52,7 +52,9 @@ sunrise and sunset spots at the right time (⋯ → day start time) · 💰 budg
 person) · 🏨 stay / 🍽 eat near each night's last stop · weather and rain warnings per day (Open-Meteo) ·
 ready-made trips curated by admins.
 **Rentals, guides, gate passes** — Admin → Rentals & guides: bike / car rental shops with their vehicles and rent, guides,
-and places that must be booked before the visit (contact, address, opening hours, how far around they apply). Travellers see
+and places that must be booked before the visit (contact, address, opening hours, how far around they apply).
+The exact spot is chosen on a map (pin in the middle, its address is filled in: TomTom, else OpenStreetMap). Mobile and
+vehicle registration numbers are checked in the app and on the server (`lib/core/validate.dart`, `neon/functions/api.ts`). Travellers see
 them on trips there; gate passes also show a pop-up when the trip is saved and again when the time to book is nearly over,
 until “I have booked this” is ticked (table `local_services`, `neon/sql/008_local_services.sql`).
 **Social** — group trips (share a trip with a 👥 group, vote 👍 / 👎, see who reached which stop) · 🆘 live trip link

@@ -17,7 +17,7 @@ class LocalSvc {
   /// Weekdays it is closed: 1 = Monday … 7 = Sunday.
   Set<int> closed;
 
-  /// Rental: {'t': type, 'n': model, 'r': rate}.
+  /// Rental: {'t': type, 'n': model, 'g': registration number, 'r': rate}.
   List<Map<String, dynamic>> vehicles;
 
   /// Pass: book at least this many days ahead.
@@ -264,13 +264,24 @@ class LocalServices extends ChangeNotifier {
       l.toList()..sort((x, y) => hav(a, o, x.lat, x.lng).compareTo(hav(a, o, y.lat, y.lng)));
 
   // ---- admin ----
+  /// The app can be newer than the server: say what to do instead of "Unknown action."
+  static Future<Map<String, dynamic>> _api(String action, Map<String, dynamic> data) async {
+    try {
+      return await Backend.api(action, data);
+    } on ServerErr catch (e) {
+      if (!e.message.contains('Unknown action')) rethrow;
+      throw 'The server is older than this app. On GitHub run Actions → “Deploy backend (Neon)” with the same branch '
+          'as this app, then try again.';
+    }
+  }
+
   static Future<List<LocalSvc>> adminList(String q) async {
-    final j = await Backend.api('svList', {'q': q});
+    final j = await _api('svList', {'q': q});
     return asList(j['services']).map(LocalSvc.fromJson).toList();
   }
 
   static Future<void> save(LocalSvc s) =>
-      Backend.api('svSave', {if (s.id.isNotEmpty) 'id': s.id, 'item': s.toJson()});
-  static Future<void> setActive(String id, bool on) => Backend.api('svSetActive', {'id': id, 'active': on});
-  static Future<void> remove(String id) => Backend.api('svDel', {'id': id});
+      _api('svSave', {if (s.id.isNotEmpty) 'id': s.id, 'item': s.toJson()});
+  static Future<void> setActive(String id, bool on) => _api('svSetActive', {'id': id, 'active': on});
+  static Future<void> remove(String id) => _api('svDel', {'id': id});
 }

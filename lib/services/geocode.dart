@@ -92,6 +92,40 @@ class Geo {
     return out;
   }
 
+  /// The address of a point on the map (TomTom, else OpenStreetMap) and its town; null when none is found.
+  static Future<({String address, String town})?> reverse(double lat, double lng) async {
+    if (!Net.online) return null;
+    final la = lat.toStringAsFixed(6), lo = lng.toStringAsFixed(6);
+    String first(Map<String, dynamic> a, List<String> ks) =>
+        ks.map((k) => toS(a[k]).trim()).firstWhere((s) => s.isNotEmpty, orElse: () => '');
+    if (Net.ttOn()) {
+      try {
+        final j = asMap(await Net.getJson('${Net.ttBase()}search/2/reverseGeocode/$la,$lo.json?language=en-GB&${Net.ttQ()}', ms: 6000));
+        final l = asList(j['addresses']);
+        final a = l.isEmpty ? <String, dynamic>{} : asMap(asMap(l.first)['address']);
+        final t = toS(a['freeformAddress']).trim();
+        if (t.isNotEmpty) {
+          final st = toS(a['countrySubdivisionName']).isNotEmpty ? toS(a['countrySubdivisionName']) : toS(a['countrySubdivision']);
+          final full = st.isEmpty || t.toLowerCase().contains(st.toLowerCase()) ? t : '$t, $st';
+          return (address: full, town: first(a, ['municipality', 'countrySecondarySubdivision']));
+        }
+      } catch (e) {
+        Net.ttFail(e);
+      }
+    }
+    try {
+      final j = asMap(await Net.getJson(
+          'https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=en&lat=$la&lon=$lo',
+          ms: 6000,
+          headers: const {'User-Agent': 'TourGuideFlutter/1.0'}));
+      final t = toS(j['display_name']).replaceFirst(RegExp(r', India$'), '').trim();
+      if (t.isEmpty) return null;
+      return (address: t, town: first(asMap(j['address']), ['city', 'town', 'village', 'municipality', 'county']));
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Suggestions while typing: (name, area, lat, lng) from Esri.
   static Future<List<(String, String, double, double)>> esriAc(String q, Pt? bias, String cc) async {
     final l = await esri(q, bias, cc, max: 6);

@@ -2,12 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../core/models.dart';
 import '../core/util.dart';
+import '../core/validate.dart';
 import '../services/auth.dart';
 import '../services/geocode.dart';
 import '../services/local_services.dart';
-import '../state/app_state.dart';
 import 'ac_field.dart';
 import 'common.dart';
+import 'map_picker.dart';
 
 // Rentals, guides and gate passes: what the traveller sees, and the admin's form.
 
@@ -31,6 +32,9 @@ const _vehicles = [
 ];
 
 (String, String, IconData) _vehicle(String t) => _vehicles.firstWhere((x) => x.$1 == t, orElse: () => _vehicles[2]);
+
+/// "400" → "₹400"; anything else as the admin wrote it.
+String _rent(String r) => RegExp(r'^\d+$').hasMatch(r) ? '₹$r' : r;
 
 /// "Book at least 3 days ahead — by Fri, 8 Jan" / "Book before you go".
 String passWhen(LocalSvc s, Trip? t) {
@@ -108,9 +112,13 @@ class SvcCard extends StatelessWidget {
                 Icon(_vehicle(toS(v['t'])).$3, size: 18, color: TG.mk),
                 gap(8),
                 Expanded(
-                    child: Text(toS(v['n']).isEmpty ? _vehicle(toS(v['t'])).$2 : '${_vehicle(toS(v['t'])).$2} · ${toS(v['n'])}',
-                        style: const TextStyle(fontSize: TS.m))),
-                if (toS(v['r']).isNotEmpty) Text(toS(v['r']), style: const TextStyle(fontSize: TS.m, fontWeight: FontWeight.w700)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(toS(v['n']).isEmpty ? _vehicle(toS(v['t'])).$2 : '${_vehicle(toS(v['t'])).$2} · ${toS(v['n'])}',
+                        style: const TextStyle(fontSize: TS.m)),
+                    if (toS(v['g']).isNotEmpty) mu(toS(v['g']), size: TS.s),
+                  ]),
+                ),
+                if (toS(v['r']).isNotEmpty) Text(_rent(toS(v['r'])), style: const TextStyle(fontSize: TS.m, fontWeight: FontWeight.w700)),
               ]),
             ),
         ],
@@ -506,13 +514,15 @@ String _radiusText(String kind, double r) {
 
 class _VehicleRow {
   String type;
-  final TextEditingController model, rate;
-  _VehicleRow([this.type = 'scooter', String n = '', String r = ''])
+  final TextEditingController model, rate, reg;
+  _VehicleRow([this.type = 'scooter', String n = '', String r = '', String g = ''])
       : model = TextEditingController(text: n),
-        rate = TextEditingController(text: r);
+        rate = TextEditingController(text: r),
+        reg = TextEditingController(text: g);
   void dispose() {
     model.dispose();
     rate.dispose();
+    reg.dispose();
   }
 }
 
@@ -538,15 +548,19 @@ class _SvcFormState extends State<SvcForm> {
       days = TextEditingController(text: s.daysBefore > 0 ? '${s.daysBefore}' : ''),
       link = TextEditingController(text: s.link),
       note = TextEditingController(text: s.note);
-  late final rows = [for (final v in s.vehicles) _VehicleRow(_vehicle(toS(v['t'])).$1, toS(v['n']), toS(v['r']))];
+  late final rows = [for (final v in s.vehicles) _VehicleRow(_vehicle(toS(v['t'])).$1, toS(v['n']), toS(v['r']), toS(v['g']))];
   late double radius = s.radiusKm;
   late bool allDay = s.allDay;
   late String opens = s.allDay ? '' : s.opens, closes = s.allDay ? '' : s.closes;
   late final closed = {...s.closed};
 
-  /// The position was typed or pasted here (kept when the location's name is changed).
-  bool posTyped = false;
-  bool busy = false;
+  /// The position was chosen on the map, or saved before: kept when the location's name is changed.
+  late bool posMap = s.id.isNotEmpty;
+  bool busy = false, locating = false;
+
+  /// Save was tapped: every wrong box is marked. Before that, only boxes already left ([_left]).
+  bool tried = false;
+  final _left = <TextEditingController>{};
   String err = '';
 
   @override
@@ -566,52 +580,101 @@ class _SvcFormState extends State<SvcForm> {
     super.dispose();
   }
 
-  /// "15.5524, 73.7517" as copied from Google Maps.
-  static LL? _parse(String t) {
-    final m = RegExp(r'^\s*\(?(-?\d{1,2}(?:\.\d+)?)\s*[, ]\s*(-?\d{1,3}(?:\.\d+)?)\)?\s*$').firstMatch(t);
-    if (m == null) return null;
-    final a = toD(m.group(1)), o = toD(m.group(2));
-    return a.abs() <= 90 && o.abs() <= 180 ? LL(a, o) : null;
-  }
-
   /// The position: as typed, or looked up from the location's name.
   Future<LL> _where() async {
     if (pos.text.trim().isNotEmpty) {
-      final p = _parse(pos.text);
-      if (p == null) throw 'The position should look like 15.5524, 73.7517';
-      return p;
+      final p = parseLatLng(pos.text);
+      if (p != null) return p;
     }
     if (area.text.trim().isEmpty) throw 'Enter the location.';
     Geo.lastApprox = '';
     final g = await Geo.geocode(area.text.trim(), null, app.gpsPos);
     if (Geo.lastApprox.isNotEmpty) {
-      throw 'Could not find “${area.text.trim()}”. Pick it from the suggestions, or paste its position from Google Maps.';
+      throw 'Could not find “${area.text.trim()}”. Pick it from the suggestions, or choose it on the map.';
     }
     pos.text = '${g.lat.toStringAsFixed(5)}, ${g.lng.toStringAsFixed(5)}';
     return LL(g.lat, g.lng);
   }
 
+  /// Choose the exact spot on a map; its address is filled in.
   Future<void> _map() async {
-    try {
-      final p = await _where();
-      app.go('map');
-      app.pinPt = Pin(p.a, p.o, review: true, n: name.text.trim().isEmpty ? area.text.trim() : name.text.trim());
-      app.focusOn(p.a, p.o);
-    } catch (e) {
-      if (mounted) setState(() => err = errMsg(e, 'Could not find the location.'));
+    var start = parseLatLng(pos.text);
+    if (start == null && area.text.trim().isNotEmpty) {
+      // open the map around the town already typed
+      setState(() => locating = true);
+      try {
+        final g = await Geo.geocode(area.text.trim(), null, app.gpsPos);
+        start = LL(g.lat, g.lng);
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() => locating = false);
     }
+    final r = await pickOnMap(context, start: start, title: s.kind == 'pass' ? 'Where is the place?' : 'Where is it?');
+    if (r == null || !mounted) return;
+    setState(() {
+      pos.text = '${r.at.a.toStringAsFixed(5)}, ${r.at.o.toStringAsFixed(5)}';
+      posMap = true;
+      err = '';
+      if (s.kind == 'pass') {
+        // the address there is the booking office's, not the place's
+        if (area.text.trim().isEmpty) area.text = r.name.isNotEmpty ? r.name : r.town;
+        return;
+      }
+      if (area.text.trim().isEmpty) area.text = r.town.isNotEmpty ? r.town : r.name;
+      if (r.address.isEmpty) return;
+      final was = address.text;
+      address.text = r.address;
+      if (was.trim().isNotEmpty && was != r.address) {
+        app.toast('Address taken from the map', btn: 'Undo', ms: 7000, fn: () {
+          if (mounted) address.text = was;
+        });
+      }
+    });
   }
 
   /// What is still missing ('' = nothing).
   String _missing() {
     if (name.text.trim().isEmpty) return 'Enter the name.';
     if (area.text.trim().isEmpty) return 'Enter the location.';
-    if (s.kind != 'pass' && phone.text.trim().isEmpty && whatsapp.text.trim().isEmpty) return 'Enter a phone or WhatsApp number.';
+    if (s.kind != 'pass' && phone.text.trim().isEmpty && whatsapp.text.trim().isEmpty) return 'Enter a mobile or WhatsApp number.';
+    final ph = _phoneErr(phone.text);
+    if (ph.isNotEmpty) return ph;
+    final wa = _waErr(whatsapp.text);
+    if (wa.isNotEmpty) return wa;
+    for (final r in rows) {
+      final e = _regErr(r);
+      if (e.isNotEmpty) return 'Vehicle number “${r.reg.text.trim()}”: $e';
+    }
     if (!allDay && opens.isEmpty != closes.isEmpty) return 'Choose both the opening and the closing time.';
     return '';
   }
 
+  String _phoneErr(String v) => s.kind == 'pass' ? officePhoneErr(v) : mobilesErr(v);
+  String _waErr(String v) => v.contains(',') ? 'Enter one WhatsApp number only' : mobilesErr(v);
+
+  /// A bicycle has no number. The same number can't be on two vehicles.
+  String _regErr(_VehicleRow r) {
+    if (r.type == 'cycle') return '';
+    final e = vehicleErr(r.reg.text), n = vehicleNo(r.reg.text);
+    if (e.isNotEmpty || n == null) return e;
+    return rows.any((x) => x != r && x.type != 'cycle' && vehicleNo(x.reg.text) == n) ? 'Already entered for another vehicle' : '';
+  }
+
+  /// The error shown under a box: only once it was left, or Save was tapped.
+  String? _shown(TextEditingController c, String e) => e.isNotEmpty && (tried || _left.contains(c)) ? e : null;
+
+  /// Marks a box as left when the cursor leaves it.
+  Widget _watch(TextEditingController c, Widget child) => Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (on) {
+          if (!on && mounted) setState(() => _left.add(c));
+        },
+        child: child,
+      );
+
   Future<void> _save() async {
+    setState(() => tried = true);
     final bad = _missing();
     if (bad.isNotEmpty) {
       setState(() => err = bad);
@@ -634,15 +697,20 @@ class _SvcFormState extends State<SvcForm> {
         lng: p.o,
         radiusKm: radius,
         address: address.text.trim(),
-        phone: phone.text.trim(),
-        whatsapp: whatsapp.text.trim(),
+        phone: s.kind == 'pass' ? phone.text.trim() : mobilesTidy(phone.text),
+        whatsapp: mobilesTidy(whatsapp.text),
         opens: allDay ? '00:00' : opens,
         closes: allDay ? '24:00' : closes,
         closed: closed,
         vehicles: [
           for (final r in rows)
-            if (r.model.text.trim().isNotEmpty || r.rate.text.trim().isNotEmpty)
-              {'t': r.type, 'n': r.model.text.trim(), 'r': r.rate.text.trim()}
+            if (r.model.text.trim().isNotEmpty || r.rate.text.trim().isNotEmpty || r.reg.text.trim().isNotEmpty)
+              {
+                't': r.type,
+                'n': r.model.text.trim(),
+                if (r.type != 'cycle') 'g': vehicleNo(r.reg.text) ?? '',
+                'r': r.rate.text.trim(),
+              }
         ],
         covers: covers.text.trim(),
         price: price.text.trim(),
@@ -665,16 +733,18 @@ class _SvcFormState extends State<SvcForm> {
     }
   }
 
-  Widget _f(TextEditingController c, String label, {String hint = '', int max = 120, int lines = 1, TextInputType? type}) => Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: TextField(
-          controller: c,
-          maxLength: max,
-          maxLines: lines,
-          keyboardType: type,
-          decoration: InputDecoration(labelText: label, hintText: hint, counterText: ''),
-        ),
-      );
+  Widget _f(TextEditingController c, String label, {String hint = '', int max = 120, int lines = 1, TextInputType? type, String Function(String v)? check}) {
+    final e = check == null ? null : _shown(c, check(c.text));
+    final box = TextField(
+      controller: c,
+      maxLength: max,
+      maxLines: lines,
+      keyboardType: type,
+      onChanged: check == null ? null : (_) => setState(() {}), // the error goes away as soon as it is right
+      decoration: InputDecoration(labelText: label, hintText: hint, counterText: '', errorText: e, errorMaxLines: 3),
+    );
+    return Padding(padding: const EdgeInsets.only(bottom: 10), child: check == null ? box : _watch(c, box));
+  }
 
   Widget _time(String label, String v, ValueChanged<String> on) => Expanded(
         child: InkWell(
@@ -705,7 +775,7 @@ class _SvcFormState extends State<SvcForm> {
               isExpanded: true,
               decoration: const InputDecoration(labelText: 'Vehicle'),
               items: [for (final v in _vehicles) DropdownMenuItem(value: v.$1, child: Text(v.$2))],
-              onChanged: (v) => r.type = v ?? r.type,
+              onChanged: (v) => setState(() => r.type = v ?? r.type),
             ),
             gap(8),
             TextField(
@@ -713,6 +783,23 @@ class _SvcFormState extends State<SvcForm> {
                 maxLength: 80,
                 decoration: const InputDecoration(labelText: 'Model', hintText: 'e.g. Honda Activa 6G', counterText: '')),
             gap(8),
+            if (r.type != 'cycle') ...[
+              _watch(
+                r.reg,
+                TextField(
+                    controller: r.reg,
+                    maxLength: 16,
+                    textCapitalization: TextCapitalization.characters,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                        labelText: 'Registration number (optional)',
+                        hintText: 'e.g. GA 03 AB 1234',
+                        counterText: '',
+                        errorText: _shown(r.reg, _regErr(r)),
+                        errorMaxLines: 2)),
+              ),
+              gap(8),
+            ],
             TextField(
                 controller: r.rate,
                 maxLength: 60,
@@ -721,7 +808,12 @@ class _SvcFormState extends State<SvcForm> {
         ),
         IconButton(
             tooltip: 'Remove vehicle',
-            onPressed: () => setState(() => rows.removeAt(i)),
+            onPressed: () {
+              final gone = rows[i];
+              setState(() => rows.removeAt(i));
+              // its boxes are still on screen until the next frame
+              WidgetsBinding.instance.addPostFrameCallback((_) => gone.dispose());
+            },
             icon: Icon(Icons.delete_outline, color: TG.coral)),
       ]),
     );
@@ -760,23 +852,30 @@ class _SvcFormState extends State<SvcForm> {
           hint: pass ? 'Tourist place, e.g. Dudhsagar Falls' : 'Town or tourist place, e.g. Goa',
           myLoc: false,
           onChanged: (_) {
-            if (!posTyped) pos.text = ''; // another location: its position is looked up again
+            if (!posMap && pos.text.isNotEmpty) setState(() => pos.text = ''); // another location: looked up again
           },
           onPick: (e) {
-            if (isFin(e.a) && isFin(e.o)) {
+            if (!isFin(e.a) || !isFin(e.o)) return;
+            // keep the exact spot chosen on the map when this is only its town
+            final was = posMap ? parseLatLng(pos.text) : null;
+            if (was != null && hav(was.a, was.o, e.a, e.o) < 50) return;
+            setState(() {
               pos.text = '${e.a.toStringAsFixed(5)}, ${e.o.toStringAsFixed(5)}';
-              posTyped = false;
-            }
+              posMap = false;
+            });
           },
         ),
         gap(10),
         TextField(
           controller: pos,
-          onChanged: (v) => posTyped = v.trim().isNotEmpty,
+          readOnly: true,
+          onTap: locating ? null : _map,
           decoration: InputDecoration(
-            labelText: 'Exact position (optional)',
-            hintText: 'Paste from Google Maps: 15.5524, 73.7517',
-            suffixIcon: IconButton(tooltip: 'Check on the map', onPressed: _map, icon: const Icon(Icons.map_outlined)),
+            labelText: 'Exact position',
+            hintText: 'Tap to choose on the map',
+            helperText: posMap ? null : 'Tap to place the pin on the exact spot',
+            prefixIcon: Icon(Icons.place_outlined, color: TG.coral),
+            suffixIcon: locating ? Padding(padding: const EdgeInsets.all(14), child: spin(16)) : const Icon(Icons.map_outlined),
           ),
         ),
         gap(10),
@@ -793,8 +892,8 @@ class _SvcFormState extends State<SvcForm> {
         gap(10),
         _f(address, pass ? 'Office / counter address (optional)' : 'Address', max: 300, lines: 2),
         head('Contact'),
-        _f(phone, pass ? 'Phone (optional)' : 'Phone', hint: 'More than one: separate with a comma', max: 60),
-        _f(whatsapp, 'WhatsApp (optional)', max: 30, type: TextInputType.phone),
+        _f(phone, pass ? 'Phone (optional)' : 'Mobile number', hint: 'More than one: separate with a comma', max: 60, check: _phoneErr),
+        _f(whatsapp, 'WhatsApp number (optional)', max: 30, type: TextInputType.phone, check: _waErr),
         _f(link, pass ? 'Booking website' : 'Website (optional)', hint: 'https://…', max: 400, type: TextInputType.url),
         head(pass ? 'Counter timings (optional)' : 'Opening hours'),
         SwitchListTile(
