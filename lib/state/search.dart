@@ -501,6 +501,7 @@ mixin SearchM on AppBase, TripsM {
       tpPart = Places.partial;
       tpLive = false;
       Reviews.i.loadNear(d.lat, d.lng, r: math.max(20000, r)); // ratings rank the list
+      LocalServices.i.loadNear(d.lat, d.lng); // which places need a gate pass
       tpFromDb = Places.lastFromDb;
       tpR = r;
       if (sp != null && hav(sp.lat, sp.lng, d.lat, d.lng) >= 3) {

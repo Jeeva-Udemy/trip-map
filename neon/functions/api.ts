@@ -455,6 +455,50 @@ async function ratingsNear(lat: number, lng: number, r: number) {
   return { ok: true, ratings: rows };
 }
 
+// ---------------------------------------------------------------- rentals, guides and gate passes (entered by admins)
+const SV_VEHICLES = ['scooter', 'bike', 'car', 'cab', 'jeep', 'van', 'auto', 'cycle'];
+const svTime = (v: unknown) => { const t = str(v, 5).trim(); return /^([01]\d|2[0-3]):[0-5]\d$|^24:00$/.test(t) ? t : ''; };
+/** Checks what the admin typed; throws a message for the admin when something is wrong. */
+function svClean(x: Record<string, any>) {
+  const t = (k: string, n: number) => str(x[k], n).trim();
+  const kind = t('kind', 10), lat = num(x.lat), lng = num(x.lng);
+  if (!['rental', 'guide', 'pass'].includes(kind)) throw 'Choose rental, guide or gate pass.';
+  if (!t('name', 120)) throw 'Please give it a name.';
+  if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw 'The location is not valid.';
+  const phone = t('phone', 60), whatsapp = t('whatsapp', 30), link = t('link', 400);
+  // one or more numbers, comma separated
+  if (phone && !phone.split(',').every((p) => /^\+?[\d\s()-]{3,20}$/.test(p.trim()))) throw 'The phone number is not valid.';
+  if (whatsapp && !/^\+?[\d\s()-]{8,20}$/.test(whatsapp)) throw 'The WhatsApp number is not valid.';
+  if (kind !== 'pass' && !phone && !whatsapp) throw 'Add a phone or WhatsApp number.';
+  if (link && !/^https?:\/\/[^\s]+$/i.test(link)) throw 'The website must start with http:// or https://';
+  const opens = svTime(x.opens), closes = svTime(x.closes);
+  if (!opens !== !closes) throw 'Give both the opening and the closing time.';
+  const days = String(x.closedDays || '').split(',').map((d) => +d).filter((d, i, a) => d >= 1 && d <= 7 && a.indexOf(d) === i).sort();
+  const vehicles = kind !== 'rental' || !Array.isArray(x.vehicles) ? [] : x.vehicles.slice(0, 40)
+    .map((v: any) => ({ t: SV_VEHICLES.includes(String(v?.t)) ? String(v.t) : 'car', n: str(v?.n, 80).trim(), r: str(v?.r, 60).trim() }));
+  return {
+    kind, name: t('name', 120), area: t('area', 120), lat, lng, radius: Math.min(200, Math.max(0, num(x.radiusKm) || 0)),
+    address: t('address', 300), phone, whatsapp, opens, closes, closedDays: days.join(','), vehicles,
+    covers: t('covers', 500), price: t('price', 120), docs: t('docs', 300),
+    daysBefore: Math.min(365, Math.max(0, Math.round(num(x.daysBefore)) || 0)), link, note: t('note', 500),
+  };
+}
+const SV_COLS = `id, kind, name, area, lat, lng, radius_km, address, phone, whatsapp, opens, closes, closed_days, vehicles,
+  covers, price, docs, days_before, link, note`;
+/** Everything that serves (or applies to) the area within r metres of a point, nearest first. */
+async function servicesNear(lat: number, lng: number, r: number) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw 'Bad location.';
+  const km = Math.min(150, Math.max(1, r / 1000)), box = km + 200; // 200 = the largest radius_km
+  const dLat = box / 111, dLng = box / (111 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+  const { rows } = await q(`select ${SV_COLS} from local_services
+      where active and lat between $1 and $2 and lng between $3 and $4`, [lat - dLat, lat + dLat, lng - dLng, lng + dLng]);
+  const near = rows.map((x) => ({ x, d: hav(lat, lng, +x.lat, +x.lng) })).filter((e) => e.d <= km + +e.x.radius_km);
+  near.sort((a, b) => a.d - b.d);
+  // a pass must never be cut off by a long list of rental shops
+  const passes = near.filter((e) => e.x.kind === 'pass'), rest = near.filter((e) => e.x.kind !== 'pass').slice(0, 300);
+  return { ok: true, services: [...passes, ...rest].map((e) => camel(e.x)) };
+}
+
 // ---------------------------------------------------------------- contributor points
 const BADGES: [number, string][] = [[400, '🏆 Legend'], [150, '🧭 Pathfinder'], [60, '🗺️ Guide'], [20, '🎒 Explorer'], [0, '🌱 Newcomer']];
 const badgeOf = (p: number) => (BADGES.find((b) => p >= b[0]) || BADGES[BADGES.length - 1])[1];
@@ -1142,6 +1186,42 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       return { ok: true };
     }
 
+    // ------------------------------------------------ rentals, guides and gate passes (admin)
+    case 'svList': {
+      needAdmin(u);
+      const s = str(b.q, 60).toLowerCase().replace(/[%_\\]/g, '');
+      const { rows } = await q(`select ${SV_COLS}, active, by_email, updated from local_services
+        where lower(name || ' ' || area || ' ' || address) like $1 order by updated desc limit 500`, ['%' + s + '%']);
+      return { ok: true, services: rows.map(camel) };
+    }
+
+    case 'svSave': { // add a new one, or change the one with b.id
+      needAdmin(u);
+      const x = svClean(b.item || {}), id = str(b.id, 60) || newId('L');
+      await q(`insert into local_services (id, kind, name, area, lat, lng, radius_km, address, phone, whatsapp, opens, closes,
+          closed_days, vehicles, covers, price, docs, days_before, link, note, by_email)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+        on conflict (id) do update set kind=$2, name=$3, area=$4, lat=$5, lng=$6, radius_km=$7, address=$8, phone=$9, whatsapp=$10,
+          opens=$11, closes=$12, closed_days=$13, vehicles=$14, covers=$15, price=$16, docs=$17, days_before=$18, link=$19, note=$20,
+          by_email=$21, updated=now()`,
+      [id, x.kind, x.name, x.area, x.lat, x.lng, x.radius, x.address, x.phone, x.whatsapp, x.opens, x.closes, x.closedDays,
+        JSON.stringify(x.vehicles), x.covers, x.price, x.docs, x.daysBefore, x.link, x.note, u.email]);
+      return { ok: true, id };
+    }
+
+    case 'svSetActive': {
+      needAdmin(u);
+      const r = await q('update local_services set active=$2, updated=now() where id=$1', [str(b.id, 60), !!b.active]);
+      if (!r.rowCount) throw 'Not found.';
+      return { ok: true };
+    }
+
+    case 'svDel': {
+      needAdmin(u);
+      await q('delete from local_services where id=$1', [str(b.id, 60)]);
+      return { ok: true };
+    }
+
     // ------------------------------------------------ contributor points
     case 'points': {
       const r = (await q(`select * from (${POINTS_SQL}) x where email=$1`, [u.email])).rows[0] ||
@@ -1277,6 +1357,7 @@ app.get('/', async (c) => {
         return c.json({ ok: true, templates: rows });
       }
       case 'reviews': return c.json(await reviewsOf(str(p('n'), 120), num(p('lat')), num(p('lng'))));
+      case 'services': return c.json(await servicesNear(num(p('lat')), num(p('lng')), num(p('r')) || 60000));
       case 'ratings': return c.json(await ratingsNear(num(p('lat')), num(p('lng')), num(p('r')) || 20000));
       case 'leaders': {
         const { rows } = await q(`select * from (${POINTS_SQL}) x where points > 0 order by points desc limit 10`);

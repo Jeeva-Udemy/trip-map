@@ -2,6 +2,7 @@ import 'package:flutter_map_app/core/models.dart';
 import 'package:flutter_map_app/core/place_types.dart';
 import 'package:flutter_map_app/services/budget.dart';
 import 'package:flutter_map_app/core/util.dart';
+import 'package:flutter_map_app/services/local_services.dart';
 import 'package:flutter_map_app/services/opening_hours.dart';
 import 'package:flutter_map_app/services/video_access.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -81,6 +82,52 @@ void main() {
       expect(k('national_park', 'Mudumalai'), 'wildlife');
       expect(k('attraction', 'Yercaud Lake'), 'lake');
       expect(k('attraction', 'Something'), 'other');
+    });
+  });
+
+  group('rentals, guides and gate passes', () {
+    test('opening hours, closed days and past midnight', () {
+      final s = LocalSvc(opens: '09:00', closes: '20:00', closed: {7});
+      expect(s.openAt(DateTime(2026, 12, 7, 10)), isTrue); // a Monday
+      expect(s.openAt(DateTime(2026, 12, 7, 20)), isFalse);
+      expect(s.openAt(DateTime(2026, 12, 6, 10)), isFalse); // Sunday
+      expect(s.hoursText, '9:00 am – 8:00 pm · closed Sun');
+      final n = LocalSvc(opens: '18:00', closes: '02:00', closed: {7});
+      expect(n.openAt(DateTime(2026, 12, 6, 1)), isTrue); // Saturday night
+      expect(n.openAt(DateTime(2026, 12, 7, 1)), isFalse); // Sunday night
+      expect(LocalSvc(opens: '00:00', closes: '24:00').openAt(DateTime(2026, 12, 7, 3)), isTrue);
+      expect(LocalSvc().openAt(DateTime(2026, 12, 7, 3)), isNull);
+    });
+    test('phone and WhatsApp links', () {
+      expect(LocalSvc.telUrl('+91 98400 12345'), 'tel:+919840012345');
+      expect(LocalSvc.waUrl('98400 12345'), 'https://wa.me/919840012345');
+      expect(LocalSvc.waUrl('09840012345'), 'https://wa.me/919840012345');
+      expect(LocalSvc.waUrl('+44 7700 900123'), 'https://wa.me/447700900123');
+    });
+    test('which places of a trip need a pass', () {
+      final falls = Place(n: 'Dudhsagar Falls', a: 15.3144, o: 74.3143), beach = Place(n: 'Baga Beach', a: 15.5553, o: 73.7517);
+      final t = Trip()
+        ..id = 't'
+        ..name = 'Goa'
+        ..lat = 15.4909
+        ..lng = 73.8278
+        ..dFrom = '2027-01-10'
+        ..places = [falls, beach];
+      LocalServices.i.setArea('test', [
+        LocalSvc(id: 'p1', kind: 'pass', name: 'Jeep permit', area: 'Dudhsagar', lat: 15.32, lng: 74.32, daysBefore: 3),
+        LocalSvc(id: 'r1', kind: 'rental', name: 'Goa Bikes', area: 'Goa', lat: 15.49, lng: 73.82, radiusKm: 30),
+        LocalSvc(id: 'r2', kind: 'rental', name: 'Ooty Bikes', area: 'Ooty', lat: 11.41, lng: 76.7, radiusKm: 30),
+      ]);
+      final need = LocalServices.i.toBook(t);
+      expect(need.length, 1);
+      expect(need.first.at, ['Dudhsagar Falls']);
+      expect(need.first.s.bookBy(t.dFrom), DateTime(2027, 1, 7));
+      expect(LocalServices.i.needsPass(falls), isTrue);
+      expect(LocalServices.i.needsPass(beach), isFalse);
+      expect(LocalServices.i.forTrip(t, 'rental').map((s) => s.id), ['r1']);
+      t.booked.add('p1');
+      expect(LocalServices.i.toBook(t), isEmpty);
+      expect(Trip.fromJson(t.toJson()).booked, ['p1']);
     });
   });
 

@@ -28,6 +28,24 @@ mixin TripsM on AppBase {
       if (dest == d) render();
     });
     Reviews.i.loadNear(d.lat, d.lng);
+    // rentals, guides and places that need a gate pass
+    LocalServices.i.loadNear(d.lat, d.lng).then((_) => passCheck(d));
+  }
+
+  /// Tells the user once that a saved trip has places to book before going, and once more when the time to book is
+  /// nearly over. Nothing more when the pass is ticked as booked.
+  void passCheck(Trip d) {
+    final f = passFn;
+    if (f == null || dest?.id != d.id || d.draft || d.done || navOn) return;
+    final l = LocalServices.i.toBook(d);
+    if (l.isEmpty) return;
+    final from = parseYmd(d.dFrom), now = DateTime.now();
+    final left = from == null ? 999 : from.difference(DateTime(now.year, now.month, now.day)).inDays;
+    final ids = [for (final x in l) '${x.s.id}${left <= x.s.daysBefore + 2 ? '!' : ''}']..sort();
+    final seen = asList(Store.ls('passSeen:${d.id}')).map(toS).toSet();
+    if (ids.every(seen.contains)) return;
+    Store.lsSet('passSeen:${d.id}', {...seen, ...ids}.toList());
+    f(d);
   }
 
   // ---- local storage of trips (per Google account; "guest" when not signed in) ----
@@ -105,6 +123,7 @@ mixin TripsM on AppBase {
       ..created = nowMs()
       ..status = 'planned'
       ..viewed = {}
+      ..booked = []
       ..dFrom = dFrom ?? today()
       ..dTo = dTo ?? dFrom ?? today()
       ..quick = quick

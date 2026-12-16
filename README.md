@@ -38,7 +38,7 @@ Everything is built by GitHub Actions — nothing to install on your laptop.
   entry fee, best time, up to 6 photos + 2 videos, offline queue
 - Help & Support: problem / question / idea / feedback, screenshot, device details, your messages & replies, FAQ
 - Admin (admins only): pending / approved / rejected requests with edit + approve / reject / delete,
-  live places hide / show, place database (add a whole area, search, hide / show), support inbox with replies
+  live places hide / show, rentals / guides / gate passes per location, place database (add a whole area, search, hide / show), support inbox with replies
 
 ## New features (December 2026)
 **Navigation** — spoken turn-by-turn in English / Tamil / Hindi (1 km, 300 m, at the turn; 🔊 on the navigation
@@ -51,6 +51,10 @@ avoid tolls / highways / ferries · petrol, CNG and EV chargers within 2 km of t
 sunrise and sunset spots at the right time (⋯ → day start time) · 💰 budget (fuel, fees, food, stay, tolls, split per
 person) · 🏨 stay / 🍽 eat near each night's last stop · weather and rain warnings per day (Open-Meteo) ·
 ready-made trips curated by admins.
+**Rentals, guides, gate passes** — Admin → Rentals & guides: bike / car rental shops with their vehicles and rent, guides,
+and places that must be booked before the visit (contact, address, opening hours, how far around they apply). Travellers see
+them on trips there; gate passes also show a pop-up when the trip is saved and again when the time to book is nearly over,
+until “I have booked this” is ticked (table `local_services`, `neon/sql/008_local_services.sql`).
 **Social** — group trips (share a trip with a 👥 group, vote 👍 / 👎, see who reached which stop) · 🆘 live trip link
 for WhatsApp (no app needed, ends with the trip) · meet-up point · group expense split.
 **Content** — 1–5 star reviews (Admin → ⭐ Reviews) that also rank the planner's results · 📷 photo diary pinned by the

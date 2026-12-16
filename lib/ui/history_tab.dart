@@ -6,6 +6,7 @@ import 'common.dart';
 import '../core/models.dart';
 import 'settings_sheet.dart';
 import 'sheet_content.dart';
+import 'trip_extras_ui.dart';
 import 'trip_video_3d_sheet.dart';
 import 'trip_video_sheet.dart';
 
@@ -116,6 +117,8 @@ class HistoryTab extends StatelessWidget {
                                     a.openTrip(t);
                                   case 'reopen':
                                     a.reopenTrip(t);
+                                  case 'budget':
+                                    openBudget(context, t); // what was spent, and who owes whom
                                   case 'del':
                                     a.delTrip(t); // shows Undo
                                 }
@@ -123,6 +126,7 @@ class HistoryTab extends StatelessWidget {
                               itemBuilder: (_) => [
                                 menuItem('map', Icons.map_outlined, 'View on map'),
                                 menuItem('reopen', Icons.undo, 'Reopen trip'),
+                                menuItem('budget', Icons.savings_outlined, 'Budget'),
                                 menuItem('del', Icons.delete_outline, 'Delete', color: TG.bad),
                               ],
                             ),

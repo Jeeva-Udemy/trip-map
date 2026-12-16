@@ -11,6 +11,7 @@ import '../state/app_state.dart';
 import 'common.dart';
 import 'content_ui.dart';
 import 'help_sheet.dart';
+import 'services_ui.dart';
 import 'suggest_page.dart';
 import 'settings_sheet.dart';
 
@@ -27,6 +28,7 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
     ('approved', 'Approved', Icons.check_circle_outline),
     ('rejected', 'Rejected', Icons.block),
     ('places', 'Live places', Icons.place_outlined),
+    ('svc', 'Rentals & guides', Icons.two_wheeler),
     ('db', 'Database', Icons.storage_outlined),
     ('support', 'Support', Icons.support_agent),
     ('video', 'Free videos', Icons.movie_creation_outlined),
@@ -53,7 +55,7 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
   }
 
   void _load() {
-    if (const {'db', 'video', 'reviews', 'tpl', 'cand', 'crash'}.contains(st)) {
+    if (const {'svc', 'db', 'video', 'reviews', 'tpl', 'cand', 'crash'}.contains(st)) {
       setState(() => fut = null);
       return;
     }
@@ -118,6 +120,7 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
             child: const Text('Refresh sign-in')),
       ];
     }
+    if (st == 'svc') return [const ServicesAdmin()];
     if (st == 'db') return [const DbAdmin()];
     if (st == 'video') return [const VideoFreeAdmin()];
     if (st == 'reviews') return [const ReviewsAdmin()];

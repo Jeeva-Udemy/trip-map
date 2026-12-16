@@ -25,6 +25,7 @@ import '../services/friends.dart';
 import '../services/group_trip.dart';
 import '../services/hazards.dart';
 import '../services/home_widget_svc.dart';
+import '../services/local_services.dart';
 import '../services/map_extras.dart';
 import '../services/offline_router.dart';
 import '../services/opening_hours.dart';
@@ -146,6 +147,7 @@ abstract class AppBase extends ChangeNotifier {
     // the place list shows the weather per day and the ratings: draw it again when they arrive
     Weather.i.addListener(notifyListeners);
     Reviews.i.addListener(notifyListeners);
+    LocalServices.i.addListener(notifyListeners);
   }
 
   // ---- UI hooks (set by the widgets) ----
@@ -156,6 +158,9 @@ abstract class AppBase extends ChangeNotifier {
       askFn(icon, title, msg, ok, cancel);
   ToastFn toastFn = (m, {btn, fn, ms = 4000}) {};
   void toast(String m, {String? btn, VoidCallback? fn, int ms = 4000}) => toastFn(m, btn: btn, fn: fn, ms: ms);
+
+  /// Shows "Book a gate pass" for a trip (see passCheck).
+  void Function(Trip t)? passFn;
   final camReq = ValueNotifier<CamReq?>(null);
   final sheetReq = ValueNotifier<String>('peek');
   final barMinReq = ValueNotifier<bool>(false);

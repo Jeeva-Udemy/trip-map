@@ -369,6 +369,9 @@ class Trip {
   /// The people on the trip, for "who paid" (Budget → Spent). Empty = just you.
   List<String> crew = [];
 
+  /// Gate passes the user ticked as booked (ids, see LocalServices).
+  List<String> booked = [];
+
   /// Days the user chose to keep all their places on, although they don't fit in the day ("Keep all").
   /// Day number → how many places it had then (asked again when that changes).
   Map<String, int> keepAll = {};
@@ -425,6 +428,7 @@ class Trip {
       if (photos.isNotEmpty) 'photos': photos,
       if (spend.isNotEmpty) 'spend': spend,
       if (crew.isNotEmpty) 'crew': crew,
+      if (booked.isNotEmpty) 'booked': booked,
       if (keepAll.isNotEmpty) 'keepAll': keepAll,
     };
   }
@@ -470,6 +474,7 @@ class Trip {
       ..photos = asList(j['photos']).map(asMap).toList()
       ..spend = asList(j['spend']).map(asMap).toList()
       ..crew = asList(j['crew']).map(toS).where((x) => x.isNotEmpty).toList()
+      ..booked = asList(j['booked']).map(toS).toList()
       ..keepAll = asMap(j['keepAll']).map((k, v) => MapEntry(k, toI(v)));
     return t;
   }

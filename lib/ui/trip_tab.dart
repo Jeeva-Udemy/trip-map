@@ -5,6 +5,7 @@ import '../core/static_data.dart';
 import '../core/util.dart';
 import '../services/backend.dart';
 import '../services/geocode.dart';
+import '../services/local_services.dart';
 import '../services/net.dart';
 import '../services/reviews.dart';
 import 'ac_field.dart';
@@ -189,7 +190,7 @@ class _TripTabState extends State<TripTab> {
               value: a.tpSel.containsKey(p.key),
               onChanged: (v) => setState(() => v == true ? a.tpSel[p.key] = 1 : a.tpSel.remove(p.key)),
               title: Text(p.n, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('${Reviews.i.of(p) != null ? '${Reviews.i.of(p)!.text} · ' : ''}${p.t}', style: TextStyle(color: TG.mu, fontSize: TS.s)),
+              subtitle: Text('${Reviews.i.of(p) != null ? '${Reviews.i.of(p)!.text} · ' : ''}${p.t}${LocalServices.i.needsPass(p) ? ' · gate pass needed' : ''}', style: TextStyle(color: TG.mu, fontSize: TS.s)),
               secondary: Text('${p.d.toStringAsFixed(1)} km from centre', style: const TextStyle(fontSize: TS.s)),
             ),
           if (a.tpLive) Row(children: [spin(), gap(8), mu('Still looking for more places…')]),

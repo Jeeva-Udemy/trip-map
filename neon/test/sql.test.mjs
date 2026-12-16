@@ -106,3 +106,18 @@ describe('friends offline trail', () => {
     expect((await q(`select lat from friend_members where email='hill@x'`)).rows[0].lat).toBe(11.5);
   });
 });
+
+describe('rentals, guides and gate passes', () => {
+  const save = (id, kind, name, vehicles = []) => q(sqlAfter("case 'svSave'"), [id, kind, name, 'Goa', 15.5, 73.8, 30, 'Main road', '9840012345', '',
+    '09:00', '20:00', '7', JSON.stringify(vehicles), '', '', '', 0, '', '', 'admin@x']);
+  test('saving twice with the same id changes it and keeps its hidden state', async () => {
+    await save('L1', 'rental', 'Goa Bikes', [{ t: 'scooter', n: 'Activa', r: '₹400 / day' }]);
+    await q('update local_services set active=false where id=$1', ['L1']);
+    await save('L1', 'rental', 'Goa Bikes & Cars', [{ t: 'car', n: 'Swift', r: '₹1500 / day' }]);
+    const { rows } = await q('select name, active, vehicles from local_services');
+    expect(rows).toEqual([{ name: 'Goa Bikes & Cars', active: false, vehicles: [{ t: 'car', n: 'Swift', r: '₹1500 / day' }] }]);
+  });
+  test('only the three kinds are accepted', async () => {
+    await expect(save('L2', 'hotel', 'x')).rejects.toThrow();
+  });
+});

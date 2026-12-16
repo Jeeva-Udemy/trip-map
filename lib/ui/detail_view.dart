@@ -9,6 +9,7 @@ import '../services/details.dart';
 import '../services/net.dart';
 import 'common.dart';
 import 'content_ui.dart';
+import 'services_ui.dart';
 import 'sheet_content.dart';
 
 /// Place details: photos, description, entry fee, best time and how to get there.
@@ -94,6 +95,7 @@ class DetailView extends StatelessWidget {
       _line(context, Icons.event_available, _timeText(p), p.season.isNotEmpty || p.tod.isNotEmpty ? 'Update' : 'Suggest best time',
           () => reportTime(context, p)),
       hoursLine(p, (parseYmd(a.dest?.dFrom) ?? DateTime.now()).add(Duration(days: a.nDays() > 1 ? o.day : 0))),
+      PlaceServices(p), // gate pass to book, guides, rentals
       PlaceReviews(p),
       gap(8),
       if (info == null)

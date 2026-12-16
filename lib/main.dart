@@ -21,6 +21,7 @@ import 'ui/help_sheet.dart';
 import 'ui/history_tab.dart';
 import 'ui/login_page.dart';
 import 'ui/map_tab.dart';
+import 'ui/services_ui.dart';
 import 'ui/trip_tab.dart';
 import 'ui/trip_video_sheet.dart';
 
@@ -94,6 +95,7 @@ class _TourGuideAppState extends State<TourGuideApp> with WidgetsBindingObserver
     });
     app.toastFn = (m, {btn, fn, ms = 4000}) => toastKey.currentState?.show(m, btn: btn, fn: fn, ms: ms);
     app.askFn = permPopup;
+    app.passFn = passPopup;
     Net.onToast = (m) => app.toast(m, ms: 6000);
     Voice.i.onTip = (m) => app.toast(m, ms: 7000);
     // the live-trip link sends where you are (and the time left while navigating)

@@ -30,6 +30,8 @@ const faq = [
       'Yes. While online, open a trip, then Settings (your picture on the search bar) → “Save this trip offline”. The map, route, places and photos are kept on your phone.'),
   ('How do I add a stop on the way?',
       'On the Map tab, open the search bar, tap the ⊕ (Add a stop) button, type the place and tap Go. Drag the handle on the left of a stop to reorder it, ✕ removes it.'),
+  ('Where do I find bike rentals, guides and gate passes?',
+      'Open a trip on the map: “Bike & car rentals” and “Guides” are above the list of places when we know some there. Places that must be booked before you go are marked “Gate pass needed”, and the app reminds you. Tick “I have booked this” to stop the reminder.'),
   ('A place is missing or wrong — what do I do?',
       'Use “Add place” on the map to suggest it with photos. An admin checks it and it then appears for everyone. For wrong details, send us a Problem here.'),
   ('Where are my trips saved?',

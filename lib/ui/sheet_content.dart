@@ -10,6 +10,7 @@ import '../services/details.dart';
 import '../services/geocode.dart';
 import '../services/day_plan.dart';
 import '../services/live_share.dart';
+import '../services/local_services.dart';
 import '../services/reviews.dart';
 import '../services/routing.dart';
 import '../state/app_state.dart';
@@ -18,6 +19,7 @@ import 'friends_sheet.dart';
 import 'detail_view.dart';
 import 'nav_extras_ui.dart';
 import 'route_extras_ui.dart';
+import 'services_ui.dart';
 import 'settings_sheet.dart';
 import 'trip_video_3d_sheet.dart';
 import 'trip_video_sheet.dart';
@@ -128,6 +130,7 @@ class SheetContent extends StatelessWidget {
                     ],
                   ]),
                 ),
+                if (a.tab == 'todo') TripServices(a.dest!), // gate passes to book, rentals, guides
                 // a completed trip can't be changed: "Choose" is off (shows the list) until it is reopened
                 if (a.tab == 'todo' || (a.tab == 'pick' && (a.dest?.done ?? false))) TodoList(),
                 if (a.tab == 'done') VisitedList(),
@@ -367,7 +370,9 @@ Future<void> saveDraftDialog(BuildContext context, Trip t) async {
         app.saveDraft(t, nm.text.trim(), f, to);
         return null;
       });
-  if (ok) app.toast('Saved to Your trips', btn: 'Open', ms: 6000, fn: () => app.go('trip'));
+  if (!ok) return;
+  app.toast('Saved to Your trips', btn: 'Open', ms: 6000, fn: () => app.go('trip'));
+  app.passCheck(t);
 }
 
 /// A date picker field (yyyy-mm-dd).
@@ -728,6 +733,7 @@ List<Widget> placeMeta(Place p) {
   return [
     if (rt != null) iconText(Icons.star_rounded, rt.text.replaceFirst('★ ', ''), color: const Color(0xFFE8A70A)),
     iconText(catIcon(p.t), p.t),
+    if (!(app.dest?.done ?? false) && LocalServices.i.needsPass(p, app.dest)) iconText(Icons.confirmation_number_outlined, 'Gate pass needed', color: TG.warn),
     if (p.own == 'private') iconText(Icons.lock_outline, 'Private property'),
     if (p.fee.isNotEmpty) iconText(Icons.confirmation_number_outlined, p.fee),
     if (p.season.isNotEmpty)
@@ -1051,7 +1057,7 @@ class _PickListState extends State<PickList> {
           value: a.pickSel.containsKey(p.key),
           onChanged: (v) => setState(() => v == true ? a.pickSel[p.key] = 1 : a.pickSel.remove(p.key)),
           title: Text(p.n, style: const TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: Text('${p.t}${a.isV(p) ? ' · visited' : ''}', style: TextStyle(color: TG.mu, fontSize: TS.s)),
+          subtitle: Text('${p.t}${a.isV(p) ? ' · visited' : ''}${LocalServices.i.needsPass(p, a.dest) ? ' · gate pass needed' : ''}', style: TextStyle(color: TG.mu, fontSize: TS.s)),
           secondary: Text(a.distTxt(p), style: const TextStyle(fontSize: TS.s)),
           controlAffinity: ListTileControlAffinity.leading,
         ),
