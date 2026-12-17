@@ -29,7 +29,7 @@ Everything is built by GitHub Actions — nothing to install on your laptop.
   travels it, places pop up, then a summary. 9:16, 1:1 or 16:9, 10–30 s, HD or Full HD, satellite or map.
   Share / save to gallery on phones, download on the web (Chrome, Edge, Safari 16.4+)
 - Save offline: road route, places, photos and map tiles (tiles on Android / iOS)
-- Map types: Map / Satellite with names / Hybrid; OpenStreetMap(Esri) or TomTom maps; traffic layer
+- Map types: Map / Satellite with names / Hybrid; OpenStreetMap(Esri) or TomTom maps, Google's map for admins; traffic layer
 - Set start on map, open the trip in Google Maps (split by day / 10 stops)
 - Trip tab: profile & backup status, plan by dates + destination + radius, tick places, your trips
   (open / finish / delete with undo), seasonal ideas, my place suggestions
@@ -108,6 +108,21 @@ needs an Apple entitlement); the iOS home-screen widget needs a WidgetKit extens
 5. Optional: export the other Google Sheet tabs (Requests, Places, Fees, Support) as CSV into `neon/data/`
    named `requests.csv`, `places.csv`, `fees.csv`, `support.csv` and run the import again.
 
+### 4b. Google map for admins (optional)
+1. Google Cloud Console: a project with **billing** (country India), **Map Tiles API**, **Places API (New)** and **Routes API** enabled.
+2. Create an **API key**: API restriction = only these three, application restriction = None (the server uses it, and the
+   key never leaves it). Set a daily quota for 2D tiles and a budget alert.
+3. GitHub secret `GOOGLE_MAPS_KEY`; optional variable `GOOGLE_TILES_PER_DAY` (default 3000 for all admins together).
+4. Actions → **Deploy backend (Neon)**, then open `<BACKEND_URL>/gm-check`: it says whether it works, or what to fix.
+5. In the app, as an admin: Map → Layers → Map source → **Google**.
+
+With the Google map on, admins also get Google's search suggestions (map search box), rating / hours / photos (place
+details) and routes with live traffic (route options, car and two-wheeler). They are shown only: never saved in trips, recent
+searches or the database, and not used for voice navigation (Google's terms). Limits per 24 hours for all admins together are in
+`GM_DATA` in `neon/functions/api.ts` (2000 suggestions, 200 places, 200 photos, 1000 routes, 200 two-wheeler routes).
+
+Not for offline maps or the location picker: Google's terms don't allow storing its map or copying places from it.
+
 ### 5. GitHub Pages
 Settings → Pages → Source: **GitHub Actions**, then re-run the workflow.
 Web app: `https://<your-user>.github.io/<repo-name>/`
@@ -173,6 +188,7 @@ If the **Check code** step shows errors, copy them from the log and send them to
 | Database password (`DATABASE_URL`) | Neon only — injected into the function; the workflow fetches it at run time and masks it | Never |
 | `NEON_API_KEY` | GitHub secret | Never |
 | TomTom key | GitHub secret → function environment (`/tt/` proxy adds it) | Never |
+| `GOOGLE_MAPS_KEY` (admins' Google map) | GitHub secret → function environment (`/gm/` proxy adds it, admins only) | Never |
 | Admin emails | GitHub variable → function environment | Never |
 | Android upload key | GitHub secrets `ANDROID_KEYSTORE_B64` + alias / passwords (written to `android/key.properties` during the build, then deleted) | Never |
 | `APP_SECRET` (signs app passes and video tickets) | GitHub secret → function environment | Never |

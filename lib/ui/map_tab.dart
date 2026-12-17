@@ -7,6 +7,7 @@ import '../core/store.dart';
 import '../core/util.dart';
 import '../services/diary_store.dart';
 import '../services/friends.dart';
+import '../services/google_map.dart';
 import '../services/map_extras.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
@@ -287,12 +288,16 @@ class _MapTabState extends State<MapTab> {
                               right: 74,
                               bottom: above + (wide ? 6 : 8),
                               child: IgnorePointer(
-                                child: Text(MapStyle.attribution(MapStyle.lyr()),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: TS.xs, color: TG.tx, shadows: [
-                                      Shadow(blurRadius: 4, color: TG.light ? Colors.white : Colors.black),
-                                    ])),
+                                child: ListenableBuilder(
+                                  // the Google map going on / off, and its copyright line for what is on screen
+                                  listenable: Listenable.merge([GMap.copyright, Net.ttChanged]),
+                                  builder: (context, _) => Text(MapStyle.attribution(MapStyle.lyr()),
+                                      maxLines: GMap.on ? 3 : 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: TS.xs, color: TG.tx, shadows: [
+                                        Shadow(blurRadius: 4, color: TG.light ? Colors.white : Colors.black),
+                                      ])),
+                                ),
                               ),
                             ),
                         ]);
@@ -520,10 +525,10 @@ class _MapTabState extends State<MapTab> {
                 contentPadding: EdgeInsets.zero,
                 secondary: const Icon(Icons.traffic_outlined),
                 title: const Text('Live traffic'),
-                subtitle: mu(Net.ttOn() ? 'Green = moving, orange / red = slow' : 'Needs internet and the TomTom service', size: TS.s),
+                subtitle: mu(Net.ttOn() || GMap.on ? 'Green = moving, orange / red = slow' : 'Needs internet and the TomTom service', size: TS.s),
                 value: MapStyle.traffic(),
                 onChanged: (v) {
-                  if (!Net.ttOn()) {
+                  if (!Net.ttOn() && !GMap.on) {
                     a.toast('The traffic layer needs a TomTom key and internet');
                     return;
                   }
@@ -531,23 +536,47 @@ class _MapTabState extends State<MapTab> {
                   done();
                 },
               ),
-              if (hasKey) ...[
+              if (hasKey || GMap.allowed) ...[
                 gap(6),
                 mu('Map source'),
                 gap(6),
                 SegmentedButton<String>(
                   showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(value: 'osm', label: Text('OpenStreetMap')),
-                    ButtonSegment(value: 'tomtom', label: Text('TomTom')),
+                  segments: [
+                    // (short name: three have to fit on a phone)
+                    ButtonSegment(value: 'osm', label: Text(hasKey && GMap.allowed ? 'OSM' : 'OpenStreetMap')),
+                    if (hasKey) const ButtonSegment(value: 'tomtom', label: Text('TomTom')),
+                    if (GMap.allowed) const ButtonSegment(value: 'google', label: Text('Google')),
                   ],
-                  selected: {Net.prov() == 'tomtom' ? 'tomtom' : 'osm'},
-                  onSelectionChanged: (v) {
+                  selected: {
+                    GMap.wanted
+                        ? 'google'
+                        : hasKey && Net.prov() == 'tomtom'
+                            ? 'tomtom'
+                            : 'osm'
+                  },
+                  onSelectionChanged: (v) async {
                     Store.lsSet('prov', v.first);
                     Net.ttDown = 0;
+                    GMap.why = '';
+                    final f = GMap.start(force: true); // asks the server first; does nothing for the other two
                     done();
+                    await f;
+                    if (context.mounted) done();
                   },
                 ),
+                if (GMap.allowed) ...[
+                  gap(6),
+                  mu(
+                      !GMap.wanted
+                          ? 'Google is shown to admins only.'
+                          : GMap.on
+                              ? 'Google map is on (admins only): also Google’s search suggestions, place details and routes. Everything counts towards the daily limits. Don’t copy places or addresses from it into the app.'
+                              : GMap.busy
+                                  ? 'Connecting to the Google map…'
+                                  : 'The normal map is shown. ${GMap.why}',
+                      size: TS.s),
+                ],
               ],
               gap(12),
               mu(Net.online
@@ -627,6 +656,7 @@ class _MapTabState extends State<MapTab> {
               Expanded(
                   child: AcField(
                       ctrl: a.q0Ctrl,
+                      google: true,
                       hint: 'Start (e.g. Dharmapuri or My location)',
                       onPick: (_) {
                         if (a.qCtrl.text.trim().isNotEmpty && !a.busy) a.search();
@@ -665,6 +695,7 @@ class _MapTabState extends State<MapTab> {
                     Expanded(
                         child: AcField(
                             ctrl: a.stp[i].ctrl,
+                            google: true,
                             hint: 'Stop ${i + 1} (e.g. Erode)',
                             myLoc: false,
                             onChanged: (v) => a.stopText(i, v),
@@ -682,6 +713,7 @@ class _MapTabState extends State<MapTab> {
               Expanded(
                   child: AcField(
                       ctrl: a.qCtrl,
+                      google: true,
                       hint: 'Destination (e.g. Yercaud)',
                       onPick: (_) {
                         if (!a.busy) a.search();

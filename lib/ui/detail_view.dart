@@ -9,6 +9,7 @@ import '../services/details.dart';
 import '../services/net.dart';
 import 'common.dart';
 import 'content_ui.dart';
+import 'google_ui.dart';
 import 'services_ui.dart';
 import 'sheet_content.dart';
 
@@ -97,6 +98,7 @@ class DetailView extends StatelessWidget {
       hoursLine(p, (parseYmd(a.dest?.dFrom) ?? DateTime.now()).add(Duration(days: a.nDays() > 1 ? o.day : 0))),
       PlaceServices(p), // gate pass to book, guides, rentals
       PlaceReviews(p),
+      GooglePlaceBox(p), // admins, while the Google map is on
       gap(8),
       if (info == null)
         const Skel(1)

@@ -4,12 +4,14 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../core/config.dart';
 import '../core/store.dart';
+import 'google_map.dart';
 import 'net.dart';
 
 /// Map pictures.
 ///  - 'map' (default): a clean vector map drawn by the app (OpenFreeMap / OpenStreetMap data, free, no key),
 ///    light like Google Maps by day, dark navy like a car screen at night; Esri street map when offline.
 ///  - 'sat' / 'hyb': satellite photos (Esri), or TomTom when chosen.
+///  - admins can also choose Google's map (see [GMap]).
 class MapStyle {
   static const _e = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
   static const esri = {
@@ -24,6 +26,13 @@ class MapStyle {
       '${_e}Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'
     ],
   };
+
+  /// Set while a style without Google is built (see [build]).
+  static bool _noGoogle = false;
+  static bool _google() => !_noGoogle && GMap.on;
+
+  /// Which Google map is shown: map / dark / terrain / sat / hyb.
+  static String googleKind() => GMap.kind(lyr(), dark: theme() == 'dark', hills: terrain());
 
   static String lyr() {
     final v = Store.ls('lyr')?.toString();
@@ -42,20 +51,20 @@ class MapStyle {
   static bool darkBase(bool appLight) {
     final l = lyr();
     if (l == 'sat' || l == 'hyb') return true;
-    if (vector() || Net.ttTiles()) return dark(appLight);
+    if (vector() || Net.ttTiles() || _google()) return dark(appLight);
     return false; // Esri street map is always light
   }
 
   /// The vector map — online, and offline too: "Save offline" stores this same map on the phone, so it keeps
   /// drawing from there. (Switching to a different map when offline showed an empty map: that one wasn't saved.)
-  static bool vector() => lyr() == 'map' && !Net.ttTiles();
+  static bool vector() => lyr() == 'map' && !Net.ttTiles() && !_google();
 
   /// Satellite / Hybrid drawn like Google Maps: sharp photos with the app's own crisp roads and names on top
   /// (online; offline the saved Esri pictures are used).
-  static bool satVector() => (lyr() == 'sat' || lyr() == 'hyb') && !Net.ttTiles();
+  static bool satVector() => (lyr() == 'sat' || lyr() == 'hyb') && !Net.ttTiles() && !_google();
 
   /// Changes when the map has to be drawn again (map colours, vector ↔ offline pictures, hills).
-  static String key(bool appLight) => '${dark(appLight)}|${vector()}|${satVector()}|${terrain()}';
+  static String key(bool appLight) => '${dark(appLight)}|${vector()}|${satVector()}|${terrain()}|${GMap.on ? GMap.pass.hashCode : ''}';
 
   /// Hills on the map: shaded relief everywhere, real 3D terrain in the browser (MapLibre GL JS).
   /// Free Terrarium elevation tiles (Mapzen / AWS open data). Tilt the map with two fingers to see it.
@@ -97,6 +106,7 @@ class MapStyle {
 
   static List<String> tiles(String l0, bool light, {bool forOffline = false}) {
     final l = l0 == 'classic' ? 'map' : l0;
+    if (!forOffline && _google()) return [GMap.tiles(googleKind(), traffic())];
     if (!forOffline && Net.ttTiles()) {
       final t = '${Net.ttBase()}map/1/tile/';
       final st = light ? 'main' : 'night';
@@ -111,6 +121,7 @@ class MapStyle {
   }
 
   static int maxZoomOf(String url) {
+    if (url.contains('/gm/tile/')) return url.contains('/sat/') || url.contains('/hyb/') ? 19 : 20;
     if (url.contains('api.tomtom.com') || url.contains('/tt/')) return 18;
     if (url.contains('World_Imagery')) return 17; // satellite photos
     if (url.contains('/Reference/')) return 16; // names / roads drawn on top of the satellite photos
@@ -118,6 +129,7 @@ class MapStyle {
   }
 
   static String attribution(String l0) {
+    if (_google()) return 'Google Maps${GMap.copyright.value.isNotEmpty ? ' · ${GMap.copyright.value}' : ''}';
     if (Net.ttTiles()) return l0 == 'map' || l0 == 'classic' ? 'Map © TomTom' : 'Imagery and labels © TomTom';
     if (satVector()) return 'Imagery © Esri, Maxar, Earthstar Geographics · Roads and names © OpenStreetMap contributors';
     if (l0 == 'map' && vector()) return '© OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors';
@@ -130,7 +142,18 @@ class MapStyle {
   }
 
   /// MapLibre style JSON with raster layers + fonts for the app's own labels.
-  static String build({required bool light, bool forOffline = false}) {
+  /// [google] false: never Google's map, even when the admin chose it (Google's terms don't allow taking places and
+  /// addresses from its map into our own database, so the location picker uses the normal map).
+  static String build({required bool light, bool forOffline = false, bool google = true}) {
+    _noGoogle = !google;
+    try {
+      return _build(light: light, forOffline: forOffline);
+    } finally {
+      _noGoogle = false;
+    }
+  }
+
+  static String _build({required bool light, required bool forOffline}) {
     final l = lyr();
     final dk = dark(light);
     // the offline copy is the same map as on screen (TomTom tiles and traffic can't be saved)
@@ -153,7 +176,7 @@ class MapStyle {
       sources['base$i'] = {'type': 'raster', 'tiles': [t[i]], 'tileSize': 256, 'maxzoom': maxZoomOf(t[i])};
       layers.add({'id': 'base$i', 'type': 'raster', 'source': 'base$i'});
     }
-    if (!forOffline && traffic() && Net.ttOn()) {
+    if (!forOffline && traffic() && Net.ttOn() && !_google()) { // (Google's pictures have their own traffic)
       sources['traffic'] = {
         'type': 'raster',
         'tiles': ['${Net.ttBase()}traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?thickness=6&${Net.ttQ()}'],
@@ -162,7 +185,7 @@ class MapStyle {
       layers.add({'id': 'traffic', 'type': 'raster', 'source': 'traffic'});
     }
     final st = {'version': 8, 'glyphs': Cfg.glyphs, 'sources': sources, 'layers': layers};
-    return jsonEncode(forOffline ? st : _withTerrain(st, dk));
+    return jsonEncode(forOffline || _google() ? st : _withTerrain(st, dk)); // (Google has its own hills)
   }
 
   // ---------------------------------------------------------------- the app's own vector map
