@@ -3,11 +3,9 @@ import 'package:flutter_map_app/core/place_types.dart';
 import 'package:flutter_map_app/services/budget.dart';
 import 'package:flutter_map_app/core/util.dart';
 import 'package:flutter_map_app/core/validate.dart';
-import 'package:flutter_map_app/services/google_map.dart';
 import 'package:flutter_map_app/services/local_services.dart';
 import 'package:flutter_map_app/services/opening_hours.dart';
 import 'package:flutter_map_app/services/road_in.dart';
-import 'package:flutter_map_app/ui/google_ui.dart';
 import 'package:flutter_map_app/services/video_access.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -87,25 +85,6 @@ void main() {
       expect(k('attraction', 'Yercaud Lake'), 'lake');
       expect(k('attraction', 'Something'), 'other');
     });
-  });
-
-  test('which Google map is shown for the app’s map settings', () {
-    expect(GMap.kind('map', dark: false, hills: false), 'map');
-    expect(GMap.kind('map', dark: false, hills: true), 'terrain');
-    expect(GMap.kind('map', dark: true, hills: true), 'dark');
-    expect(GMap.kind('sat', dark: true, hills: true), 'sat');
-    expect(GMap.kind('hyb', dark: false, hills: false), 'hyb');
-  });
-
-  test('Google answers are read safely', () {
-    final p = GPlace({'name': 'Baga Beach', 'rating': 4, 'count': 900, 'open': null, 'photos': [{'n': 'places/a/photos/b', 'by': 'Ravi'}]});
-    expect(p.rating, 4.0);
-    expect(p.open, isNull);
-    expect(p.lat.isNaN, isTrue);
-    expect(p.photos.single.by, 'Ravi');
-    final r = GRoute({'min': 84, 'free': 80, 'km': 61.2, 'pts': [[9.98, 76.3], [10.3, 76.9], []]});
-    expect(r.delay, 4);
-    expect(r.pts.length, 2);
   });
 
   group('the chosen road decides which place comes first', () {

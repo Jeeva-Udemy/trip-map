@@ -13,13 +13,11 @@ import '../core/models.dart';
 import '../core/store.dart';
 import '../core/util.dart';
 import '../services/friends.dart';
-import '../services/google_map.dart';
 import '../services/map_extras.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
 import '../state/app_state.dart';
 import 'common.dart';
-import 'google_ui.dart';
 
 const _rt = '#1a73e8', _vc = '#8a939c';
 
@@ -47,22 +45,11 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   // TomTom going up / down only matters when the picture uses it (TomTom tiles or the traffic layer):
   // otherwise a TomTom hiccup re-drew the whole map for nothing.
   String _key() =>
-      '${MapStyle.lyr()}|${Net.prov()}|${MapStyle.traffic() && (GMap.on || Net.ttOn())}|${MapStyle.key(TG.light)}|${Net.ttTiles()}';
+      '${MapStyle.lyr()}|${Net.prov()}|${MapStyle.traffic() && Net.ttOn()}|${MapStyle.key(TG.light)}|${Net.ttTiles()}';
 
   /// Where the camera was: a re-created map (new style, internet lost / back) opens here
   /// instead of zoomed out over the whole country.
   static CameraPosition? _lastCam;
-
-  /// The Google map needs its copyright line for what is on screen.
-  Future<void> _googleLine() async {
-    final m = c;
-    if (!GMap.on || m == null) return;
-    try {
-      final b = await m.getVisibleRegion();
-      GMap.view(MapStyle.googleKind(), MapStyle.traffic(), b.northeast.latitude, b.southwest.latitude, b.northeast.longitude,
-          b.southwest.longitude, m.cameraPosition?.zoom ?? 12);
-    } catch (_) {}
-  }
 
   void _saveCam() {
     final cp = c?.cameraPosition;
@@ -83,8 +70,6 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     app.camReq.addListener(_cam);
     Net.ttChanged.addListener(_restyle);
     Net.onlineChanges.addListener(_restyle);
-    Net.onlineChanges.addListener(GMap.start);
-    GMap.start(); // an admin who chose the Google map last time
   }
 
   @override
@@ -95,7 +80,6 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     app.camReq.removeListener(_cam);
     Net.ttChanged.removeListener(_restyle);
     Net.onlineChanges.removeListener(_restyle);
-    Net.onlineChanges.removeListener(GMap.start);
     _deb?.cancel();
     _tk.dispose();
     super.dispose();
@@ -186,7 +170,6 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
 
   /// Map type / provider / traffic / theme changed → new style.
   void _restyle() {
-    if (!GMap.on) GRoutes.mapGone(); // Google's routes may only be on Google's map
     final k = _key();
     if (k == styleKey) return;
     styleKey = k;
@@ -231,8 +214,6 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   void restyle() => _restyle();
 
   void _changed() {
-    if (!GMap.on) GRoutes.mapGone();
-    if (GMap.wanted && !GMap.on) GMap.start(); // signed in as admin just now (it waits between tries)
     if (_key() != styleKey) {
       _restyle();
       return;
@@ -245,7 +226,6 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     final m = c;
     Log.add('map: style loaded${m == null ? ' (no map yet)' : ''}');
     if (m == null) return;
-    _googleLine();
     _sent.clear();
     _navInset = false; // a new map starts without the navigation offset
     final empty = {'type': 'FeatureCollection', 'features': <dynamic>[]};
@@ -1248,7 +1228,6 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
         onMapLongClick: (pt, ll) => _dropPin(ll),
         onCameraIdle: () {
           _saveCam();
-          _googleLine();
           if (app.trk.on || app.pinPt != null) _sync();
         },
       ),

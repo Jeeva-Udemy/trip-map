@@ -5,12 +5,10 @@ import 'package:flutter/material.dart';
 import '../core/models.dart';
 import '../core/util.dart';
 import '../services/autocomplete.dart';
-import '../services/google_map.dart';
 import '../services/net.dart';
 import '../services/picks.dart';
 import '../services/place_files.dart';
 import 'common.dart';
-import 'google_ui.dart';
 
 /// A text field with instant, typo-tolerant place suggestions (like Google Maps).
 class AcField extends StatefulWidget {
@@ -23,19 +21,8 @@ class AcField extends StatefulWidget {
 
   /// Show "📍 Your live location" at the top of the suggestions.
   final bool myLoc;
-
-  /// Also ask Google (admins, while the Google map is on). Only for the boxes on the map itself.
-  final bool google;
   const AcField(
-      {super.key,
-      required this.ctrl,
-      required this.hint,
-      this.onPick,
-      this.onSubmit,
-      this.onChanged,
-      this.prefix,
-      this.myLoc = true,
-      this.google = false});
+      {super.key, required this.ctrl, required this.hint, this.onPick, this.onSubmit, this.onChanged, this.prefix, this.myLoc = true});
   @override
   State<AcField> createState() => _AcFieldState();
 }
@@ -48,11 +35,6 @@ class _AcFieldState extends State<AcField> {
   bool _loading = false;
   int _seq = 0;
   Timer? _t;
-
-  // Google's suggestions, and the id that joins one search's typing and the place opened after it (billed together)
-  List<GSug> _g = [];
-  Timer? _gt;
-  String _gs = '', _gMsg = '';
 
   @override
   void initState() {
@@ -69,7 +51,6 @@ class _AcFieldState extends State<AcField> {
   @override
   void dispose() {
     _t?.cancel();
-    _gt?.cancel();
     _close();
     _focus.dispose();
     super.dispose();
@@ -112,7 +93,6 @@ class _AcFieldState extends State<AcField> {
     final q = widget.ctrl.text.trim();
     final seq = ++_seq;
     _t?.cancel();
-    _google(q, seq);
     if (q.isEmpty) {
       _items = AC.recent();
       _loading = false;
@@ -141,47 +121,6 @@ class _AcFieldState extends State<AcField> {
     });
   }
 
-  void _google(String q, int seq) {
-    _gt?.cancel();
-    _gMsg = '';
-    if (!widget.google || !GMap.on || q.length < 3) {
-      _g = [];
-      return;
-    }
-    // (a longer wait than the app's own search: every request counts)
-    _gt = Timer(const Duration(milliseconds: 450), () async {
-      if (_gs.isEmpty) _gs = newId();
-      try {
-        final l = await GMap.suggest(q, _gs, lat: app.gpsPos?.lat, lng: app.gpsPos?.lng);
-        if (seq != _seq || !mounted) return;
-        _g = l;
-        _show();
-      } catch (e) {
-        if (seq != _seq || !mounted) return;
-        _g = []; // the app's own suggestions are still there
-        _gMsg = errMsg(e, ''); // (e.g. the API isn't switched on yet: only admins get here)
-        if (_gMsg.isNotEmpty) _show();
-      }
-    });
-  }
-
-  void _pickGoogle(GSug s) {
-    final id = _gs;
-    _gs = ''; // the next search is a new one
-    _g = [];
-    _close();
-    _focus.unfocus();
-    openGooglePlace(context, s, id, onUse: () {
-      if (!mounted) return;
-      // only the name goes on: the app's own search finds the place
-      final area = s.sub.split(',').first.trim();
-      final t = area.isEmpty || area == 'India' || s.n.contains(area) ? s.n : '${s.n}, $area';
-      widget.ctrl.text = t;
-      widget.onChanged?.call(t);
-      widget.onPick?.call(AcE(t, const [], '', double.nan, double.nan, 'web'));
-    });
-  }
-
   void _pick(AcItem x) {
     // typed words → the place tapped: shared so others typing the same (or misspelt) words find it first
     if (const {'web', 'pf', 'pick'}.contains(x.e.k)) Picks.save(widget.ctrl.text, x.e.n, x.e.sub, x.e.a, x.e.o);
@@ -194,7 +133,7 @@ class _AcFieldState extends State<AcField> {
   }
 
   void _show() {
-    if (!_focus.hasFocus || (_items.isEmpty && _g.isEmpty && _gMsg.isEmpty && !_loading && !_showMe)) {
+    if (!_focus.hasFocus || (_items.isEmpty && !_loading && !_showMe)) {
       _close();
       return;
     }
@@ -269,27 +208,6 @@ class _AcFieldState extends State<AcField> {
                       ]),
                     ),
                   ),
-                if ((_g.isNotEmpty || _gMsg.isNotEmpty) && GMap.on) ...[
-                  Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 2), child: Align(alignment: Alignment.centerLeft, child: googleMark())),
-                  if (_gMsg.isNotEmpty) Padding(padding: const EdgeInsets.fromLTRB(14, 2, 14, 8), child: mu(_gMsg, size: 12)),
-                  for (final s in _g)
-                    InkWell(
-                      onTap: () => _pickGoogle(s),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                        child: Row(children: [
-                          Icon(Icons.travel_explore, size: 20, color: TG.mu),
-                          gap(10),
-                          Expanded(
-                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            _hi(s.n, q),
-                            if (s.sub.isNotEmpty) mu(s.sub, size: 12, maxLines: 1),
-                          ])),
-                        ]),
-                      ),
-                    ),
-                ],
                 if (_loading)
                   Padding(
                       padding: const EdgeInsets.all(12),

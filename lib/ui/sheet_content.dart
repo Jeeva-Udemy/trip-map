@@ -15,7 +15,6 @@ import '../services/reviews.dart';
 import '../services/routing.dart';
 import '../state/app_state.dart';
 import 'common.dart';
-import 'google_ui.dart';
 import 'friends_sheet.dart';
 import 'detail_view.dart';
 import 'nav_extras_ui.dart';
@@ -559,7 +558,6 @@ class RoutesPanel extends StatelessWidget {
             if (k != r.sel) a.pickAlt(k);
           }, best: k == 0 && Routing.ranked(al), ranked: Routing.ranked(al)),
         const AvoidChips(),
-        const GoogleRoutesBox('car'), // admins, while the Google map is on
         ElevationCard(r.pts),
         if (d.stops.isNotEmpty && r.legs.length == d.stops.length + 1)
           Column(children: [
@@ -601,7 +599,6 @@ class RoutesPanel extends StatelessWidget {
           }),
         mu('Two-wheeler routes${a.bikeList.isNotEmpty && a.bikeList.first.src == 'tomtom' ? ' with live traffic' : ''}. Tap a route to see it on the map.',
             size: 12),
-        const GoogleRoutesBox('bike'),
       ];
     }
     return [

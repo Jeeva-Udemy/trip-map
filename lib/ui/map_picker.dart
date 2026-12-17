@@ -40,7 +40,7 @@ class MapPickerPage extends StatefulWidget {
 
 class _MapPickerPageState extends State<MapPickerPage> {
   final q = TextEditingController();
-  late final String style = MapStyle.build(light: TG.light, google: false);
+  late final String style = MapStyle.build(light: TG.light);
   late final CameraPosition first;
   MapLibreMapController? c;
 

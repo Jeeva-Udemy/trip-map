@@ -14,9 +14,6 @@ export default defineConfig({
         TOMTOM_KEY: { value: process.env.TOMTOM_KEY, required: false, onUndefined: 'skip' },
         // optional: the web site your TomTom key is limited to (default: the GitHub Pages address)
         TOMTOM_REFERER: { value: process.env.TOMTOM_REFERER || undefined, required: false, onUndefined: 'skip' },
-        // the Google map for admins (Map Tiles, Places (New) and Routes APIs), and the most pictures of it in 24 hours
-        GOOGLE_MAPS_KEY: { value: process.env.GOOGLE_MAPS_KEY, required: false, onUndefined: 'skip' },
-        GOOGLE_TILES_PER_DAY: { value: process.env.GOOGLE_TILES_PER_DAY, required: false, onUndefined: 'skip' },
         // web sites allowed to call the API from a browser (required: with it missing every site would be allowed)
         ALLOWED_ORIGINS: { value: process.env.ALLOWED_ORIGINS, required: true },
         // signs app passes (TomTom proxy, private photos) and trip video tickets

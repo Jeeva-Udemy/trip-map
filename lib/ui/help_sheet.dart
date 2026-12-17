@@ -10,7 +10,6 @@ import '../core/store.dart';
 import '../core/util.dart';
 import '../services/auth.dart';
 import '../services/backend.dart';
-import '../services/google_map.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
 import 'common.dart';
@@ -54,7 +53,7 @@ String devInfo() {
     'Screen: ${s.width.round()}×${s.height.round()} · ${mq.devicePixelRatio}x',
     'Online: ${Net.online ? 'yes' : 'no'} · Account: ${Auth.signedIn ? 'Google' : 'guest'}',
     'Tab: ${app.curTab}${d != null ? ' · Trip: ${d.titleText}${d.from != null ? ' (from ${d.from!.name})' : ''}' : ''}',
-    'Map: ${MapStyle.lyr()} · ${GMap.on ? 'Google' : Net.ttTiles() ? 'TomTom' : 'Esri/OpenStreetMap'} · TomTom: ${Net.ttAvail() ? 'yes' : 'no'}',
+    'Map: ${MapStyle.lyr()} · ${Net.ttTiles() ? 'TomTom' : 'Esri/OpenStreetMap'} · TomTom: ${Net.ttAvail() ? 'yes' : 'no'}',
     'Time zone: ${DateTime.now().timeZoneName}',
   ].join('\n');
 }

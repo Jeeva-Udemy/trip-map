@@ -121,13 +121,3 @@ describe('rentals, guides and gate passes', () => {
     await expect(save('L2', 'hotel', 'x')).rejects.toThrow();
   });
 });
-
-describe('Google map limit', () => {
-  test('pictures of the last 24 hours are added up, older ones are not', async () => {
-    const m = 30_000_000;
-    await q(`insert into tt_usage (who, minute, n) values ('google', $1, 5), ('google', $2, 100), ('someone', $1, 50)`, [m - 10, m - 1440]);
-    const count = async () => +(await q(sqlAfter('async function gmCount'), [m, 'google'])).rows[0].used;
-    expect(await count()).toBe(6);
-    expect(await count()).toBe(7);
-  });
-});
