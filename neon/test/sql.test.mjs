@@ -2,6 +2,8 @@
 // The SQL is read from api.ts itself, so these tests check the exact statements the server runs.
 // npm test
 import { PGlite } from '@electric-sql/pglite';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
+import { postgis } from '@electric-sql/pglite-postgis';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +23,8 @@ let db;
 const q = (s, p = []) => db.query(s, p);
 
 beforeAll(async () => {
-  db = new PGlite();
+  // the same extensions as on Neon (sql/009_spatial_search.sql): PostGIS for the location index, pg_trgm for name search
+  db = new PGlite({ extensions: { postgis, pg_trgm } });
   const files = readdirSync(join(root, 'sql')).filter((f) => f.endsWith('.sql')).sort();
   for (let i = 0; i < 2; i++) for (const f of files) await db.exec(readFileSync(join(root, 'sql', f), 'utf8')); // twice: must be repeatable
 });
@@ -119,5 +122,25 @@ describe('rentals, guides and gate passes', () => {
   });
   test('only the three kinds are accepted', async () => {
     await expect(save('L2', 'hotel', 'x')).rejects.toThrow();
+  });
+});
+
+describe('places near a point (PostGIS)', () => {
+  test('only the places within the distance, found through the location index', async () => {
+    await q(`insert into place_db (id, name, region, lat, lng, active) values
+      ('n1','Hogenakkal Falls','Dharmapuri',12.1199,77.7766,true),
+      ('n2','Far Away',null,13.5,78.5,true),
+      ('n3','No location',null,null,null,true),
+      ('n4','Hidden',null,12.12,77.78,false)`);
+    const near = sqlAfter('async function near');
+    const names = (await q(near, [12.12, 77.78, 5000])).rows.map((r) => r.name);
+    expect(names).toEqual(['Hogenakkal Falls']);
+  });
+  test('the admin name search uses the trigram index', async () => {
+    await q('set enable_seqscan = off');
+    const plan = (await q(`explain select id from place_db where lower(name || ' ' || coalesce(region, '')) like '%hogen%'`)).rows
+      .map((r) => r['QUERY PLAN']).join('\n');
+    await q('set enable_seqscan = on');
+    expect(plan).toContain('place_db_name_trgm');
   });
 });
