@@ -94,6 +94,10 @@ mixin SearchM on AppBase, TripsM {
       saveTrip(d);
       routeChanged();
       fitRoute();
+      if (places.isNotEmpty) {
+        loader(true, 'Planning your places on the road', 'Getting road distances and the best order…');
+        await settle(own: 1);
+      }
       toast('${n > 0 ? 'Route via $n stop${n > 1 ? 's' : ''} · ' : 'Road route · '}${fmt(route!.min)} · ${route!.km.toStringAsFixed(0)} km');
     } catch (e) {
       toast(errMsg(e, 'Could not update the route. Try again.'));
@@ -249,6 +253,12 @@ mixin SearchM on AppBase, TripsM {
         note += 'Our database could not be reached, so this is the list saved on your phone. ';
       }
       load(d);
+      // the road through the places, road distances and opening hours: loaded under the card in the middle
+      if (d.places.isNotEmpty) {
+        loader(true, d.route != null ? 'Planning your places on the road' : 'Planning your visit',
+            'Getting road distances and the best order…');
+        await settle(own: 1);
+      }
       sheet('half');
       barMinReq.value = true;
       if (d.places.isEmpty && tripMode) say('No tourist places in our database around ${d.name} yet. Try a bigger distance (the km button above the list), or suggest a missing place in Settings.');
@@ -321,6 +331,10 @@ mixin SearchM on AppBase, TripsM {
       if (dest != d) return;
       d.places = p;
       load(d);
+      if (p.isNotEmpty) {
+        loader(true, 'Planning your visit', 'Getting road distances and the best order…');
+        await settle(own: 1);
+      }
       sheet('half');
       if (p.isEmpty) say('No tourist places in our database around ${d.name} yet. Try a bigger distance (the km button above the list), or suggest a missing place in Settings.');
     } catch (e) {

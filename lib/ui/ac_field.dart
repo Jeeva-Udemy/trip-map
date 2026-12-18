@@ -36,9 +36,19 @@ class _AcFieldState extends State<AcField> {
   int _seq = 0;
   Timer? _t;
 
+  /// Another tab opened while typing: the list (drawn above every tab) and the keyboard must go.
+  late String _tab = app.curTab;
+  void _onApp() {
+    if (app.curTab == _tab) return;
+    _tab = app.curTab;
+    _close();
+    if (_focus.hasFocus) _focus.unfocus();
+  }
+
   @override
   void initState() {
     super.initState();
+    app.addListener(_onApp);
     _focus.addListener(() {
       if (_focus.hasFocus) {
         _update();
@@ -50,6 +60,7 @@ class _AcFieldState extends State<AcField> {
 
   @override
   void dispose() {
+    app.removeListener(_onApp);
     _t?.cancel();
     _close();
     _focus.dispose();
@@ -133,7 +144,7 @@ class _AcFieldState extends State<AcField> {
   }
 
   void _show() {
-    if (!_focus.hasFocus || (_items.isEmpty && !_loading && !_showMe)) {
+    if (!mounted || !_focus.hasFocus || (_items.isEmpty && !_loading && !_showMe)) {
       _close();
       return;
     }

@@ -9,6 +9,7 @@ import '../services/places.dart';
 import '../services/video_access.dart';
 import '../state/app_state.dart';
 import 'common.dart';
+import 'admin_add_place.dart';
 import 'content_ui.dart';
 import 'help_sheet.dart';
 import 'services_ui.dart';
@@ -77,7 +78,18 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
     return Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-        child: Row(children: [Expanded(child: pageTitle('Admin')), ProfileButton()]),
+        child: Row(children: [
+          Expanded(child: pageTitle('Admin')),
+          FilledButton.tonalIcon(
+            onPressed: () => openAddPlace(context, onAdded: () {
+              if (st == 'places') _load();
+            }),
+            icon: const Icon(Icons.add_location_alt_outlined, size: 20),
+            label: const Text('Add place'),
+          ),
+          gap(6),
+          ProfileButton(),
+        ]),
       ),
       TabBar(
         controller: tc,

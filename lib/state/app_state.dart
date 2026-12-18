@@ -327,12 +327,26 @@ abstract class AppBase extends ChangeNotifier {
     notifyListeners();
     // the road changed and all its work is done (allow a moment: the next step may start right after)
     if (busyN == 0 && rerouteMsg.isNotEmpty) {
-      Future.delayed(const Duration(milliseconds: 350), () {
+      Future.delayed(const Duration(milliseconds: 400), () {
         if (busyN == 0 && rerouteMsg.isNotEmpty && nowMs() - _rerouteT > 600) {
           rerouteMsg = '';
           notifyListeners();
         }
       });
+    }
+  }
+
+  /// Waits until all the work started for a trip is done (road distances, the road through the places, opening
+  /// hours…), so the loading card in the middle stays until the trip is complete and nothing moves after it closes.
+  /// [own]: how many of the running jobs belong to the caller itself. Gives up after [maxMs].
+  Future<void> settle({int own = 0, int maxMs = 20000}) async {
+    final t0 = nowMs();
+    var calm = 0;
+    while (nowMs() - t0 < maxMs) {
+      await Future.delayed(const Duration(milliseconds: 100));
+      // one job often starts right after another ends: done only when nothing ran for a moment
+      calm = busyN <= own ? calm + 1 : 0;
+      if (calm >= 4) return;
     }
   }
 
@@ -743,6 +757,8 @@ abstract class AppBase extends ChangeNotifier {
     rkKey = key;
     rk.clear();
     final ck = 'mx:${P.length}:${_fnv(key)}';
+    // counted as work: the places are ordered again when it arrives (the loading card waits for it)
+    busyOn();
     () async {
       var m = asList(Store.get('r', ck));
       if (m.isEmpty) {
@@ -768,7 +784,8 @@ abstract class AppBase extends ChangeNotifier {
         }
       }
       render(); // plan the order again with real road distances
-    }();
+    }()
+        .whenComplete(busyOff);
   }
 
   /// Visiting order from [prev] (the entry point, or the last place before): the order with the least total

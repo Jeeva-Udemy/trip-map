@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -300,13 +301,12 @@ class _MapTabState extends State<MapTab> {
                     ),
                   ),
                 ],
-                if (a.busyN > 0 && a.rerouteMsg.isEmpty)
-                  Positioned(
-                      key: const ValueKey('busy'),
-                      left: 0,
-                      right: 0,
-                      top: MediaQuery.paddingOf(context).top,
-                      child: const LinearProgressIndicator(minHeight: 2.5)),
+                // other work on the trip (road through the places, road distances…): a card in the middle of the
+                // map, not a thin bar at the top. Not while driving, and not under the big loading card.
+                Positioned.fill(
+                    key: const ValueKey('busy'),
+                    child: IgnorePointer(
+                        child: BusyCard(on: a.busyN > 0 && a.rerouteMsg.isEmpty && !a.ldOn && !a.navOn))),
                 // another road chosen: "Rerouting…" in the middle of the map until its places are planned
                 Positioned.fill(
                     key: const ValueKey('reroute'),
@@ -952,3 +952,72 @@ class _RerouteCardState extends State<RerouteCard> with SingleTickerProviderStat
       );
 }
 
+/// "Updating your trip…" in the middle of the map while the trip's places are worked out again after a change.
+/// Shown only when the work takes longer than a moment (quick updates don't flash it), and it never blocks the map.
+class BusyCard extends StatefulWidget {
+  final bool on;
+  const BusyCard({super.key, required this.on});
+  @override
+  State<BusyCard> createState() => _BusyCardState();
+}
+
+class _BusyCardState extends State<BusyCard> {
+  bool shown = false;
+  Timer? _t;
+
+  void _sync() {
+    _t?.cancel();
+    if (widget.on && !shown) {
+      _t = Timer(const Duration(milliseconds: 450), () {
+        if (mounted && widget.on) setState(() => shown = true);
+      });
+    } else if (!widget.on && shown) {
+      // stay a moment: the next step often starts right after this one ends
+      _t = Timer(const Duration(milliseconds: 300), () {
+        if (mounted && !widget.on) setState(() => shown = false);
+      });
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(BusyCard old) {
+    super.didUpdateWidget(old);
+    if (old.on != widget.on) _sync();
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedSwitcher(
+        duration: const Duration(milliseconds: 200),
+        child: !shown
+            ? const SizedBox.shrink()
+            : Center(
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                  constraints: const BoxConstraints(maxWidth: 260),
+                  decoration: BoxDecoration(
+                      color: TG.card,
+                      borderRadius: BorderRadius.circular(20),
+                      boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 18, offset: Offset(0, 6))]),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const SizedBox(width: 36, height: 36, child: CircularProgressIndicator(strokeWidth: 3)),
+                    gap(12),
+                    const Text('Updating your trip…', style: TextStyle(fontSize: TS.l, fontWeight: FontWeight.w700)),
+                    gap(4),
+                    mu('Finding the road through your places', size: 12),
+                  ]),
+                ),
+              ),
+      );
+}

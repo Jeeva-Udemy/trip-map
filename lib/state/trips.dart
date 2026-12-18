@@ -271,6 +271,8 @@ mixin TripsM on AppBase {
   }
 
   void go(String t) {
+    // the keyboard and the search suggestions of the tab being left must not stay over the new tab
+    if (t != curTab) FocusManager.instance.primaryFocus?.unfocus();
     curTab = t;
     if (t != 'map') sugPage = false;
     Store.lsSet('tab', t);

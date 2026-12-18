@@ -851,6 +851,27 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       return { ok: true };
     }
 
+    case 'adminAddPlace': { // admin: add a place straight to the live places (name / coordinates, details from Wikipedia)
+      needAdmin(u);
+      const x = b.place || {}, name = str(x.name, 120).trim(), lat = num(x.lat), lng = num(x.lng);
+      if (!name) throw 'Enter the place name.';
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw 'Enter a valid location.';
+      if (!b.force) { // the same place already live (same name within 1 km, or anything within 40 m)
+        const d = 0.01;
+        const { rows } = await q(`select id, name, lat, lng from places where lat between $1 and $2 and lng between $3 and $4`,
+          [lat - d, lat + d, lng - d, lng + d]);
+        const dup = rows.find((r) => { const k = hav(lat, lng, +r.lat, +r.lng); return k < 0.04 || (String(r.name).toLowerCase().trim() === name.toLowerCase() && k < 1); });
+        if (dup) return { ok: true, dup: { id: dup.id, name: dup.name, km: r2(hav(lat, lng, +dup.lat, +dup.lng)) } };
+      }
+      const pid = newId('P');
+      await q(`insert into places (id, name, category, description, lat, lng, media, added_by, approved_by, approved_at, active, fee, ownership, season, tod, tip)
+        values ($1,$2,$3,$4,$5,$6,'[]',$7,$7,now(),true,$8,$9,$10,$11,$12)`,
+      [pid, name, str(x.category, 40), str(x.description, 2000), lat, lng, u.email, str(x.fee, 120),
+        x.ownership === 'private' ? 'private' : 'public', pick(x.season, SEASONS), pick(x.tod, TODS), str(x.tip, 200)]);
+      dbChanged();
+      return { ok: true, placeId: pid };
+    }
+
     case 'setActive': {
       needAdmin(u);
       const r = await q('update places set active=$2 where id=$1', [str(b.id, 40), !!b.active]);
