@@ -9,6 +9,7 @@ import '../services/local_services.dart';
 import '../services/net.dart';
 import '../services/reviews.dart';
 import 'ac_field.dart';
+import 'app_select.dart';
 import 'common.dart';
 import 'trip_extras_ui.dart';
 import 'help_sheet.dart';
@@ -35,7 +36,7 @@ class _TripTabState extends State<TripTab> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-      listenable: app,
+      listenable: whenTab('trip'), // kept alive under the other tabs: redraws only while open
       builder: (context, _) {
         final a = app;
         // the place picker's main button stays at the bottom of the page while you tick places

@@ -13,6 +13,7 @@ import '../services/map_style.dart';
 import '../services/net.dart';
 import '../state/app_state.dart';
 import 'ac_field.dart';
+import 'app_select.dart';
 import 'common.dart';
 import 'friends_sheet.dart';
 import 'map_view.dart';
@@ -178,7 +179,8 @@ class _MapTabState extends State<MapTab> {
     final mq = MediaQuery.of(context);
     _h = mq.size.height - (wide ? 0 : 64 + mq.padding.bottom);
     return ListenableBuilder(
-        listenable: app,
+        // the map page stays under the other tabs: it redraws only while open
+        listenable: whenTab('map'),
         builder: (context, _) {
           final a = app;
           return PopScope(
@@ -306,7 +308,9 @@ class _MapTabState extends State<MapTab> {
                 Positioned.fill(
                     key: const ValueKey('busy'),
                     child: IgnorePointer(
-                        child: BusyCard(on: a.busyN > 0 && a.rerouteMsg.isEmpty && !a.ldOn && !a.navOn))),
+                        child: BusyCard(
+                            on: a.busyN > 0 && !a.jobs.containsKey('video') && a.rerouteMsg.isEmpty && !a.ldOn && !a.navOn,
+                            what: a.busyWhat))),
                 // another road chosen: "Rerouting…" in the middle of the map until its places are planned
                 Positioned.fill(
                     key: const ValueKey('reroute'),
@@ -956,7 +960,8 @@ class _RerouteCardState extends State<RerouteCard> with SingleTickerProviderStat
 /// Shown only when the work takes longer than a moment (quick updates don't flash it), and it never blocks the map.
 class BusyCard extends StatefulWidget {
   final bool on;
-  const BusyCard({super.key, required this.on});
+  final String what;
+  const BusyCard({super.key, required this.on, this.what = ''});
   @override
   State<BusyCard> createState() => _BusyCardState();
 }
@@ -1015,7 +1020,7 @@ class _BusyCardState extends State<BusyCard> {
                     gap(12),
                     const Text('Updating your trip…', style: TextStyle(fontSize: TS.l, fontWeight: FontWeight.w700)),
                     gap(4),
-                    mu('Finding the road through your places', size: 12),
+                    if (widget.what.isNotEmpty) mu(widget.what, size: 12),
                   ]),
                 ),
               ),

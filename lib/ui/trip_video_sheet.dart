@@ -332,14 +332,14 @@ Future<void> openTripVideo(BuildContext context) async {
     return;
   }
   VideoStatus st;
-  app.busyOn();
+  app.busyOn('video');
   try {
     st = await VideoAccess.status();
   } catch (e) {
     app.toast(errMsg(e, 'Could not check your video access. Try again.'));
     return;
   } finally {
-    app.busyOff();
+    app.busyOff('video');
   }
   if (!context.mounted) return;
   if (!st.canMake && !await showVideoPaywall(context, st)) return;

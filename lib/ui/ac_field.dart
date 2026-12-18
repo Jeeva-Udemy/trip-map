@@ -121,8 +121,10 @@ class _AcFieldState extends State<AcField> {
     _show();
     if (!go) return;
     _t = Timer(const Duration(milliseconds: 120), () async {
+      // the downloads for the previous words are no longer wanted: stop them (saves data, frees the connection)
+      Net.cancelGroup('ac');
       try {
-        final w = await AC.fetch(q, app.gpsPos);
+        final w = await Net.inGroup('ac', () => AC.fetch(q, app.gpsPos));
         if (seq != _seq || !mounted) return;
         _items = AC.merge(AC.local(q, app.gpsPos), w);
       } catch (_) {}

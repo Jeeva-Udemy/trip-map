@@ -19,11 +19,11 @@
  *   RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET   optional, trip video subscriptions (Razorpay Standard Checkout; rzp_test_… keys = test mode)
  *   VIDEO_PRICE_INR / VIDEO_DAYS            optional, subscription price (₹, default 99) and length (default 30 days)
  */
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { attachDatabasePool } from '@neon/functions';
 import { Pool } from 'pg';
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
@@ -73,11 +73,35 @@ function camel(row: Record<string, unknown>) {
 }
 
 // small in-memory caches (each function instance), cleared when data changes
-const cache = new Map<string, { t: number; v: unknown }>();
+// The promise is cached, not the value: requests arriving while the first one is still reading the database wait
+// for that same read instead of each starting their own (no "cache stampede" after a cold start or a change).
+const cache = new Map<string, { t: number; v: Promise<unknown> }>();
 function cached<T>(k: string, ms: number, f: () => Promise<T>): Promise<T> {
   const hit = cache.get(k);
-  if (hit && Date.now() - hit.t < ms) return Promise.resolve(hit.v as T);
-  return f().then((v) => { cache.set(k, { t: Date.now(), v }); return v; });
+  if (hit && Date.now() - hit.t < ms) return hit.v as Promise<T>;
+  const e = { t: Date.now(), v: f() as Promise<unknown> };
+  cache.set(k, e);
+  e.v.catch(() => { if (cache.get(k) === e) cache.delete(k); }); // a failed read is not kept
+  return e.v as Promise<T>;
+}
+
+// ETag for big lists that rarely change (names, community places): the app sends back the tag it has, and gets
+// "304 Not Modified" (no body) when nothing changed — instead of the whole list every time.
+const tags = new WeakMap<object, string>();
+function etagOf(v: object) {
+  let t = tags.get(v);
+  if (!t) {
+    t = '"' + createHash('sha1').update(JSON.stringify(v)).digest('base64url') + '"';
+    tags.set(v, t);
+  }
+  return t;
+}
+function tagged(c: Context, v: object) {
+  const t = etagOf(v);
+  c.header('ETag', t);
+  c.header('Cache-Control', 'no-cache'); // may be kept, but must be checked with the tag each time
+  if ((c.req.header('if-none-match') || '') === t) return c.body(null, 304);
+  return c.json(v);
 }
 const dbChanged = () => { cache.delete('names'); cache.delete('info'); cache.delete('places'); };
 
@@ -187,10 +211,11 @@ async function near(lat: number, lng: number, r: number, qs0: string) {
   const qq = qs0.trim().toLowerCase();
   const qs = qq.length >= 3 ? qq.split(/[\s,]+/).filter((w) => w.length >= 3) : [];
   const span = Math.max(km, qs.length ? 100 : 0);
-  const dLat = span / 111, dLng = span / (111 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+  // the GiST index on geog finds the places within span km directly (see sql/009_spatial_search.sql)
   const { rows } = await q(`select name, coalesce(category,'') category, lat, lng, coalesce(source,'') source, coalesce(region,'') region
-      from place_db where coalesce(active,true) and lat between $1 and $2 and lng between $3 and $4`,
-    [lat - dLat, lat + dLat, lng - dLng, lng + dLng]);
+      from place_db where coalesce(active,true)
+        and st_dwithin(geog, st_setsrid(st_makepoint($2, $1), 4326)::geography, $3)`,
+    [lat, lng, span * 1000]);
   const out = [];
   for (const p of rows) {
     const d = hav(lat, lng, +p.lat, +p.lng), txt = (p.name + ' ' + p.region).toLowerCase();
@@ -646,7 +671,8 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
     case 'dbList': {
       needAdmin(u);
       const s = str(b.q, 60).toLowerCase();
-      const where = s ? `where lower(name || ' ' || coalesce(region,'')) like $1` : '';
+      // same expression as the trigram index place_db_name_trgm, so the search uses it
+      const where = s ? `where lower(name || ' ' || coalesce(region, '')) like $1` : '';
       const p = s ? ['%' + s.replace(/[%_]/g, '') + '%'] : [];
       const total = +(await q('select count(*) c from place_db')).rows[0].c;
       const matches = s ? +(await q(`select count(*) c from place_db ${where}`, p)).rows[0].c : total;
@@ -796,7 +822,7 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       const st = str(b.status, 20) || 'pending';
       if (st === 'places') {
         const { rows } = await q('select * from places order by approved_at desc nulls last');
-        return { ok: true, places: rows.map(camel) };
+        return { ok: true, places: rows.map(({ geog: _g, ...r }) => camel(r)) };
       }
       const { rows } = await q('select * from requests where status=$1 order by created desc', [st]);
       return { ok: true, requests: rows.map(camel) };
@@ -857,9 +883,8 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       if (!name) throw 'Enter the place name.';
       if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw 'Enter a valid location.';
       if (!b.force) { // the same place already live (same name within 1 km, or anything within 40 m)
-        const d = 0.01;
-        const { rows } = await q(`select id, name, lat, lng from places where lat between $1 and $2 and lng between $3 and $4`,
-          [lat - d, lat + d, lng - d, lng + d]);
+        const { rows } = await q(`select id, name, lat, lng from places
+          where st_dwithin(geog, st_setsrid(st_makepoint($2, $1), 4326)::geography, 1000)`, [lat, lng]);
         const dup = rows.find((r) => { const k = hav(lat, lng, +r.lat, +r.lng); return k < 0.04 || (String(r.name).toLowerCase().trim() === name.toLowerCase() && k < 1); });
         if (dup) return { ok: true, dup: { id: dup.id, name: dup.name, km: r2(hav(lat, lng, +dup.lat, +dup.lng)) } };
       }
@@ -1323,6 +1348,7 @@ const origins = String(process.env.ALLOWED_ORIGINS || '').toLowerCase().split(/[
 app.use('*', cors({
   origin: (o) => (o && origins.includes(String(o).toLowerCase()) ? o : null),
   allowMethods: ['GET', 'POST', 'OPTIONS'],
+  exposeHeaders: ['ETag'],
   maxAge: 86400,
 }));
 
@@ -1381,7 +1407,7 @@ app.get('/', async (c) => {
   const p = (k: string) => c.req.query(k) ?? '';
   try {
     switch (p('action') || 'places') {
-      case 'names': return c.json(await names());
+      case 'names': return tagged(c, await names());
       case 'seasonal': return c.json({ ok: true, places: (await infoAll()).filter((x) => x[4]).slice(0, 500).map(infoObj) });
       case 'fees': {
         const lat = num(p('lat')), lng = num(p('lng')), km = Math.min(100000, num(p('r')) || 30000) / 1000;
@@ -1401,7 +1427,7 @@ app.get('/', async (c) => {
         const url = await getSignedUrl(storage(), new GetObjectCommand({ Bucket: BUCKET, Key: k }), { expiresIn: 3600 });
         return c.redirect(url, 302);
       }
-      case 'places': return c.json(await communityPlaces());
+      case 'places': return tagged(c, await communityPlaces());
       case 'picks': return c.json(await picks(str(p('q'), 80), num(p('lat')), num(p('lng'))));
       case 'hazards': return c.json(await hazardsNear(num(p('lat')), num(p('lng')), num(p('r')) || 30000));
       case 'templates': {

@@ -10,6 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../core/models.dart';
 import '../core/place_types.dart';
+import '../core/plan_algo.dart';
 import '../core/store.dart';
 import '../core/util.dart';
 import '../services/auth.dart';
@@ -19,6 +20,7 @@ import '../services/bg_location.dart';
 import '../services/day_plan.dart';
 import '../services/details.dart';
 import '../services/geocode.dart';
+import '../services/gps_filter.dart';
 import '../services/net.dart';
 import '../services/places.dart';
 import '../services/friends.dart';
@@ -31,7 +33,7 @@ import '../services/offline_router.dart';
 import '../services/opening_hours.dart';
 import '../services/reviews.dart';
 import '../services/road_in.dart';
-import '../services/routing.dart';
+import '../services/roads.dart';
 import '../services/video_sink.dart';
 import '../services/voice.dart';
 
@@ -135,12 +137,19 @@ const dayColors = [
 ];
 String dayCol(int d) => dayColors[d % dayColors.length];
 
+/// The exact visiting order, worked out in a background isolate (a top-level function: inside the state class
+/// `compute` is the name of the planner method).
+Future<List<int>> _planInBackground(List<List<double>> D) => compute(planPathIso, D);
+
 /// Everything the app knows (port of the web app's global variables) + the actions.
 class AppState extends AppBase with TripsM, SearchM, NavM {
   AppState() : super();
 }
 
 abstract class AppBase extends ChangeNotifier {
+  /// Road routes, the roads through the places and road distances (a fake one in tests).
+  Roads roads = const LiveRoads();
+
   AppBase() {
     q0Ctrl = TextEditingController();
     qCtrl = TextEditingController();
@@ -284,7 +293,25 @@ abstract class AppBase extends ChangeNotifier {
   String ldTitle = '', ldSub = '';
   Map<String, String>? ldSrc;
   String ldCount = '';
-  int busyN = 0;
+  // ---- background jobs: named, so the loading cards know what is running and can wait for all of it ----
+  /// Running jobs by name (a name can run more than once at a time).
+  final Map<String, int> jobs = {};
+
+  /// How many jobs are running.
+  int get busyN => jobs.values.fold(0, (a, b) => a + b);
+
+  /// What the "Updating your trip…" card says for the jobs running now.
+  String get busyWhat {
+    if (jobs.containsKey('roadDistances')) return 'Getting road distances between your places';
+    if (jobs.containsKey('plan')) return 'Working out the best order of your places';
+    if (jobs.containsKey('tourRoute')) return 'Finding the road through your places';
+    if (jobs.containsKey('routes')) return 'Checking the roads to your destination';
+    if (jobs.containsKey('gps')) return 'Getting your location';
+    return 'Loading…';
+  }
+
+  final List<({Set<String> except, Completer<void> done})> _idleWait = [];
+  Timer? _idleT;
 
   void say(String t) {
     msg = t;
@@ -317,14 +344,23 @@ abstract class AppBase extends ChangeNotifier {
     notifyListeners();
   }
 
-  void busyOn() {
-    busyN++;
+  /// A job named [name] started.
+  void busyOn([String name = 'work']) {
+    jobs[name] = (jobs[name] ?? 0) + 1;
+    _idleT?.cancel();
     notifyListeners();
   }
 
-  void busyOff() {
-    busyN = math.max(0, busyN - 1);
+  /// A job named [name] ended (always paired with [busyOn], usually in a finally / whenComplete).
+  void busyOff([String name = 'work']) {
+    final c = (jobs[name] ?? 0) - 1;
+    if (c <= 0) {
+      jobs.remove(name);
+    } else {
+      jobs[name] = c;
+    }
     notifyListeners();
+    _checkIdle();
     // the road changed and all its work is done (allow a moment: the next step may start right after)
     if (busyN == 0 && rerouteMsg.isNotEmpty) {
       Future.delayed(const Duration(milliseconds: 400), () {
@@ -336,18 +372,32 @@ abstract class AppBase extends ChangeNotifier {
     }
   }
 
-  /// Waits until all the work started for a trip is done (road distances, the road through the places, opening
-  /// hours…), so the loading card in the middle stays until the trip is complete and nothing moves after it closes.
-  /// [own]: how many of the running jobs belong to the caller itself. Gives up after [maxMs].
-  Future<void> settle({int own = 0, int maxMs = 20000}) async {
-    final t0 = nowMs();
-    var calm = 0;
-    while (nowMs() - t0 < maxMs) {
-      await Future.delayed(const Duration(milliseconds: 100));
-      // one job often starts right after another ends: done only when nothing ran for a moment
-      calm = busyN <= own ? calm + 1 : 0;
-      if (calm >= 4) return;
-    }
+  bool _idleFor(Set<String> except) => jobs.keys.every(except.contains);
+
+  /// Wakes the waiters of [whenIdle] — after a short calm, because one job often starts right after another ends.
+  void _checkIdle() {
+    if (_idleWait.isEmpty) return;
+    _idleT?.cancel();
+    _idleT = Timer(const Duration(milliseconds: 350), () {
+      for (final w in [..._idleWait]) {
+        if (_idleFor(w.except)) {
+          _idleWait.remove(w);
+          if (!w.done.isCompleted) w.done.complete();
+        }
+      }
+    });
+  }
+
+  /// Waits until all the work started for a trip is done (road distances, the best order, the road through the
+  /// places), so the loading card in the middle stays until the trip is complete and nothing moves after it closes.
+  /// [except]: jobs of the caller itself (still running while it waits). Gives up after [maxMs].
+  Future<void> whenIdle({Set<String> except = const {}, int maxMs = 20000}) {
+    final w = (except: except, done: Completer<void>());
+    _idleWait.add(w);
+    _checkIdle(); // nothing running (or only the caller's own jobs): done after the calm moment
+    return w.done.future.timeout(Duration(milliseconds: maxMs), onTimeout: () {
+      _idleWait.remove(w);
+    });
   }
 
   /// "Rerouting…" in the middle of the map while another road to the destination, and the trip's places on it,
@@ -518,7 +568,7 @@ abstract class AppBase extends ChangeNotifier {
       if (t == null) {
         if (!Net.online) return;
         try {
-          final res = await Routing.table(src, P.map((p) => p.ll).toList());
+          final res = await roads.table(src, P.map((p) => p.ll).toList());
           t = res;
           if (!live) Store.put('r', ck, res);
         } catch (_) {
@@ -589,53 +639,7 @@ abstract class AppBase extends ChangeNotifier {
   }
 
   /// split a route into k consecutive days so the busiest day is as light as possible
-  static List<int> partition(List<double> cost, int k) {
-    final n = cost.length;
-    final day = List<int>.filled(n, 0);
-    if (k >= n) {
-      for (var i = 0; i < n; i++) {
-        day[i] = i;
-      }
-      return day;
-    }
-    final pre = <double>[0];
-    for (final c in cost) {
-      pre.add(pre.last + c);
-    }
-    final m = List.generate(n + 1, (_) => List<double>.filled(k + 1, 0));
-    final dd = List.generate(n + 1, (_) => List<int>.filled(k + 1, 0));
-    for (var i = 1; i <= n; i++) {
-      m[i][1] = pre[i];
-    }
-    for (var j = 2; j <= k; j++) {
-      m[1][j] = pre[1];
-    }
-    for (var i = 2; i <= n; i++) {
-      for (var j = 2; j <= k; j++) {
-        var best = double.infinity;
-        var bx = 1;
-        for (var x = 1; x < i; x++) {
-          final v = math.max(m[x][j - 1], pre[i] - pre[x]);
-          if (v < best) {
-            best = v;
-            bx = x;
-          }
-        }
-        m[i][j] = best;
-        dd[i][j] = bx;
-      }
-    }
-    var i = n, j = k;
-    while (j > 0 && i > 0) {
-      final x = (j == 1 || i == 1) ? 0 : dd[i][j];
-      for (var q = x; q < i; q++) {
-        day[q] = j - 1;
-      }
-      i = x;
-      j--;
-    }
-    return day;
-  }
+  static List<int> partition(List<double> cost, int k) => partitionDays(cost, k);
 
   /// Distances from the entry point used to rank the places after you arrive
   /// (road km when known, else straight-line). Filled by [updDist]; [ekKey] says which entry point.
@@ -691,6 +695,7 @@ abstract class AppBase extends ChangeNotifier {
   String rkKey = '';
   int _rkFailT = 0;
   final Map<String, List<int>> _planCache = {};
+  final Set<String> _planPend = {};
 
   RoadIn? _road;
   RouteAlt? _roadOf;
@@ -758,7 +763,7 @@ abstract class AppBase extends ChangeNotifier {
     rk.clear();
     final ck = 'mx:${P.length}:${_fnv(key)}';
     // counted as work: the places are ordered again when it arrives (the loading card waits for it)
-    busyOn();
+    busyOn('roadDistances');
     () async {
       var m = asList(Store.get('r', ck));
       if (m.isEmpty) {
@@ -767,7 +772,7 @@ abstract class AppBase extends ChangeNotifier {
           return;
         }
         try {
-          final res = await Routing.matrix(P.map((p) => p.ll).toList());
+          final res = await roads.matrix(P.map((p) => p.ll).toList());
           m = res;
           Store.put('r', ck, res);
         } catch (_) {
@@ -785,7 +790,7 @@ abstract class AppBase extends ChangeNotifier {
       }
       render(); // plan the order again with real road distances
     }()
-        .whenComplete(busyOff);
+        .whenComplete(() => busyOff('roadDistances'));
   }
 
   /// Visiting order from [prev] (the entry point, or the last place before): the order with the least total
@@ -810,9 +815,29 @@ abstract class AppBase extends ChangeNotifier {
           D[0][j] = road.kmTo(nodes[j].ll, (g, _) => roadKm(_gate(g), nodes[j]));
         }
       }
-      seq = n <= 13 ? _exactPath(D) : _bestPath(D);
       if (_planCache.length > 12) _planCache.clear();
-      _planCache[sig] = seq;
+      if (n <= 8 || n > exactMax) {
+        seq = planPath(D); // quick enough here (exact for few places, 2-opt / Or-opt for many)
+        _planCache[sig] = seq;
+      } else {
+        // 9–13 places: the exact plan takes a moment, so a near-best order is used at once and the exact one is
+        // worked out in a background isolate (the screen never freezes); the loading card waits for it
+        final quick = bestPath(D);
+        seq = quick;
+        _planCache[sig] = quick;
+        if (_planPend.add(sig)) {
+          busyOn('plan');
+          _planInBackground(D).then((e) {
+            if (e.length == n && pathCost(D, e) < pathCost(D, quick) - 1e-6) {
+              _planCache[sig] = e;
+              render();
+            }
+          }).catchError((_) {}).whenComplete(() {
+            _planPend.remove(sig);
+            busyOff('plan');
+          });
+        }
+      }
     }
     final res = <Ord>[];
     var cur = prev;
@@ -822,104 +847,6 @@ abstract class AppBase extends ChangeNotifier {
       cur = p;
     }
     return res;
-  }
-
-  static double _pathCost(List<List<double>> D, List<int> seq) {
-    var c = 0.0, cur = 0;
-    for (final k in seq) {
-      c += D[cur][k];
-      cur = k;
-    }
-    return c;
-  }
-
-  /// Shortest open path from node 0 through all others (exact, Held–Karp). For up to 13 places.
-  static List<int> _exactPath(List<List<double>> D) {
-    final n = D.length - 1;
-    final full = (1 << n) - 1;
-    final dp = List<double>.filled((full + 1) * n, double.infinity);
-    final par = List<int>.filled((full + 1) * n, -1);
-    for (var j = 0; j < n; j++) {
-      dp[(1 << j) * n + j] = D[0][j + 1];
-    }
-    for (var m = 1; m <= full; m++) {
-      for (var j = 0; j < n; j++) {
-        if ((m & (1 << j)) == 0) continue;
-        final cur = dp[m * n + j];
-        if (cur == double.infinity) continue;
-        for (var k = 0; k < n; k++) {
-          if ((m & (1 << k)) != 0) continue;
-          final nm = m | (1 << k);
-          final v = cur + D[j + 1][k + 1];
-          if (v < dp[nm * n + k] - 1e-9) {
-            dp[nm * n + k] = v;
-            par[nm * n + k] = j;
-          }
-        }
-      }
-    }
-    var bj = 0;
-    for (var j = 1; j < n; j++) {
-      if (dp[full * n + j] < dp[full * n + bj]) bj = j;
-    }
-    final out = <int>[];
-    var m = full, j = bj;
-    while (j >= 0) {
-      out.add(j + 1);
-      final pj = par[m * n + j];
-      m &= ~(1 << j);
-      j = pj;
-    }
-    return out.reversed.toList();
-  }
-
-  /// Short open path for many places: nearest-neighbour start, then improved with 2-opt and Or-opt moves.
-  static List<int> _bestPath(List<List<double>> D) {
-    final n = D.length - 1;
-    final left = [for (var i = 1; i <= n; i++) i];
-    var seq = <int>[];
-    var cur = 0;
-    while (left.isNotEmpty) {
-      left.sort((x, y) => D[cur][x].compareTo(D[cur][y]));
-      cur = left.removeAt(0);
-      seq.add(cur);
-    }
-    var best = _pathCost(D, seq);
-    var better = true, guard = 0;
-    while (better && guard++ < 20) {
-      better = false;
-      // 2-opt: reverse a stretch
-      for (var i = 0; i < n - 1; i++) {
-        for (var k = i + 1; k < n; k++) {
-          final t = [...seq.sublist(0, i), ...seq.sublist(i, k + 1).reversed, ...seq.sublist(k + 1)];
-          final c = _pathCost(D, t);
-          if (c < best - 1e-6) {
-            seq = t;
-            best = c;
-            better = true;
-          }
-        }
-      }
-      // Or-opt: move a run of 1–3 places elsewhere
-      for (var len = 1; len <= 3; len++) {
-        for (var i = 0; i + len <= n; i++) {
-          final run = seq.sublist(i, i + len);
-          final rest = [...seq.sublist(0, i), ...seq.sublist(i + len)];
-          for (var at = 0; at <= rest.length; at++) {
-            if (at == i) continue;
-            final t = [...rest.sublist(0, at), ...run, ...rest.sublist(at)];
-            final c = _pathCost(D, t);
-            if (c < best - 1e-6) {
-              seq = t;
-              best = c;
-              better = true;
-              break;
-            }
-          }
-        }
-      }
-    }
-    return seq;
   }
 
   /// Places that lie along the road to the destination (before you reach the entry point),
@@ -1504,9 +1431,9 @@ abstract class AppBase extends ChangeNotifier {
       return;
     }
     final pts = tourPts();
-    busyOn();
+    busyOn('tourRoute');
     try {
-      final l = await Routing.routeLegs('car', pts);
+      final l = await roads.legs('car', pts);
       if (seq != tourSeq) return;
       tour = Tour([
         for (var i = 0; i < l.length; i++)
@@ -1516,7 +1443,7 @@ abstract class AppBase extends ChangeNotifier {
       if (trk.on) navUpdate();
     } catch (_) {
     } finally {
-      busyOff();
+      busyOff('tourRoute');
     }
   }
 
@@ -1623,9 +1550,9 @@ abstract class AppBase extends ChangeNotifier {
   Future<void> refreshRoutes() async {
     if (dest == null || dest!.from == null) return;
     _rerouting('Checking live traffic for the best road, then re-planning your places');
-    busyOn();
+    busyOn('routes');
     try {
-      final l = await Routing.altRoutes(dest!.from!, Pt(dest!.name, dest!.lat, dest!.lng), dest!.stops);
+      final l = await roads.routes(dest!.from!, Pt(dest!.name, dest!.lat, dest!.lng), dest!.stops);
       if (l.isEmpty) return;
       final old = route?.min;
       dest!.route = TripRoute.make(l, 0);
@@ -1638,7 +1565,7 @@ abstract class AppBase extends ChangeNotifier {
     } catch (_) {
       toast('Could not refresh the route right now');
     } finally {
-      busyOff();
+      busyOff('routes');
     }
   }
 
@@ -1654,7 +1581,7 @@ abstract class AppBase extends ChangeNotifier {
     final o = dest!.from!, p = Pt(dest!.name, dest!.lat, dest!.lng);
     Future<Journey> pr;
     if (m == 'bike') {
-      pr = Routing.altRoutes(o, p, dest!.stops, tm: 'motorcycle').then((a) {
+      pr = roads.routes(o, p, dest!.stops, tm: 'motorcycle').then((a) {
         if (a.isEmpty) throw 'none';
         bikeList = a;
         bikeSel = 0;

@@ -16,6 +16,7 @@ import 'services/place_files.dart';
 import 'services/voice.dart';
 import 'core/store.dart';
 import 'ui/admin_tab.dart';
+import 'ui/app_select.dart';
 import 'ui/common.dart';
 import 'ui/help_sheet.dart';
 import 'ui/history_tab.dart';
@@ -155,8 +156,9 @@ class Shell extends StatelessWidget {
   const Shell({super.key});
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: app,
+  Widget build(BuildContext context) => AppSelect(
+        // the shell (tabs, bottom bar) changes only with these, not on every key press / GPS fix
+        select: (a) => (a.loginShown, a.curTab, a.navOn, Auth.sess?.admin == true && Auth.signedIn),
         builder: (context, _) {
           if (app.loginShown) return const LoginPage();
           final admin = Auth.sess?.admin == true && Auth.signedIn;

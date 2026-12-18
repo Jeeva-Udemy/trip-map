@@ -160,7 +160,7 @@ mixin TripsM on AppBase {
   void ensureRoute(Trip t) {
     if (t.from == null || (t.route != null && t.route!.pts.isNotEmpty) || !Net.online) return;
     if (hav(t.from!.lat, t.from!.lng, t.lat, t.lng) < 3) return;
-    Routing.altRoutes(t.from!, Pt(t.name, t.lat, t.lng), t.stops).then((l) {
+    roads.routes(t.from!, Pt(t.name, t.lat, t.lng), t.stops).then((l) {
       if (l.isEmpty) return;
       t.route = TripRoute.make(l, 0);
       storeTrip(t);

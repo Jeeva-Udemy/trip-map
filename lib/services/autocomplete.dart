@@ -331,10 +331,14 @@ class AC {
     Timer(const Duration(milliseconds: 2500), () async {
       if (!Backend.on || !Net.online) return;
       try {
-        final j = await Backend.getAction('action=names', ms: 20000);
-        if (j['ok'] == true) {
+        // the 8000 names are downloaded only when they changed (ETag); otherwise the saved list is kept
+        final r = await Backend.getTagged('action=names', c.isEmpty ? '' : toS(c['e']), ms: 20000);
+        final j = r.j;
+        if (j == null) {
+          Store.lsSet('nm1', {...c, 't': nowMs()});
+        } else if (j['ok'] == true) {
           db = asList(j['names']);
-          Store.lsSet('nm1', {'t': nowMs(), 'v': db});
+          Store.lsSet('nm1', {'t': nowMs(), 'v': db, 'e': r.tag});
           _list = null;
         }
       } catch (_) {}

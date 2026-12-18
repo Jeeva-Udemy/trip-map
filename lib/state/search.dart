@@ -73,14 +73,14 @@ mixin SearchM on AppBase, TripsM {
     }
     final n = stp.where((x) => x.q.trim().isNotEmpty).length;
     busy = true;
-    busyOn();
+    busyOn('search');
     loader(true, n > 0 ? 'Adding your stop${n > 1 ? 's' : ''}' : 'Updating the route',
         '${d.from!.name} → ${n > 0 ? '$n stop${n > 1 ? 's' : ''} → ' : ''}${d.name}');
     try {
       final s = await geoStops(Pt('', (d.from!.lat + d.lat) / 2, (d.from!.lng + d.lng) / 2));
       d.stops = s;
       d.stopSig = stopSig();
-      final l = await Routing.altRoutes(d.from!, Pt(d.name, d.lat, d.lng), d.stops);
+      final l = await roads.routes(d.from!, Pt(d.name, d.lat, d.lng), d.stops);
       if (l.isEmpty) throw 'No road route found through these stops.';
       d.route = TripRoute.make(l, 0);
       route = d.route;
@@ -96,7 +96,7 @@ mixin SearchM on AppBase, TripsM {
       fitRoute();
       if (places.isNotEmpty) {
         loader(true, 'Planning your places on the road', 'Getting road distances and the best order…');
-        await settle(own: 1);
+        await whenIdle(except: const {'search'});
       }
       toast('${n > 0 ? 'Route via $n stop${n > 1 ? 's' : ''} · ' : 'Road route · '}${fmt(route!.min)} · ${route!.km.toStringAsFixed(0)} km');
     } catch (e) {
@@ -104,7 +104,7 @@ mixin SearchM on AppBase, TripsM {
     } finally {
       busy = false;
       loader(false);
-      busyOff();
+      busyOff('search');
     }
   }
 
@@ -174,7 +174,7 @@ mixin SearchM on AppBase, TripsM {
       }
     }
     busy = true;
-    busyOn();
+    busyOn('search');
     loader(true, 'Finding ${q.isNotEmpty ? q : 'places near you'}', 'Getting the location…');
     say('Searching…');
     try {
@@ -235,7 +235,7 @@ mixin SearchM on AppBase, TripsM {
           d.stopSig = stopSig();
         }
         try {
-          final l = await Routing.altRoutes(s, Pt(d.name, d.lat, d.lng), d.stops);
+          final l = await roads.routes(s, Pt(d.name, d.lat, d.lng), d.stops);
           if (l.isNotEmpty) d.route = TripRoute.make(l, 0);
         } catch (_) {}
       }
@@ -257,7 +257,7 @@ mixin SearchM on AppBase, TripsM {
       if (d.places.isNotEmpty) {
         loader(true, d.route != null ? 'Planning your places on the road' : 'Planning your visit',
             'Getting road distances and the best order…');
-        await settle(own: 1);
+        await whenIdle(except: const {'search'});
       }
       sheet('half');
       barMinReq.value = true;
@@ -274,7 +274,7 @@ mixin SearchM on AppBase, TripsM {
     } finally {
       busy = false;
       loader(false);
-      busyOff();
+      busyOff('search');
     }
   }
 
@@ -283,20 +283,20 @@ mixin SearchM on AppBase, TripsM {
     final t = trk.pos;
     if (trk.on && t != null) return gpsPos = Pt('My location', t.a, t.o);
     if (gpsPos != null && nowMs() - gpsT < 120000) return gpsPos;
-    busyOn();
+    busyOn('gps');
     try {
       return await getGps();
     } finally {
-      busyOff();
+      busyOff('gps');
     }
   }
 
   /// 📍 next to Start: use my location.
   Future<void> gpsStart() async {
     say('Getting your location…');
-    busyOn();
+    busyOn('gps');
     final p = await getGps();
-    busyOff();
+    busyOff('gps');
     if (p == null) return; // getGps already told the user why
     q0Ctrl.text = 'My location';
     // don't list the places near you — wait for a destination
@@ -323,7 +323,7 @@ mixin SearchM on AppBase, TripsM {
       return;
     }
     busy = true;
-    busyOn();
+    busyOn('search');
     loader(true, 'Finding tourist places in ${d.name}', 'Searching our database…');
     try {
       final p = await Places.fetchPlaces(d.lat, d.lng, radius, (st, l) => loaderSrc(st, l),
@@ -333,7 +333,7 @@ mixin SearchM on AppBase, TripsM {
       load(d);
       if (p.isNotEmpty) {
         loader(true, 'Planning your visit', 'Getting road distances and the best order…');
-        await settle(own: 1);
+        await whenIdle(except: const {'search'});
       }
       sheet('half');
       if (p.isEmpty) say('No tourist places in our database around ${d.name} yet. Try a bigger distance (the km button above the list), or suggest a missing place in Settings.');
@@ -342,7 +342,7 @@ mixin SearchM on AppBase, TripsM {
     } finally {
       busy = false;
       loader(false);
-      busyOff();
+      busyOff('search');
     }
   }
 
@@ -376,7 +376,7 @@ mixin SearchM on AppBase, TripsM {
       say('You are offline. Connect to the internet to save this area.');
       return;
     }
-    busyOn();
+    busyOn('saveOffline');
     note = '';
     say('Saving the road route through all places…');
     loader(true, 'Saving “${d.name}” for offline', 'Saving the road route through all places…');
@@ -420,7 +420,7 @@ mixin SearchM on AppBase, TripsM {
     } catch (e) {
       say('Saving did not finish: $e');
     } finally {
-      busyOff();
+      busyOff('saveOffline');
       loader(false);
     }
   }
@@ -459,7 +459,7 @@ mixin SearchM on AppBase, TripsM {
       notifyListeners();
       return;
     }
-    busyOn();
+    busyOn('planner');
     loader(true, 'Finding $dq', 'Getting the location…');
     tpMsg = '';
     tpRp = null;
@@ -474,7 +474,7 @@ mixin SearchM on AppBase, TripsM {
     if (dMe || sMe) await liveFix();
     if (dMe && gpsPos == null) {
       loader(false);
-      busyOff();
+      busyOff('planner');
       tpMsg = 'Could not get your live location. Allow location access, or type a destination.';
       tpShown = false;
       notifyListeners();
@@ -520,7 +520,7 @@ mixin SearchM on AppBase, TripsM {
       tpR = r;
       if (sp != null && hav(sp.lat, sp.lng, d.lat, d.lng) >= 3) {
         final from = sp;
-        tpRp = Routing.altRoutes(from, Pt(d.name, d.lat, d.lng), const []).then((l) {
+        tpRp = roads.routes(from, Pt(d.name, d.lat, d.lng), const []).then((l) {
           if (l.isNotEmpty) d.route = TripRoute.make(l, 0);
         }).catchError((_) {});
       }
@@ -530,7 +530,7 @@ mixin SearchM on AppBase, TripsM {
       tpMsg = errMsg(e, 'Search failed. Check your connection and try again.');
     } finally {
       loader(false);
-      busyOff();
+      busyOff('planner');
       notifyListeners();
     }
   }
@@ -540,7 +540,7 @@ mixin SearchM on AppBase, TripsM {
     if (d == null) return;
     tpLive = true;
     tpFromDb = false;
-    busyOn();
+    busyOn('planner');
     final keep = [...d.places];
     try {
       final p = await Places.fetchPlaces(d.lat, d.lng, tpR, (st, l) {
@@ -552,7 +552,7 @@ mixin SearchM on AppBase, TripsM {
       tpPart = Places.partial;
     } catch (_) {}
     tpLive = false;
-    busyOff();
+    busyOff('planner');
     notifyListeners();
   }
 

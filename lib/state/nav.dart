@@ -2,6 +2,12 @@ part of 'app_state.dart';
 
 /// Place details (photos, ways to get there) + GPS tracking & turn-by-turn.
 mixin NavM on AppBase, TripsM {
+  /// GPS smoothing while tracking (reset when tracking stops).
+  final _gpsF = GpsKalman();
+
+  /// Where you were on each road last time (metres along it): the next fix is searched near there.
+  final _lastS = Expando<double>();
+
   // ---------- place details ----------
   int detIdx = -1;
   final Map<String, Journey> detRes = {};
@@ -45,7 +51,7 @@ mixin NavM on AppBase, TripsM {
       } else if (m == 'bus') {
         job = Transit.busRes(org, Pt(p.n, p.a, p.o));
       } else {
-        final Future<Leg> lf = (m == 'car' && tl != null && !tl.straight) ? Future.value(tl) : Routing.legRoute(from.ll, p.ll, m);
+        final Future<Leg> lf = (m == 'car' && tl != null && !tl.straight) ? Future.value(tl) : roads.leg(from.ll, p.ll, m);
         job = lf.then((l) => Transit.mk(l, from.ll, p.ll, modes[m]![2]));
       }
       job.then((r) {
@@ -297,7 +303,7 @@ mixin NavM on AppBase, TripsM {
     for (final h in Hazards.i.near(me, 1.2)) {
       // reported on the other side of a divided road (driving the other way)
       if (h.h != null && pos.h != null && Hazards.turn(h.h!, pos.h!) > 70) continue;
-      final q = proj(p, h.lat, h.lng);
+      final q = proj(p, h.lat, h.lng, near: s);
       if (q.d > 40) continue;
       final ahead = q.s - s;
       if (ahead < 0 || ahead > 400) continue;
@@ -313,6 +319,7 @@ mixin NavM on AppBase, TripsM {
 
   @override
   void stopTrk() {
+    _gpsF.reset();
     if (trk.on && dest != null && dest!.track.isNotEmpty) storeTrip(dest!);
     trk.on = false;
     navOn = false;
@@ -413,12 +420,42 @@ mixin NavM on AppBase, TripsM {
     p.len = c.last;
   }
 
-  ({double d, double s, double a, double o}) proj(Leg p, double a, double o) {
+  /// The point of [p] nearest to (a, o): distance off the road [d] (m), metres along it [s], and the point.
+  /// [near]: where you were on this road last time (metres along it). Then only the road from 300 m behind to
+  /// 2 km ahead is searched (a few dozen segments instead of every one of thousands on a long route); the
+  /// whole road is searched only when nothing close is found there.
+  ({double d, double s, double a, double o}) proj(Leg p, double a, double o, {double? near}) {
     prep(p);
+    final n = p.pts.length - 1;
+    if (near != null && n > 64) {
+      final c = p.cum!;
+      final w = _projRange(p, a, o, _cumIdx(c, near - 300), _cumIdx(c, near + 2000) + 1);
+      if (w.d <= 60) return w;
+    }
+    return _projRange(p, a, o, 0, n);
+  }
+
+  /// Index of the last point at or before [m] metres along (binary search on the running totals).
+  static int _cumIdx(List<double> c, double m) {
+    var lo = 0, hi = c.length - 1;
+    if (m <= 0) return 0;
+    if (m >= c[hi]) return hi;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      if (c[mid] <= m) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
+  }
+
+  ({double d, double s, double a, double o}) _projRange(Leg p, double a, double o, int from, int to) {
     final k = math.cos(a * math.pi / 180) * 111320;
     const kk = 110540.0;
     var best = (d: 1e9, s: 0.0, a: a, o: o);
-    for (var i = 0; i < p.pts.length - 1; i++) {
+    for (var i = math.max(0, from); i < math.min(to, p.pts.length - 1); i++) {
       final aa = p.pts[i], bb = p.pts[i + 1];
       final ax = (aa.o - o) * k, ay = (aa.a - a) * kk, dx = (bb.o - aa.o) * k, dy = (bb.a - aa.a) * kk;
       final l2 = dx * dx + dy * dy;
@@ -519,10 +556,10 @@ mixin NavM on AppBase, TripsM {
         // no signal: work the way out on the phone, on the roads saved around the route
         ? OfflineRouter.i.route(here, t.ll).then((l) => l == null ? <Leg>[] : [l])
         : (m == 'car' || m == 'moto')
-        ? Routing.altRoutes(Pt('My location', pos.a, pos.o), Pt(t.n, t.a, t.o), const [],
+        ? roads.routes(Pt('My location', pos.a, pos.o), Pt(t.n, t.a, t.o), const [],
                 tm: m == 'moto' ? 'motorcycle' : 'car')
             .then((l) => List<Leg>.from(l))
-        : Routing.routeLegs(m, [here, t.ll], nocache: true).then((l) => l.whereType<Leg>().toList());
+        : roads.legs(m, [here, t.ll], nocache: true).then((l) => l.whereType<Leg>().toList());
     job.then((l) {
       trk.rrBusy = false;
       if (!trk.on || l.isEmpty) return;
@@ -555,7 +592,8 @@ mixin NavM on AppBase, TripsM {
     ({({Leg p, Place to, List<RStep> steps, double min}) c, ({double d, double s, double a, double o}) r})? best;
     for (final c in cands()) {
       if (c.p.pts.length < 2) continue;
-      final r = proj(c.p, pos.a, pos.o);
+      final r = proj(c.p, pos.a, pos.o, near: _lastS[c.p]);
+      _lastS[c.p] = r.s;
       if (best == null || r.d < best.r.d) best = (c: c, r: r);
     }
     trk.disp = (a: pos.a, o: pos.o, acc: pos.acc, h: pos.h);
@@ -719,16 +757,20 @@ mixin NavM on AppBase, TripsM {
 
   void onPos(Position c) {
     final pv = trk.pos;
+    final acc = c.accuracy > 0 ? c.accuracy : 30.0;
+    final spd = c.speed.isNaN || c.speed < 0 ? 0.0 : c.speed;
+    // smoothed position (Kalman): steady at walking speed, follows at once when driving
+    final f = _gpsF.add(c.latitude, c.longitude, acc, spd, c.timestamp.millisecondsSinceEpoch);
     double? h;
     if (!c.heading.isNaN && c.speed > 0.7) {
       h = c.heading;
     } else if (pv != null) {
-      final mv = hav(pv.a, pv.o, c.latitude, c.longitude) * 1000;
-      h = (mv > 8 && mv > c.accuracy / 2) ? bearing(LL(pv.a, pv.o), LL(c.latitude, c.longitude)) : pv.h;
+      final mv = hav(pv.a, pv.o, f.a, f.o) * 1000;
+      h = (mv > 8 && mv > acc / 2) ? bearing(LL(pv.a, pv.o), LL(f.a, f.o)) : pv.h;
     }
-    trk.pos = (a: c.latitude, o: c.longitude, acc: c.accuracy > 0 ? c.accuracy : 30.0, h: h);
-    trk.spd = c.speed.isNaN || c.speed < 0 ? 0.0 : c.speed;
-    gpsPos = Pt('My location', c.latitude, c.longitude);
+    trk.pos = (a: f.a, o: f.o, acc: acc, h: h);
+    trk.spd = spd;
+    gpsPos = Pt('My location', f.a, f.o);
     Friends.i.gps(c.latitude, c.longitude, c);
     recTrack(c);
     navUpdate();

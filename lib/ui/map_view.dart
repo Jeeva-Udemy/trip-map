@@ -10,6 +10,7 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import '../core/config.dart';
 import '../core/log.dart';
 import '../core/models.dart';
+import '../core/simplify.dart';
 import '../core/store.dart';
 import '../core/util.dart';
 import '../services/friends.dart';
@@ -214,6 +215,8 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   void restyle() => _restyle();
 
   void _changed() {
+    // the map is under another tab: nothing to draw now (it is brought up to date when the Map tab opens again)
+    if (app.curTab != 'map' && !app.navOn) return;
     if (_key() != styleKey) {
       _restyle();
       return;
@@ -740,13 +743,25 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   }
 
   // ---------------- what to draw (port of the web app's draw()) ----------------
+  // ---- lines drawn with only the points visible at this zoom (Douglas–Peucker), worked out once per zoom level ----
+  int _simpZ = -1; // the zoom level (whole number) the lines were simplified for
+  double _simpTol = 0; // metres a dropped point may be off the line (half a pixel at the next zoom level)
+  final _simpCache = Expando<Map<int, List<LL>>>();
+
+  List<LL> _simp(List<LL> pts) {
+    if (pts.length < 50 || _simpTol <= 0) return pts;
+    final m = _simpCache[pts] ??= {};
+    if (m.length > 4) m.clear();
+    return m[_simpZ] ??= simplifyLine(pts, _simpTol);
+  }
+
   Map<String, dynamic> _line(List<LL> pts, String c, double w, double op,
           {bool dash = false, bool cas = false, int z = 0, String kind = '', int k = -1, String? cc}) =>
       {
         'type': 'Feature',
         'geometry': {
           'type': 'LineString',
-          'coordinates': pts.map((p) => [p.o, p.a]).toList()
+          'coordinates': _simp(pts).map((p) => [p.o, p.a]).toList()
         },
         'properties': {'c': c, 'w': w, 'op': op, 'dash': dash ? 1 : 0, 'cas': cas ? 1 : 0, 'z': z, 'kind': kind, 'k': k, if (cc != null) 'cc': cc}
       };
@@ -767,6 +782,8 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     final lines = <Map<String, dynamic>>[], pts = <Map<String, dynamic>>[], bub = <Map<String, dynamic>>[];
     final cone = <Map<String, dynamic>>[], me = <Map<String, dynamic>>[];
     final zoom = m.cameraPosition?.zoom ?? 5;
+    _simpZ = math.min(22, math.max(0, zoom.floor()));
+    _simpTol = metersPerPixel(m.cameraPosition?.target.latitude ?? 15, _simpZ + 1.0) * .5;
     final nd = a.nDays();
     bool offDay(int i) => a.dayF >= 0 && i < a.order.length && a.order[i].day != a.dayF;
     // live navigation: only the road being followed (no other routes), the part behind you in grey
@@ -1228,7 +1245,9 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
         onMapLongClick: (pt, ll) => _dropPin(ll),
         onCameraIdle: () {
           _saveCam();
-          if (app.trk.on || app.pinPt != null) _sync();
+          // zoomed to another level: the lines are drawn again with the detail that level needs
+          final zl = (c?.cameraPosition?.zoom ?? 5).floor();
+          if (app.trk.on || app.pinPt != null || zl != _simpZ) _sync();
         },
       ),
     );

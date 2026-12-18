@@ -37,6 +37,19 @@ class Backend {
     return asMap(await Net.getJson('${burl()}?$query', ms: ms));
   }
 
+  /// GET with an ETag: sends the tag of the copy the app already has; [j] is null when the server answers
+  /// "304 Not Modified" (keep using the saved copy). [tag] is the tag to keep with the answer.
+  /// In the browser the browser's own cache does this, so no tag is sent from there.
+  static Future<({Map<String, dynamic>? j, String tag})> getTagged(String query, String tag, {int ms = 15000}) async {
+    if (!on) throw 'Community places are not set up yet (BACKEND_URL is empty).';
+    final r = await http
+        .get(Uri.parse('${burl()}?$query'), headers: kIsWeb || tag.isEmpty ? null : {'If-None-Match': tag})
+        .timeout(Duration(milliseconds: ms));
+    if (r.statusCode == 304) return (j: null, tag: tag);
+    if (r.statusCode < 200 || r.statusCode >= 300) throw HttpErr(r.statusCode);
+    return (j: asMap(jsonDecode(utf8.decode(r.bodyBytes))), tag: r.headers['etag'] ?? '');
+  }
+
   /// POST an action as JSON (text/plain avoids a CORS pre-flight on the web). 20 s, or [secs] for uploads.
   /// When the server says the sign-in expired, a fresh token is fetched and the call is tried once more.
   static Future<Map<String, dynamic>> api(String action, [Map<String, dynamic>? data, int secs = 20]) async {

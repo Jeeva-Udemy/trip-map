@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/util.dart';
 import '../services/net.dart';
+import 'app_select.dart';
 import 'common.dart';
 import '../core/models.dart';
 import 'settings_sheet.dart';
@@ -15,7 +16,7 @@ class HistoryTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-      listenable: app,
+      listenable: whenTab('hist'), // kept alive under the other tabs: redraws only while open
       builder: (context, _) {
         final a = app;
         final l = a.live().where((t) => t.done).toList()

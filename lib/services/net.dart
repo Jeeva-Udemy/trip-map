@@ -47,13 +47,32 @@ class Net {
     onlineChanges.value = v;
   }
 
+  // ---------- request groups: requests that can be stopped together ----------
+  // Search-as-you-type asks several services per key press. When the next key is pressed, the answers to the
+  // old words are no longer wanted: closing their group's connection stops those downloads at once.
+  static const _gk = #netGroup;
+  static final _groups = <String, http.Client>{};
+
+  /// Runs [f]; every request it makes (also in the futures it starts) belongs to group [g].
+  static R inGroup<R>(String g, R Function() f) => runZoned(f, zoneValues: {_gk: g});
+
+  /// Stops every request still running in group [g] (they fail with a ClientException).
+  static void cancelGroup(String g) => _groups.remove(g)?.close();
+
+  static http.Client? _client() {
+    final g = Zone.current[_gk];
+    return g is String ? (_groups[g] ??= http.Client()) : null;
+  }
+
   static Future<http.Response> get(String url, {int ms = 20000, Map<String, String>? headers}) async {
     // a TomTom proxy request built with an old (or no) pass: get a fresh one and use it
     if (ttKey().isEmpty && url.startsWith(ttBase()) && !passValid) {
       await refreshPass();
       url = url.replaceFirstMapped(RegExp(r'([?&])p=[^&]*'), (m) => '${m[1]}${ttQ()}');
     }
-    final r = await http.get(Uri.parse(url), headers: headers).timeout(Duration(milliseconds: ms));
+    final cl = _client();
+    final r = await (cl != null ? cl.get(Uri.parse(url), headers: headers) : http.get(Uri.parse(url), headers: headers))
+        .timeout(Duration(milliseconds: ms));
     if (r.statusCode < 200 || r.statusCode >= 300) throw HttpErr(r.statusCode, _why(r));
     return r;
   }

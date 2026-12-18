@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../core/models.dart';
+import '../core/place_index.dart';
 import '../core/store.dart';
 import '../core/util.dart';
 import 'backend.dart';
@@ -24,22 +25,30 @@ class Places {
 
   static String pkey(double lat, double lng, int r) => 'pl2:${lat.toStringAsFixed(2)},${lng.toStringAsFixed(2)}:$r';
 
+  /// Grid of places for the duplicate checks (same name, or a few hundred metres apart).
+  static GridIndex<Place> _index() => GridIndex<Place>(0.3, lat: (p) => p.a, lng: (p) => p.o, name: (p) => p.n);
+
   static List<Place> mergeDb(List<Place> db) {
     final a = [...db]..sort((x, y) => x.d.compareTo(y.d));
     final out = <Place>[];
+    final ix = _index();
     for (final p in a) {
       final ln = p.n.toLowerCase();
-      if (!out.any((q) => q.n.toLowerCase() == ln && hav(q.a, q.o, p.a, p.o) < 0.3)) out.add(p);
+      if (ix.near(p.a, p.o, 0.3).any((q) => q.n.toLowerCase() == ln)) continue;
+      out.add(p);
+      ix.add(p);
     }
     return out.take(80).toList();
   }
 
   static List<Place> mergeP(List<List<Place>?> lists) {
     final out = <Place>[];
+    final ix = _index();
     for (final l in lists) {
       for (final p in l ?? const <Place>[]) {
-        final ln = p.n.toLowerCase();
-        if (!out.any((q) => q.n.toLowerCase() == ln || hav(q.a, q.o, p.a, p.o) < 0.15)) out.add(p);
+        if (ix.named(p.n).isNotEmpty || ix.near(p.a, p.o, 0.15).isNotEmpty) continue;
+        out.add(p);
+        ix.add(p);
       }
     }
     out.sort((a, b) => a.d.compareTo(b.d));
@@ -306,10 +315,14 @@ class Places {
   static Future<List<Map<String, dynamic>>> community({bool force = false}) async {
     if (!Backend.on || !Net.online || (!force && nowMs() - commT < 600000)) return comm;
     try {
-      final j = await Backend.getAction('action=places', ms: 15000);
-      comm = asList(j['places']).map(asMap).toList();
+      // only downloaded again when it changed (ETag); otherwise the saved copy is still right
+      final r = await Backend.getTagged('action=places', comm.isEmpty ? '' : toS(Store.ls('commE')), ms: 15000);
+      if (r.j != null) {
+        comm = asList(r.j!['places']).map(asMap).toList();
+        Store.lsSet('comm', comm);
+        Store.lsSet('commE', r.tag);
+      }
       commT = nowMs();
-      Store.lsSet('comm', comm);
       Store.lsSet('commT', commT);
     } catch (_) {}
     return comm;
@@ -318,12 +331,19 @@ class Places {
   static Future<List<Place>> withCommunity(List<Place> out, double lat, double lng, int r, List<dynamic> myPlaces) async {
     final cm = await community();
     final near = <Place>[];
+    // the first place of [out] with the same name or within 150 m (found through a grid, not by checking all)
+    final ix = _index(), pos = Map<Place, int>.identity();
+    for (var i = 0; i < out.length; i++) {
+      ix.add(out[i]);
+      pos[out[i]] = i;
+    }
     for (final c in cm) {
       final a = toD(c['lat']), o = toD(c['lng']), d = hav(lat, lng, a, o);
       if (!(d * 1000 <= r)) continue;
-      final ln = toS(c['name']).toLowerCase();
-      final dups = out.where((q) => q.n.toLowerCase() == ln || hav(q.a, q.o, a, o) < 0.15);
-      final dup = dups.isEmpty ? null : dups.first;
+      Place? dup;
+      for (final q in [...ix.named(toS(c['name'])), ...ix.near(a, o, 0.15)]) {
+        if (dup == null || pos[q]! < pos[dup]!) dup = q;
+      }
       final media = asList(c['media']).map(asMap).toList();
       if (dup != null) {
         dup.media = media;
