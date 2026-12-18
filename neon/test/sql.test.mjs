@@ -144,3 +144,20 @@ describe('places near a point (PostGIS)', () => {
     expect(plan).toContain('place_db_name_trgm');
   });
 });
+
+describe('photos / videos of a live place (admin)', () => {
+  test('removing one keeps the others; removing the last leaves an empty list', async () => {
+    await q(`insert into places (id, name, lat, lng, media) values ('PM1', 'Falls', 12, 78,
+      '[{"id":"n:requests/R1/a.jpg","type":"image"},{"id":"n:places/PM1/b.mp4","type":"video"}]')`);
+    const rm = sqlAfter("case 'placeMediaRemove'");
+    expect((await q(rm, ['PM1', 'n:places/PM1/b.mp4'])).rows[0].media).toEqual([{ id: 'n:requests/R1/a.jpg', type: 'image' }]);
+    expect((await q(rm, ['PM1', 'n:requests/R1/a.jpg'])).rows[0].media).toEqual([]);
+    expect((await q(rm, ['nope', 'x'])).rowCount).toBe(0);
+  });
+  test('adding appends to the list', async () => {
+    await q(`insert into places (id, name, lat, lng) values ('PM2', 'Lake', 12, 78)`);
+    const add = sqlAfter('async function placeAdd');
+    const m = (await q(add, ['PM2', JSON.stringify([{ id: 'n:places/PM2/c.jpg', type: 'image' }])])).rows[0].media;
+    expect(m.map((x) => x.id)).toEqual(['n:places/PM2/c.jpg']);
+  });
+});

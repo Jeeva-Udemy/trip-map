@@ -86,6 +86,25 @@ class Backend {
     return j;
   }
 
+  /// Admin: adds one photo / video to the live place [pid] (straight to storage when possible, else through the
+  /// function). Returns the place's media list after it.
+  static Future<List<Map<String, dynamic>>> uploadPlaceMedia(String pid, String name, String type, Uint8List bytes) async {
+    List<Map<String, dynamic>> list(Map<String, dynamic> j) => asList(j['media']).map(asMap).toList();
+    try {
+      final u = await api('placeMediaUrl', {'pid': pid, 'name': name, 'type': type, 'size': bytes.length});
+      final put = await http
+          .put(Uri.parse(toS(u['url'])), headers: {'Content-Type': type}, body: bytes)
+          .timeout(const Duration(minutes: 5));
+      if (put.statusCode >= 200 && put.statusCode < 300) return list(await api('placeMediaDone', {'pid': pid, 'key': u['key']}));
+    } on ServerErr catch (e) {
+      if (!e.message.contains('Unknown action')) rethrow;
+    } catch (_) {}
+    return list(await api('placeMediaUpload', {
+      'pid': pid,
+      'file': {'name': name, 'type': type, 'data': base64Encode(bytes)}
+    }, 180));
+  }
+
   /// Uploads one photo / video of request [id]: straight to storage with a presigned link when possible, else
   /// through the function as base64 (older servers, or storage that refuses the browser's PUT).
   static Future<void> upload(String id, String name, String type, Uint8List bytes) async {

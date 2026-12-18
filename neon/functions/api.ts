@@ -767,6 +767,60 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       return { ok: true, media: upd.rows[0].media };
     }
 
+    // ---- admin: photos / videos of a live place, added or removed after it was approved ----
+    case 'placeMedia': {
+      needAdmin(u);
+      const r = (await q('select media from places where id=$1', [str(b.pid, 60)])).rows[0];
+      if (!r) throw 'Place not found.';
+      return { ok: true, media: Array.isArray(r.media) ? r.media : [] };
+    }
+
+    case 'placeMediaUrl': { // presigned PUT, as for suggestions
+      needAdmin(u);
+      const pid = str(b.pid, 60), type = str(b.type, 80);
+      await placeRoom(pid);
+      if (!/^(image|video)\//.test(type)) throw 'Only photos and videos are allowed.';
+      const size = Math.round(num(b.size));
+      if (!(size > 0) || size > MAX_FILE_BYTES) throw 'File too large.';
+      const key = `places/${pid}/${randomUUID()}-${str(b.name, 60).replace(/[^\w.-]+/g, '_') || 'file'}`;
+      const url = await getSignedUrl(storage(), new PutObjectCommand({ Bucket: BUCKET, Key: key, ContentType: type, ContentLength: size }), { expiresIn: 900 });
+      return { ok: true, url, key };
+    }
+
+    case 'placeMediaDone': { // the presigned upload arrived: add it to the place
+      needAdmin(u);
+      const pid = str(b.pid, 60), key = str(b.key, 300);
+      if (!key.startsWith(`places/${pid}/`) || !/^places\/[\w.-]+\/[\w.-]+$/.test(key)) throw 'Bad file.';
+      await placeRoom(pid);
+      let head;
+      try { head = await storage().send(new HeadObjectCommand({ Bucket: BUCKET, Key: key })); } catch { throw 'The upload did not arrive. Please try again.'; }
+      if ((head.ContentLength || 0) > MAX_FILE_BYTES) {
+        await storage().send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key })).catch(() => {});
+        throw 'File too large.';
+      }
+      const m = { id: 'n:' + key, type: String(head.ContentType || '').startsWith('video') ? 'video' : 'image' };
+      return { ok: true, media: await placeAdd(pid, m) };
+    }
+
+    case 'placeMediaUpload': { // fallback: the file through the function as base64
+      needAdmin(u);
+      const pid = str(b.pid, 60);
+      await placeRoom(pid);
+      return { ok: true, media: await placeAdd(pid, await putFile('places/' + pid, b.file || {})) };
+    }
+
+    case 'placeMediaRemove': {
+      needAdmin(u);
+      const pid = str(b.pid, 60), mid = str(b.mid, 400);
+      const r = await q(`update places set media = (select coalesce(jsonb_agg(e), '[]'::jsonb)
+          from jsonb_array_elements(coalesce(media, '[]'::jsonb)) e where e->>'id' <> $2) where id=$1 returning media`, [pid, mid]);
+      if (!r.rowCount) throw 'Place not found.';
+      // files added here are deleted; files from the original suggestion stay (the request still shows them)
+      if (mid.startsWith(`n:places/${pid}/`)) await dropFiles([{ id: mid }]);
+      dbChanged();
+      return { ok: true, media: r.rows[0].media };
+    }
+
     case 'finish': {
       const r = await q(`update requests set status='pending' where id=$1 and email=$2`, [str(b.id, 40), u.email]);
       if (!r.rowCount) throw 'Request not found.';
@@ -1422,7 +1476,7 @@ app.get('/', async (c) => {
       }
       case 'media': { // short-lived link to a photo / video in Neon storage
         const k = str(p('k'), 300);
-        if (!/^(requests|support)\/[\w.-]+\/[\w.-]+$/.test(k)) return c.json({ ok: false, error: 'Bad file.' }, 400);
+        if (!/^(requests|support|places)\/[\w.-]+\/[\w.-]+$/.test(k)) return c.json({ ok: false, error: 'Bad file.' }, 400);
         if (!(await mayView(k, passWho(p('a'))))) return c.json({ ok: false, error: 'Not allowed.' }, 403);
         const url = await getSignedUrl(storage(), new GetObjectCommand({ Bucket: BUCKET, Key: k }), { expiresIn: 3600 });
         return c.redirect(url, 302);
@@ -1454,6 +1508,19 @@ app.get('/', async (c) => {
     return c.json(fail(e));
   }
 });
+
+const MAX_PLACE_FILES = 20;
+/** The place exists and has room for one more photo / video. */
+async function placeRoom(pid: string) {
+  const r = (await q('select media from places where id=$1', [pid])).rows[0];
+  if (!r) throw 'Place not found.';
+  if ((Array.isArray(r.media) ? r.media : []).length >= MAX_PLACE_FILES) throw `A place can have up to ${MAX_PLACE_FILES} photos and videos.`;
+}
+async function placeAdd(pid: string, m: { id: string; type: string }) {
+  const r = await q(`update places set media = coalesce(media, '[]'::jsonb) || $2::jsonb where id=$1 returning media`, [pid, JSON.stringify([m])]);
+  dbChanged();
+  return r.rows[0]?.media || [];
+}
 
 /** Photos of approved places are public. Anything else (a suggestion still under review, a support screenshot)
  * only for the person who sent it and for admins, who show it with their app pass (&a=). */

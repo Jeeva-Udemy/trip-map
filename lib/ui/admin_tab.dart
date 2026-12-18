@@ -12,6 +12,7 @@ import 'common.dart';
 import 'admin_add_place.dart';
 import 'content_ui.dart';
 import 'help_sheet.dart';
+import 'place_media_page.dart';
 import 'services_ui.dart';
 import 'suggest_page.dart';
 import 'settings_sheet.dart';
@@ -186,8 +187,12 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
         mu('Suggested by ${toS(p['addedBy'])} · approved by ${toS(p['approvedBy'])} on ${ft(DateTime.tryParse(toS(p['approvedAt']))?.millisecondsSinceEpoch)}',
             size: 12),
         gap(6),
-        Wrap(spacing: 8, children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
           OutlinedButton.icon(onPressed: () => showOnMap(toS(p['name']), p['lat'], p['lng']), icon: const Icon(Icons.map_outlined, size: 18), label: const Text('Show on map')),
+          OutlinedButton.icon(
+              onPressed: () => openPlaceMedia(context, toS(p['id']), toS(p['name']), onChanged: _load),
+              icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+              label: Text('Photos & videos (${asList(p['media']).length})')),
           OutlinedButton(
               onPressed: () async {
                 try {
@@ -415,7 +420,16 @@ class _ReqCardState extends State<ReqCard> {
           mu('${toS(r['description']).isNotEmpty ? '${toS(r['description'])} · ' : ''}${widget.st == 'approved' ? 'Approved' : 'Rejected'} by ${toS(r['reviewedBy'])} on ${ft(reviewed)}${toS(r['adminNote']).isNotEmpty ? ' · Note: ${toS(r['adminNote'])}' : ''}',
               size: 12),
           gap(6),
-          Wrap(spacing: 8, children: [mapB, del]),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            mapB,
+            // a published place: its photos and videos can be added (or removed) later
+            if (widget.st == 'approved' && kind != 'fee' && kind != 'time' && toS(r['placeId']).isNotEmpty)
+              FilledButton.tonalIcon(
+                  onPressed: () => openPlaceMedia(context, toS(r['placeId']), toS(r['name'])),
+                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                  label: const Text('Update photos & videos')),
+            del,
+          ]),
         ]),
       );
     }
