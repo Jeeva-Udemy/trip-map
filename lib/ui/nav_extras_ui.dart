@@ -11,6 +11,7 @@ import '../services/live_share.dart';
 import '../services/map_extras.dart';
 import '../services/place_files.dart';
 import '../services/voice.dart';
+import 'bike_icons.dart';
 import 'common.dart';
 
 // ---------------------------------------------------------------- report a hazard (one tap while navigating)
@@ -285,6 +286,10 @@ void openNavSettings(BuildContext context) {
                         v.preview();
                       }),
               ]),
+              gap(12),
+              mu('Bike icon (when you navigate by two-wheeler)'),
+              gap(6),
+              const BikeIconPicker(),
               StatefulBuilder(
                 builder: (context, set) => SwitchListTile(
                   contentPadding: EdgeInsets.zero,

@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 import '../core/config.dart';
@@ -19,6 +20,7 @@ import '../services/map_places.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
 import '../state/app_state.dart';
+import 'bike_icons.dart';
 import 'common.dart';
 
 const _rt = '#1a73e8', _vc = '#8a939c';
@@ -94,6 +96,9 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   late final Ticker _tk = createTicker(_tick);
   ({double a, double o, double h})? _pFrom, _pTo, _pNow;
   String _ic = 'nav-car';
+
+  /// The map icons of the 3D riders.
+  static final _riders = [for (final b in BikeIcons.all) 'nav-bike-${b.$1}'];
   int _t0 = 0, _lastFix = 0, _lastPush = 0;
   double _dur = 1000;
   bool _pushing = false;
@@ -344,6 +349,13 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
           await m.addImage(k, await _vehPng(k));
         } catch (_) {}
       }
+      // the 3D riders to choose from (Voice & navigation → Bike icon)
+      for (final b in BikeIcons.all) {
+        try {
+          final bytes = await rootBundle.load(b.$2);
+          await m.addImage('nav-bike-${b.$1}', bytes.buffer.asUint8List());
+        } catch (_) {}
+      }
       await m.addSymbolLayer(
           'me',
           's-me',
@@ -351,12 +363,15 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
               iconImage: ['get', 'ic'],
               // the walking arrow stays small; car, bike, bus, train and flight are drawn bigger (were too small)
               // and grow a little more as you zoom in, like Google Maps
+              // the bike a little bigger than the other vehicles; the 3D riders are 256 px pictures (with their ring)
               iconSize: [
                 'interpolate', ['linear'], ['zoom'],
-                10, ['match', ['get', 'ic'], 'nav-arrow', .45, .8],
-                16, ['match', ['get', 'ic'], 'nav-arrow', .5, 1.0],
-                19, ['match', ['get', 'ic'], 'nav-arrow', .55, 1.2],
+                10, ['match', ['get', 'ic'], 'nav-arrow', .45, 'nav-bike', 1.0, _riders, .5, .8],
+                16, ['match', ['get', 'ic'], 'nav-arrow', .5, 'nav-bike', 1.25, _riders, .64, 1.0],
+                19, ['match', ['get', 'ic'], 'nav-arrow', .55, 'nav-bike', 1.5, _riders, .78, 1.2],
               ],
+              // a rider stands on the middle of its ring: that point (not the picture's centre) is on your position
+              iconOffset: ['match', ['get', 'ic'], _riders, ['literal', [0, -58]], ['literal', [0, 0]]],
               iconRotate: ['get', 'h'],
               iconRotationAlignment: 'map',
               // faces the screen on the tilted map (not squashed flat), turning with the road
