@@ -259,7 +259,6 @@ class _SuggestPageState extends State<SuggestPage> {
     }
   }
 
-  @override
   /// Shop / building chosen: the address of the pin, filled in once (it can be changed).
   Future<void> _fillAddress() async {
     final p = app.pinPt;
