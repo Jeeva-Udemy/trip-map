@@ -98,7 +98,10 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   String _ic = 'nav-car';
 
   /// The map icons of the 3D riders.
-  static final _riders = [for (final b in BikeIcons.all) 'nav-bike-${b.$1}'];
+  static final _riders = [for (final b in VehicleIcons.bikes) 'nav-bike-${b.$1}'];
+
+  /// The map icons of the 3D cars.
+  static final _cars = [for (final c in VehicleIcons.cars) 'nav-car-${c.$1}'];
   int _t0 = 0, _lastFix = 0, _lastPush = 0;
   double _dur = 1000;
   bool _pushing = false;
@@ -349,11 +352,14 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
           await m.addImage(k, await _vehPng(k));
         } catch (_) {}
       }
-      // the 3D riders to choose from (Voice & navigation → Bike icon)
-      for (final b in BikeIcons.all) {
+      // the 3D riders and cars to choose from (Voice & navigation → Bike icon / Car icon)
+      for (final (k, v) in [
+        for (final b in VehicleIcons.bikes) ('bike', b),
+        for (final c in VehicleIcons.cars) ('car', c),
+      ]) {
         try {
-          final bytes = await rootBundle.load(b.$2);
-          await m.addImage('nav-bike-${b.$1}', bytes.buffer.asUint8List());
+          final bytes = await rootBundle.load(v.$2);
+          await m.addImage('nav-$k-${v.$1}', bytes.buffer.asUint8List());
         } catch (_) {}
       }
       await m.addSymbolLayer(
@@ -366,12 +372,12 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
               // the bike a little bigger than the other vehicles; the 3D riders are 256 px pictures (with their ring)
               iconSize: [
                 'interpolate', ['linear'], ['zoom'],
-                10, ['match', ['get', 'ic'], 'nav-arrow', .45, 'nav-bike', 1.0, _riders, .5, .8],
-                16, ['match', ['get', 'ic'], 'nav-arrow', .5, 'nav-bike', 1.25, _riders, .64, 1.0],
-                19, ['match', ['get', 'ic'], 'nav-arrow', .55, 'nav-bike', 1.5, _riders, .78, 1.2],
+                10, ['match', ['get', 'ic'], 'nav-arrow', .45, 'nav-bike', 1.0, _riders, .5, _cars, .5, .8],
+                16, ['match', ['get', 'ic'], 'nav-arrow', .5, 'nav-bike', 1.25, _riders, .64, _cars, .64, 1.0],
+                19, ['match', ['get', 'ic'], 'nav-arrow', .55, 'nav-bike', 1.5, _riders, .78, _cars, .78, 1.2],
               ],
               // a rider stands on the middle of its ring: that point (not the picture's centre) is on your position
-              iconOffset: ['match', ['get', 'ic'], _riders, ['literal', [0, -58]], ['literal', [0, 0]]],
+              iconOffset: ['match', ['get', 'ic'], _riders, ['literal', [0, -58]], _cars, ['literal', [0, -20]], ['literal', [0, 0]]],
               iconRotate: ['get', 'h'],
               iconRotationAlignment: 'map',
               // faces the screen on the tilted map (not squashed flat), turning with the road

@@ -14,7 +14,9 @@ build/
 /linux/
 
 # ---- old files from the first version (not used any more) ----
-/assets/
+# (the vehicle pictures in assets/vehicles/ are used: they are kept)
+/assets/*
+!/assets/vehicles/
 /backend/
 
 # ---- Neon backend ----

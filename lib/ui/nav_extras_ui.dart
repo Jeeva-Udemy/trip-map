@@ -287,9 +287,13 @@ void openNavSettings(BuildContext context) {
                       }),
               ]),
               gap(12),
+              mu('Car icon (when you navigate by car)'),
+              gap(6),
+              const VehicleIconPicker('car'),
+              gap(10),
               mu('Bike icon (when you navigate by two-wheeler)'),
               gap(6),
-              const BikeIconPicker(),
+              const VehicleIconPicker('bike'),
               StatefulBuilder(
                 builder: (context, set) => SwitchListTile(
                   contentPadding: EdgeInsets.zero,

@@ -3,37 +3,52 @@ import 'package:flutter/material.dart';
 import '../core/store.dart';
 import 'common.dart';
 
-/// The bike shown on the map while navigating by bike / motorcycle: one of the 3D riders, or the simple top view.
-class BikeIcons {
-  /// key, picture, name. The map registers each picture as 'nav-bike-<key>'.
-  static const all = [
+/// The vehicle shown on the map while navigating: one of the 3D pictures, or the simple top view.
+/// The map registers each picture as `nav-bike-KEY` / `nav-car-KEY`.
+class VehicleIcons {
+  /// key, picture, name
+  static const bikes = [
     ('b1', 'assets/vehicles/bike_black.png', 'Black'),
     ('b2', 'assets/vehicles/bike_red.png', 'Red'),
     ('b3', 'assets/vehicles/bike_green.png', 'Green'),
     ('b4', 'assets/vehicles/bike_white.png', 'White'),
   ];
+  static const cars = [
+    ('c1', 'assets/vehicles/car_black.png', 'Stealth black'),
+    ('c2', 'assets/vehicles/car_white.png', 'White & red'),
+    ('c3', 'assets/vehicles/car_blue.png', 'Deep blue'),
+    ('c4', 'assets/vehicles/car_green.png', 'Teal green'),
+    ('c5', 'assets/vehicles/car_yellow.png', 'Racing yellow'),
+  ];
 
-  /// The chosen bike: 'b1'…'b4', or 'simple' (the old top view). Default: the black rider.
-  static String get chosen {
-    final v = Store.ls('bikeIcon')?.toString();
-    return v == 'simple' || all.any((x) => x.$1 == v) ? v! : 'b1';
+  static List<(String, String, String)> of(String kind) => kind == 'car' ? cars : bikes;
+  static String _key(String kind) => kind == 'car' ? 'carIcon' : 'bikeIcon';
+
+  /// The chosen picture for 'bike' or 'car': its key, or 'simple' (the old top view). Default: the first one.
+  static String chosen(String kind) {
+    final v = Store.ls(_key(kind))?.toString();
+    final l = of(kind);
+    return v == 'simple' || l.any((x) => x.$1 == v) ? v! : l.first.$1;
   }
 
-  static set chosen(String v) => Store.lsSet('bikeIcon', v);
+  static void choose(String kind, String v) => Store.lsSet(_key(kind), v);
 
-  /// The map icon name for the chosen bike.
-  static String mapIcon() => chosen == 'simple' ? 'nav-bike' : 'nav-bike-$chosen';
+  /// The map icon for [kind] ('bike' or 'car').
+  static String mapIcon(String kind) {
+    final c = chosen(kind);
+    return c == 'simple' ? 'nav-$kind' : 'nav-$kind-$c';
+  }
 }
 
-/// "Bike icon" in Voice & navigation: the four riders and the simple one. The chosen rider floats gently with its
-/// ring glowing, like on the map.
-class BikeIconPicker extends StatefulWidget {
-  const BikeIconPicker({super.key});
+/// "Bike icon" / "Car icon" in Voice & navigation. The chosen one floats gently with its ring glowing.
+class VehicleIconPicker extends StatefulWidget {
+  final String kind; // 'bike' | 'car'
+  const VehicleIconPicker(this.kind, {super.key});
   @override
-  State<BikeIconPicker> createState() => _BikeIconPickerState();
+  State<VehicleIconPicker> createState() => _VehicleIconPickerState();
 }
 
-class _BikeIconPickerState extends State<BikeIconPicker> with SingleTickerProviderStateMixin {
+class _VehicleIconPickerState extends State<VehicleIconPicker> with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))
     ..repeat(reverse: true);
 
@@ -44,13 +59,13 @@ class _BikeIconPickerState extends State<BikeIconPicker> with SingleTickerProvid
   }
 
   void _pick(String k) {
-    BikeIcons.chosen = k;
+    VehicleIcons.choose(widget.kind, k);
     setState(() {});
-    app.notify(); // the map changes the bike at once while navigating
+    app.notify(); // the map changes the vehicle at once while navigating
   }
 
   Widget _tile(String k, String? pic, String name) {
-    final on = BikeIcons.chosen == k;
+    final on = VehicleIcons.chosen(widget.kind) == k;
     return GestureDetector(
       onTap: () => _pick(k),
       child: AnimatedBuilder(
@@ -58,7 +73,7 @@ class _BikeIconPickerState extends State<BikeIconPicker> with SingleTickerProvid
         builder: (_, child) {
           final t = Curves.easeInOut.transform(_c.value);
           return Container(
-            width: 92,
+            width: 96,
             margin: const EdgeInsets.only(right: 8),
             padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
             decoration: BoxDecoration(
@@ -68,10 +83,13 @@ class _BikeIconPickerState extends State<BikeIconPicker> with SingleTickerProvid
               boxShadow: on ? [BoxShadow(color: TG.rt.withValues(alpha: .18 + .22 * t), blurRadius: 8 + 10 * t)] : null,
             ),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              // the chosen one floats a little, as if riding
+              // the chosen one floats a little, as if on the move
               Transform.translate(offset: Offset(0, on ? -3 * t : 0), child: Transform.scale(scale: on ? 1 + .04 * t : 1, child: child)),
               gap(4),
-              Text(name, style: TextStyle(fontSize: TS.s, fontWeight: on ? FontWeight.w700 : FontWeight.w500)),
+              Text(name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: TS.s, fontWeight: on ? FontWeight.w700 : FontWeight.w500)),
             ]),
           );
         },
@@ -80,7 +98,7 @@ class _BikeIconPickerState extends State<BikeIconPicker> with SingleTickerProvid
           height: 72,
           child: pic != null
               ? Image.asset(pic, fit: BoxFit.contain, filterQuality: FilterQuality.medium)
-              : Icon(Icons.two_wheeler, size: 44, color: TG.rt),
+              : Icon(widget.kind == 'car' ? Icons.directions_car : Icons.two_wheeler, size: 44, color: TG.rt),
         ),
       ),
     );
@@ -90,7 +108,7 @@ class _BikeIconPickerState extends State<BikeIconPicker> with SingleTickerProvid
   Widget build(BuildContext context) => SizedBox(
         height: 120,
         child: ListView(scrollDirection: Axis.horizontal, children: [
-          for (final b in BikeIcons.all) _tile(b.$1, b.$2, b.$3),
+          for (final v in VehicleIcons.of(widget.kind)) _tile(v.$1, v.$2, v.$3),
           _tile('simple', null, 'Simple'),
         ]),
       );

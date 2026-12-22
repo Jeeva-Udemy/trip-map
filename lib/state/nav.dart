@@ -172,7 +172,10 @@ mixin NavM on AppBase, TripsM {
     if (m == 'bus') return 'nav-bus';
     if (m == 'flight' || m == 'plane') return 'nav-flight';
     if (m == 'foot') return 'nav-arrow';
-    return 'nav-car';
+    // the car chosen in Voice & navigation: one of the 3D cars (default the black one), or the simple top view
+    final c = Store.ls('carIcon')?.toString();
+    if (c == 'simple') return 'nav-car';
+    return 'nav-car-${const {'c1', 'c2', 'c3', 'c4', 'c5'}.contains(c) ? c : 'c1'}';
   }
 
   /// Re-centre: follow you again, zoomed in (and turned to the road ahead while navigating).
