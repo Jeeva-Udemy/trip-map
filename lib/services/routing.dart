@@ -228,130 +228,26 @@ class Routing {
   }
 
   static Future<List<Leg>> legsFor(String m, List<LL> p) async {
-    if (Net.ttOn()) {
+    if (ttRoutes) {
       try {
-        final ls = await ttRoute(m, p);
-        // a few at a time: the free OSM router is shared
-        for (var i = 0; i < ls.length; i += 3) {
-          await Future.wait(ls.sublist(i, math.min(i + 3, ls.length)).map((l) => snapOsm(l, m: m)));
-        }
-        return ls;
+        return await ttRoute(m, p);
       } catch (_) {}
     }
     return osrmLegs(m, p);
   }
 
-  // ---------------- TomTom's line put on the map's roads ----------------
-  /// TomTom picks the route (live traffic), but its road line comes from TomTom's own road data, which differs
-  /// from the OpenStreetMap roads drawn on the map: the line ran beside the road or straight across blocks.
-  /// The same route is traced again on OpenStreetMap roads (OSRM, through points along TomTom's line, each with
-  /// the direction you travel there so it keeps to the right carriageway of a divided road) and that line is
-  /// used — only when it really is the same route (same length within 5%, never more than ~250 m apart).
-  /// Times, traffic, speed limits and directions stay TomTom's. On any problem TomTom's line is kept.
-  static Future<void> snapOsm(Leg r, {String m = 'car'}) async {
-    if (r.src != 'tomtom' || r.pts.length < 3 || !Net.online) return;
-    try {
-      final old = r.pts;
-      final oc = _cumM(old);
-      final total = oc.last;
-      if (total < 300) return;
-      // a point every ~800 m (at most ~70), with the direction of travel there
-      final sp = math.max(800.0, total / 70);
-      final idx = <int>[0];
-      var next = sp;
-      for (var i = 1; i < old.length - 1; i++) {
-        if (oc[i] >= next && total - oc[i] > sp * .4) {
-          idx.add(i);
-          next = oc[i] + sp;
-        }
-      }
-      idx.add(old.length - 1);
-      String brg(int i) {
-        final a = old[i == old.length - 1 ? i - 1 : i], b = old[i == old.length - 1 ? i : i + 1];
-        return '${bearing(a, b).round() % 360},60';
-      }
-
-      final coords = idx.map((i) => '${old[i].o.toStringAsFixed(6)},${old[i].a.toStringAsFixed(6)}').join(';');
-      final bearings = idx.map(brg).join(';');
-      final radii = [for (var k = 0; k < idx.length; k++) k == 0 || k == idx.length - 1 ? '80' : '45'].join(';');
-      final hosts = rh[m] ?? rh['car']!;
-      List<LL>? got;
-      for (final base in hosts) {
-        try {
-          final j = asMap(await Net.getJson(
-              '$base/route/v1/driving/$coords?overview=full&geometries=polyline6&steps=false&continue_straight=true'
-              '&bearings=$bearings&radiuses=$radii${_osrmExclude(m)}',
-              ms: 9000));
-          final rs = asList(j['routes']);
-          if (rs.isEmpty) continue;
-          got = _poly6(toS(asMap(rs.first)['geometry']));
-          break;
-        } catch (_) {}
-      }
-      if (got == null || got.length < 2) return;
-      final nw = got;
-      final nc = _cumM(nw);
-      final nl = nc.last;
-      if ((nl - total).abs() > total * .05 + 150) return; // a different way round
-      // the same route all along: compare points at the same share of the way
-      var far = 0;
-      for (var f = 0.0; f <= 1.0001; f += .02) {
-        if (havLL(_atFrac(old, oc, f), _atFrac(nw, nc, f)) * 1000 > 250) far++;
-      }
-      if (far > 2) return;
-      // indexes into the old line (speed limits, traffic) → the same place on the new line
-      int map(int i) {
-        if (i <= 0) return 0;
-        if (i >= old.length - 1) return nw.length - 1;
-        final want = oc[i] / total * nl;
-        var lo = 0, hi = nc.length - 1;
-        while (lo < hi) {
-          final mid = (lo + hi) >> 1;
-          if (nc[mid] < want) {
-            lo = mid + 1;
-          } else {
-            hi = mid;
-          }
-        }
-        return lo;
-      }
-
-      r.sl = [for (final x in r.sl) [map(x[0]), x[1]]];
-      if (r is RouteAlt) {
-        r.traffic = [for (final t in r.traffic) Tr(map(t.i0), math.max(map(t.i0), map(t.i1)), t.m)];
-      }
-      r.pts = nw;
-      r.cum = null; // measured again for navigation
-      r.len = 0;
-    } catch (_) {}
-  }
-
-  /// Metres along a line at each point.
-  static List<double> _cumM(List<LL> p) {
-    final c = List<double>.filled(p.length, 0);
-    for (var i = 1; i < p.length; i++) {
-      c[i] = c[i - 1] + havLL(p[i - 1], p[i]) * 1000;
-    }
-    return c;
-  }
-
-  /// The point [f] of the way along a line (0 = start, 1 = end).
-  static LL _atFrac(List<LL> p, List<double> c, double f) {
-    final s = c.last * f.clamp(0.0, 1.0);
-    for (var i = 1; i < p.length; i++) {
-      if (c[i] >= s) {
-        final seg = c[i] - c[i - 1];
-        final t = seg > 0 ? (s - c[i - 1]) / seg : 0.0;
-        return LL(p[i - 1].a + (p[i].a - p[i - 1].a) * t, p[i - 1].o + (p[i].o - p[i - 1].o) * t);
-      }
-    }
-    return p.last;
-  }
+  // ---------------- the route line comes from the same roads as the map ----------------
+  /// TomTom's map is shown: routes from TomTom (its own roads, live traffic). Otherwise (the OpenStreetMap map):
+  /// routes from OSRM / Valhalla, which use OpenStreetMap's roads. Each line then lies exactly on the roads drawn —
+  /// before, TomTom's routes were traced again on OpenStreetMap roads, which ran beside the road on TomTom's map and
+  /// sometimes made loops at junctions on the OpenStreetMap map.
+  static bool get ttRoutes => Net.ttTiles();
 
   static final Map<String, Leg> _lc = {};
   static String lk(String m, LL a, LL b) {
     final av = (m == 'car' || m == 'moto') ? avoidSig() : '';
-    return '$m${av.isNotEmpty ? '!$av' : ''}:${a.a.toStringAsFixed(5)},${a.o.toStringAsFixed(5)}>${b.a.toStringAsFixed(5)},${b.o.toStringAsFixed(5)}';
+    // TomTom's roads and OpenStreetMap's are kept apart: a leg is drawn on the map it came from
+    return '${ttRoutes ? 'tt|' : ''}$m${av.isNotEmpty ? '!$av' : ''}:${a.a.toStringAsFixed(5)},${a.o.toStringAsFixed(5)}>${b.a.toStringAsFixed(5)},${b.o.toStringAsFixed(5)}';
   }
   /// A saved road leg: older than a week it is fetched again when online (a road may have been built, opened or
   /// closed since); offline the saved one is used, however old.
@@ -374,7 +270,7 @@ class Routing {
     final ks = [for (var i = 0; i < pts.length - 1; i++) lk(m, pts[i], pts[i + 1])];
     final L = nocache ? List<Leg?>.filled(ks.length, null) : ks.map(legGet).toList();
     if (L.every((x) => x != null) || !Net.online) return L;
-    final ch = Net.ttOn() ? 150 : 25;
+    final ch = ttRoutes ? 150 : 25;
     final jobs = <Future>[];
     for (var s = 0; s < pts.length - 1; s += ch - 1) {
       final cp = pts.sublist(s, math.min(pts.length, s + ch));
@@ -415,11 +311,12 @@ class Routing {
     return ks.take(2).join(', ');
   }
 
-  static Future<List<RouteAlt>> ttAlts(Pt a, Pt b, String tm, List<Pt> via) async {
+  /// [short]: TomTom's shortest road (routeType=shortest), one route.
+  static Future<List<RouteAlt>> ttAlts(Pt a, Pt b, String tm, List<Pt> via, {bool short = false}) async {
     try {
       final loc = [a, ...via, b].map((q) => '${q.lat.toStringAsFixed(6)},${q.lng.toStringAsFixed(6)}').join(':');
       final base =
-          '${Net.ttBase()}routing/1/calculateRoute/$loc/json?travelMode=$tm&traffic=true&maxAlternatives=${via.isNotEmpty ? 0 : 2}&computeTravelTimeFor=all&sectionType=traffic&routeRepresentation=polyline&instructionsType=text&language=en-GB${_ttAvoid(tm)}&${Net.ttQ()}';
+          '${Net.ttBase()}routing/1/calculateRoute/$loc/json?travelMode=$tm&traffic=true${short ? '&routeType=shortest' : ''}&maxAlternatives=${via.isNotEmpty || short ? 0 : 2}&computeTravelTimeFor=all&sectionType=traffic&routeRepresentation=polyline&instructionsType=text&language=en-GB${_ttAvoid(tm)}&${Net.ttQ()}';
       Map<String, dynamic> j;
       try {
         // speed limits along the road come as sections too
@@ -763,20 +660,25 @@ class Routing {
   static Future<List<RouteAlt>> altRoutes(Pt a, Pt b, List<Pt> stops, {String tm = 'car'}) async {
     final via = stops.where((q) => isFin(q.lat) && isFin(q.lng)).toList();
     try {
-      Future<List<RouteAlt>> prim() async {
-        if (Net.ttOn()) {
-          try {
-            final r = await ttAlts(a, b, tm, via);
-            // put TomTom's lines on the map's roads (all at once: a second or so)
-            await Future.wait(r.map((x) => snapOsm(x, m: tm == 'motorcycle' ? 'moto' : 'car')));
-            return r;
-          } catch (_) {}
+      final road = tm == 'car' || tm == 'motorcycle';
+      // TomTom's map: TomTom's roads only (fastest with live traffic, plus its shortest road)
+      if (ttRoutes) {
+        final t = await Future.wait([
+          ttAlts(a, b, tm, via).catchError((_) => <RouteAlt>[]),
+          road ? ttAlts(a, b, tm, via, short: true).catchError((_) => <RouteAlt>[]) : Future.value(<RouteAlt>[]),
+        ]);
+        final L = <RouteAlt>[...t[0]];
+        for (final v in t[1]) {
+          if (!L.any((x) => _same(x, v))) L.add(v);
         }
+        if (L.isNotEmpty) return pickTop(L);
+        // TomTom did not answer: OpenStreetMap's roads below (TomTom is marked down, so the map switches too)
+      }
+      Future<List<RouteAlt>> prim() async {
         if (_osrmCantAvoid) return <RouteAlt>[]; // OSRM can't leave out two kinds of road: Valhalla does it
         return osrmAlts(a, b, via);
       }
 
-      final road = tm == 'car' || tm == 'motorcycle';
       final res = await Future.wait([
         prim().catchError((_) => <RouteAlt>[]),
         road ? valhallaAlts(a, b, via, tm: tm).catchError((_) => <RouteAlt>[]) : Future.value(<RouteAlt>[]),

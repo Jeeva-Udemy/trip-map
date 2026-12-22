@@ -555,6 +555,8 @@ class _MapTabState extends State<MapTab> {
                     Store.lsSet('prov', v.first);
                     Net.ttDown = 0;
                     done();
+                    // the route comes from the same roads as the map: look it up again on the new map's roads
+                    app.mapSourceChanged();
                   },
                 ),
               ],

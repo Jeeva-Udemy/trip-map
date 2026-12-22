@@ -5,6 +5,10 @@ mixin NavM on AppBase, TripsM {
   /// GPS smoothing while tracking (reset when tracking stops).
   final _gpsF = GpsKalman();
 
+  /// No GPS fix for a few seconds = standing still: the GPS sends no new fix while you don't move (fixes come every
+  /// 5 m), so the last speed (e.g. 10 km/h) stayed on screen after stopping.
+  Timer? _spdT;
+
   /// Where you were on each road last time (metres along it): the next fix is searched near there.
   final _lastS = Expando<double>();
 
@@ -285,10 +289,12 @@ mixin NavM on AppBase, TripsM {
     }
     final lim = p.limitAt(math.min(lo, c.length - 2));
     trk.limit = lim;
-    final kmh = trk.spd * 3.6;
-    trk.overN = lim > 0 && kmh > lim + 7 ? trk.overN + 1 : 0;
-    trk.over = trk.overN >= 3; // a few fixes in a row, so one GPS jump doesn't count
-    if (trk.over && nowMs() - trk.slowT > 60000) {
+    final kmh = (trk.spd * 3.6).round();
+    // at or above the limit: the speed circle turns red (like Google Maps); two fixes in a row, so one GPS jump
+    // doesn't count. The spoken warning only when clearly over it.
+    trk.overN = lim > 0 && kmh >= lim ? trk.overN + 1 : 0;
+    trk.over = trk.overN >= 2;
+    if (trk.over && kmh > lim + 5 && nowMs() - trk.slowT > 60000) {
       trk.slowT = nowMs();
       Voice.i.sayK('slow', n: '$lim');
     }
@@ -320,6 +326,7 @@ mixin NavM on AppBase, TripsM {
   @override
   void stopTrk() {
     _gpsF.reset();
+    _spdT?.cancel();
     if (trk.on && dest != null && dest!.track.isNotEmpty) storeTrip(dest!);
     trk.on = false;
     navOn = false;
@@ -758,7 +765,17 @@ mixin NavM on AppBase, TripsM {
   void onPos(Position c) {
     final pv = trk.pos;
     final acc = c.accuracy > 0 ? c.accuracy : 30.0;
-    final spd = c.speed.isNaN || c.speed < 0 ? 0.0 : c.speed;
+    // below ~3 km/h is GPS drift while standing (or walking a bike): shown as 0
+    final spd = c.speed.isNaN || c.speed < .8 ? 0.0 : c.speed;
+    _spdT?.cancel();
+    _spdT = Timer(const Duration(seconds: 3), () {
+      if (trk.on && trk.spd > 0) {
+        trk.spd = 0;
+        trk.over = false;
+        trk.overN = 0;
+        notifyListeners();
+      }
+    });
     // smoothed position (Kalman): steady at walking speed, follows at once when driving
     final f = _gpsF.add(c.latitude, c.longitude, acc, spd, c.timestamp.millisecondsSinceEpoch);
     double? h;

@@ -164,7 +164,9 @@ mixin TripsM on AppBase {
     if (t.from == null || !Net.online || trk.on) return;
     if (hav(t.from!.lat, t.from!.lng, t.lat, t.lng) < 3) return;
     final old = t.route;
-    if (old != null && old.pts.isNotEmpty && nowMs() - old.t < 86400000) return;
+    // a road from the other map source (OpenStreetMap ↔ TomTom) is looked up again: it would not lie on the roads drawn
+    final sameSrc = old == null || (old.src == 'tomtom') == Net.ttTiles();
+    if (old != null && old.pts.isNotEmpty && sameSrc && nowMs() - old.t < 86400000) return;
     roads.routes(t.from!, Pt(t.name, t.lat, t.lng), t.stops).then((l) {
       if (l.isEmpty || trk.on) return;
       var k = 0;

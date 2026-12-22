@@ -240,9 +240,8 @@ class NavOverlay extends StatelessWidget {
         left: 12,
         bottom: 150,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (t.spd > 1 || t.limit > 0)
-            Row(mainAxisSize: MainAxisSize.min, children: [
-              if (t.spd > 1)
+          // your speed (0 when standing); the circle turns red at or over the road's speed limit, like Google Maps
+          Row(mainAxisSize: MainAxisSize.min, children: [
                 Container(
                   width: 62,
                   height: 62,
@@ -257,20 +256,6 @@ class NavOverlay extends StatelessWidget {
                         style: TextStyle(fontSize: TS.xxl, fontWeight: FontWeight.w800, height: 1, color: t.over ? Colors.white : null)),
                     Text('km/h', style: TextStyle(fontSize: TS.xs, color: t.over ? Colors.white : TG.mu)),
                   ]),
-                ),
-              // the speed limit, like a road sign
-              if (t.limit > 0)
-                Container(
-                  width: 50,
-                  height: 50,
-                  margin: const EdgeInsets.only(left: 8, bottom: 10),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: const Color(0xFFD93025), width: 5),
-                      boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black38)]),
-                  child: Text('${t.limit}', style: const TextStyle(color: Colors.black, fontSize: TS.xl, fontWeight: FontWeight.w900)),
                 ),
             ]),
           if (!t.follow && !waiting)

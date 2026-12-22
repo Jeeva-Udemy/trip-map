@@ -152,10 +152,13 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     final settled = f >= 1 && (!follow || ((_fz ?? 0) - (_cz ?? 0)).abs() < .01 && ((_ft ?? 0) - (_ct ?? 0)).abs() < .1);
     _lastPush = now;
     _pushing = true;
+    // following you, the map turns so the road ahead is up: the vehicle then points straight up, like Google Maps.
+    // It takes the map's own direction (not only the GPS one), so it never looks crooked while the map catches up.
+    final camB = m.cameraPosition?.bearing;
     final fc = {
       'type': 'FeatureCollection',
       'features': [
-        _pt(LL(pose.a, pose.o), {'h': pose.h, 'ic': _ic})
+        _pt(LL(pose.a, pose.o), {'h': follow && camB != null ? camB : pose.h, 'ic': _ic})
       ]
     };
     Future.wait([

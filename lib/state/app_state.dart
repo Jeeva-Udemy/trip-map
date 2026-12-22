@@ -1547,9 +1547,21 @@ abstract class AppBase extends ChangeNotifier {
     toast('Route via ${route!.via.isNotEmpty ? route!.via : 'the selected roads'} · ${fmt(route!.min)}');
   }
 
-  Future<void> refreshRoutes() async {
+  /// The map source changed (OpenStreetMap ↔ TomTom): the routes and the road through the places are looked up
+  /// again on that map's own roads, so the lines lie on the roads drawn.
+  void mapSourceChanged() {
+    tour = null;
+    tourSig = '';
+    if (dest?.from != null && route != null && Net.online) {
+      refreshRoutes(why: 'Finding the route on the roads of this map');
+    } else {
+      render();
+    }
+  }
+
+  Future<void> refreshRoutes({String why = 'Checking live traffic for the best road, then re-planning your places'}) async {
     if (dest == null || dest!.from == null) return;
-    _rerouting('Checking live traffic for the best road, then re-planning your places');
+    _rerouting(why);
     busyOn('routes');
     try {
       final l = await roads.routes(dest!.from!, Pt(dest!.name, dest!.lat, dest!.lng), dest!.stops);
