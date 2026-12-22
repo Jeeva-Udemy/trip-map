@@ -3,6 +3,7 @@ import '../core/util.dart';
 import 'backend.dart';
 import 'map_extras.dart';
 import 'net.dart';
+import 'places.dart';
 
 /// A shop, office, clinic, house or other building added by users (checked by an admin) or by an admin.
 class MapPlace {
@@ -25,8 +26,13 @@ class MapPlaces {
   static final i = MapPlaces._();
   MapPlaces._();
 
-  /// Shown from this zoom level (street level); hidden when zoomed further out.
-  static const minZoom = 14.0;
+  /// Shops / buildings are shown from this zoom level (a part of a town); hidden when zoomed further out.
+  static const minZoom = 13.0;
+
+  /// Tourist spots added in the app (suggestions an admin approved, and admin-added places) are shown with their
+  /// names from this zoom level (a district), within [touristKm] of the middle of the map.
+  static const touristZoom = 10.0, touristKm = 40.0;
+  String _tShown = '';
 
   final Map<String, (int, List<MapPlace>)> _cells = {};
   final Map<String, MapPlace> byId = {};
@@ -38,10 +44,37 @@ class MapPlaces {
   void refresh() {
     _cells.clear();
     _shown = '';
+    _tShown = '';
+  }
+
+  /// The tourist spots added in the app, with their names, around [c].
+  Future<void> _tourist(LL c, double zoom, bool Function(double a, double o)? inTrip) async {
+    if (zoom < touristZoom) {
+      if (_tShown.isNotEmpty) {
+        _tShown = '';
+        MapExtras.i.clear('cp');
+      }
+      return;
+    }
+    final l = await Places.community(); // kept on the phone, fetched again every 10 minutes
+    final pts = <XPt>[];
+    for (final p in l) {
+      final a = toD(p['lat']), o = toD(p['lng']);
+      if (hav(c.a, c.o, a, o) > touristKm || (inTrip?.call(a, o) ?? false)) continue;
+      final cat = toS(p['category']);
+      pts.add(XPt(LL(a, o), cat.isNotEmpty ? cat.substring(0, 1).toUpperCase() : 'P', '#2e7d32',
+          label: toS(p['name']), kind: 'cp:${toS(p['id'])}'));
+    }
+    final sig = pts.map((x) => x.kind).join(',');
+    if (sig == _tShown) return;
+    _tShown = sig;
+    MapExtras.i.set('cp', pts);
   }
 
   /// The camera stopped at [c] / [zoom]: show the places around it (or hide them when zoomed out).
-  Future<void> around(LL c, double zoom) async {
+  /// [inTrip]: places of the open trip (they have their own numbered markers): not drawn twice.
+  Future<void> around(LL c, double zoom, {bool Function(double a, double o)? inTrip}) async {
+    _tourist(c, zoom, inTrip);
     if (zoom < minZoom) {
       if (_shown.isNotEmpty) {
         _shown = '';

@@ -976,6 +976,49 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       return { ok: true, places: rows.map(camel) };
     }
 
+    // ---- admin: change or delete a live place (Admin → Live places) ----
+    case 'placeUpdate': { // a tourist spot
+      needAdmin(u);
+      const x = b.place || {}, name = str(x.name, 120).trim(), lat = num(x.lat), lng = num(x.lng);
+      if (!name) throw 'Enter the place name.';
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw 'Enter a valid location.';
+      const r = await q(`update places set name=$2, category=$3, description=$4, lat=$5, lng=$6, fee=$7, ownership=$8,
+          season=$9, tod=$10, tip=$11 where id=$1`,
+      [str(b.id, 60), name, str(x.category, 40), str(x.description, 2000), lat, lng, str(x.fee, 120),
+        x.ownership === 'private' ? 'private' : 'public', pick(x.season, SEASONS), pick(x.tod, TODS), str(x.tip, 200)]);
+      if (!r.rowCount) throw 'Place not found.';
+      dbChanged();
+      return { ok: true };
+    }
+
+    case 'placeDelete': { // a tourist spot, for good (its suggestion stays in Reviewed with its photos)
+      needAdmin(u);
+      const id = str(b.id, 60);
+      const r = (await q(`delete from places where id=$1 returning media`, [id])).rows[0];
+      if (!r) throw 'Place not found.';
+      // photos added later in "Photos & videos" are deleted; the suggestion's own photos stay with the request
+      await dropFiles((Array.isArray(r.media) ? r.media : []).filter((m: { id?: string }) => String(m.id || '').startsWith(`n:places/${id}/`)));
+      dbChanged();
+      return { ok: true };
+    }
+
+    case 'mapPlaceUpdate': { // a shop / building
+      needAdmin(u);
+      const x = b.place || {}, lat = num(x.lat), lng = num(x.lng), bp = bldg(x);
+      if (!bp.name) throw 'Enter the name.';
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw 'Enter a valid location.';
+      const r = await q(`update map_places set name=$2, category=$3, address=$4, phone=$5, website=$6, lat=$7, lng=$8 where id=$1`,
+        [str(b.id, 60), bp.name, bp.category, bp.address, bp.phone, bp.website, lat, lng]);
+      if (!r.rowCount) throw 'Place not found.';
+      return { ok: true };
+    }
+
+    case 'mapPlaceDelete': {
+      needAdmin(u);
+      if (!(await q(`delete from map_places where id=$1`, [str(b.id, 60)])).rowCount) throw 'Place not found.';
+      return { ok: true };
+    }
+
     case 'mapPlaceSetActive': {
       needAdmin(u);
       const r = await q('update map_places set active=$2 where id=$1', [str(b.id, 40), !!b.active]);

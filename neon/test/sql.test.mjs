@@ -27,7 +27,7 @@ beforeAll(async () => {
   db = new PGlite({ extensions: { postgis, pg_trgm } });
   const files = readdirSync(join(root, 'sql')).filter((f) => f.endsWith('.sql')).sort();
   for (let i = 0; i < 2; i++) for (const f of files) await db.exec(readFileSync(join(root, 'sql', f), 'utf8')); // twice: must be repeatable
-});
+}, 120000); // loading PostGIS into the in-memory database takes a while on a slow machine
 
 describe('trip video counting', () => {
   const count = async (email, admin = false) => (await q(sqlAfter('async function countVideo'), [email, admin])).rows[0]?.kind || '';
@@ -179,5 +179,24 @@ describe('shops and buildings (map places)', () => {
     await q(ins, ['RB1', 'u@x', 'Kumar Clinic', 'clinic', '', 12, 78, 'Bus stand road', '04346 222333', 'https://kumar.example']);
     const r = (await q(`select kind, status, address, phone, website from requests where id='RB1'`)).rows[0];
     expect(r).toEqual({ kind: 'building', status: 'uploading', address: 'Bus stand road', phone: '04346 222333', website: 'https://kumar.example' });
+  });
+});
+
+describe('admin: update and delete live places', () => {
+  test('a tourist spot is changed and deleted', async () => {
+    await q(`insert into places (id, name, category, lat, lng, media, active) values ('PU1', 'Old name', 'lake', 12, 78, '[]', true)`);
+    const upd = sqlAfter("case 'placeUpdate'");
+    expect((await q(upd, ['PU1', 'New name', 'dam', 'Nice', 12.5, 78.5, 'Free', 'public', 'winter', 'morning', 'Go early'])).rowCount).toBe(1);
+    const r = (await q(`select name, category, lat, fee, season, geog is not null g from places where id='PU1'`)).rows[0];
+    expect(r).toEqual({ name: 'New name', category: 'dam', lat: 12.5, fee: 'Free', season: 'winter', g: true });
+    expect((await q(sqlAfter("case 'placeDelete'"), ['PU1'])).rows).toHaveLength(1);
+    expect((await q(`select 1 from places where id='PU1'`)).rows).toHaveLength(0);
+  });
+  test('a shop / building is changed and deleted', async () => {
+    await q(`insert into map_places (id, name, lat, lng) values ('MU1', 'Shop', 12, 78)`);
+    const upd = sqlAfter("case 'mapPlaceUpdate'");
+    expect((await q(upd, ['MU1', 'Shop 2', 'shop', 'Main Rd', '9840012345', '', 12.01, 78.01])).rowCount).toBe(1);
+    expect((await q(`select name, address from map_places where id='MU1'`)).rows[0]).toEqual({ name: 'Shop 2', address: 'Main Rd' });
+    expect((await q(sqlAfter("case 'mapPlaceDelete'"), ['MU1'])).rowCount).toBe(1);
   });
 });

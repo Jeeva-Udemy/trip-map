@@ -382,6 +382,7 @@ class _AddPlacePageState extends State<AddPlacePage> {
       }
       Places.commT = 0;
       Places.community(force: true);
+      MapPlaces.i.refresh(); // its name on the map at the next camera stop
       widget.onAdded?.call();
       app.toast('“${name.text.trim()}” added — it is live for everyone now.', ms: 5000);
       if (mounted) Navigator.of(context).pop();

@@ -1275,7 +1275,10 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
           if (app.trk.on || app.pinPt != null || zl != _simpZ) _sync();
           // shops / buildings added in the app: shown when zoomed in to street level
           final cp = c?.cameraPosition;
-          if (cp != null) MapPlaces.i.around(LL(cp.target.latitude, cp.target.longitude), cp.zoom);
+          if (cp != null) {
+            MapPlaces.i.around(LL(cp.target.latitude, cp.target.longitude), cp.zoom,
+                inTrip: (a, o) => app.places.any((p) => hav(p.a, p.o, a, o) < .15));
+          }
         },
       ),
     );

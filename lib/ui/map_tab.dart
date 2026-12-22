@@ -10,6 +10,7 @@ import '../services/diary_store.dart';
 import '../services/friends.dart';
 import '../services/map_extras.dart';
 import '../services/map_places.dart';
+import '../services/places.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
 import '../state/app_state.dart';
@@ -68,7 +69,15 @@ class _MapTabState extends State<MapTab> {
     // a hazard / diary photo marker tapped on the map
     MapExtras.onTap = (k) {
       if (!mounted) return;
-      if (k.startsWith('mp:')) {
+      if (k.startsWith('cp:')) {
+        // a tourist spot added in the app: its card with a Route button
+        final id = k.substring(3);
+        final p = Places.comm.where((x) => toS(x['id']) == id).firstOrNull;
+        if (p != null) {
+          app.pickOnMap(toS(p['name']), toS(p['category']).isNotEmpty ? toS(p['category']) : 'Tourist place',
+              LL(toD(p['lat']), toD(p['lng'])));
+        }
+      } else if (k.startsWith('mp:')) {
         // a shop / building added in the app: its card with a Route button, like a name on the map
         final p = MapPlaces.i.byId[k.substring(3)];
         if (p != null) app.pickOnMap(p.n, p.sub.isNotEmpty ? p.sub : 'Place', p.ll);

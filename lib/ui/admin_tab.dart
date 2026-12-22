@@ -12,6 +12,7 @@ import '../state/app_state.dart';
 import 'common.dart';
 import 'admin_add_place.dart';
 import 'content_ui.dart';
+import 'edit_place_page.dart';
 import 'help_sheet.dart';
 import 'place_media_page.dart';
 import 'services_ui.dart';
@@ -28,8 +29,7 @@ class AdminTab extends StatefulWidget {
 class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin {
   static const tabs = [
     ('pending', 'Pending', Icons.hourglass_empty),
-    ('approved', 'Approved', Icons.check_circle_outline),
-    ('rejected', 'Rejected', Icons.block),
+    ('reviewed', 'Reviewed', Icons.fact_check_outlined), // approved and rejected, with filters
     ('places', 'Live places', Icons.place_outlined),
     ('svc', 'Rentals & guides', Icons.two_wheeler),
     ('db', 'Database', Icons.storage_outlined),
@@ -43,6 +43,8 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
   late final TabController tc = TabController(length: tabs.length, vsync: this);
   String st = 'pending';
   String supF = 'open';
+  /// Reviewed tab filters: status (all / approved / rejected) and kind (all / tourist / building / fee / time).
+  String revSt = 'all', revKind = 'all';
   /// Live places: tourist spots, or the shops / buildings on the map.
   bool bldList = false;
   Future<Map<String, dynamic>>? fut;
@@ -68,11 +70,26 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
       setState(() => fut = null);
       return;
     }
-    setState(() => fut = st == 'support'
+    setState(() => fut = st == 'reviewed'
+        ? _reviewed()
+        : st == 'support'
         ? Backend.api('supportList', {'status': supF})
         : st == 'places' && bldList
             ? Backend.api('mapPlaceList')
             : Backend.api('list', {'status': st}));
+  }
+
+  /// Approved and rejected requests together, newest decision first.
+  Future<Map<String, dynamic>> _reviewed() async {
+    final r = await Future.wait([Backend.api('list', {'status': 'approved'}), Backend.api('list', {'status': 'rejected'})]);
+    int t(Map<String, dynamic> x) => DateTime.tryParse(toS(x['reviewedAt']))?.millisecondsSinceEpoch ?? 0;
+    final l = [for (final j in r) ...asList(j['requests']).map(asMap)]..sort((a, b) => t(b).compareTo(t(a)));
+    return {'ok': true, 'requests': l};
+  }
+
+  static String _kindOf(Map<String, dynamic> r) {
+    final k = toS(r['kind']);
+    return k == 'fee' || k == 'time' || k == 'building' ? k : 'place';
   }
 
   void showOnMap(String n, dynamic a, dynamic o) {
@@ -162,6 +179,21 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
                   }),
           ]),
         ),
+      if (st == 'reviewed')
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Wrap(spacing: 6, runSpacing: 4, children: [
+              for (final f in [('all', 'All'), ('approved', 'Approved'), ('rejected', 'Rejected')])
+                ChoiceChip(label: Text(f.$2), selected: revSt == f.$1, onSelected: (_) => setState(() => revSt = f.$1)),
+            ]),
+            gap(4),
+            Wrap(spacing: 6, runSpacing: 4, children: [
+              for (final f in [('all', 'All kinds'), ('place', 'Tourist spots'), ('building', 'Shops & buildings'), ('fee', 'Entry fees'), ('time', 'Best times')])
+                ChoiceChip(label: Text(f.$2), selected: revKind == f.$1, onSelected: (_) => setState(() => revKind = f.$1)),
+            ]),
+          ]),
+        ),
       if (st == 'support')
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -187,7 +219,20 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
             if (items.isEmpty) return mu(supF == 'open' ? 'No open messages' : 'Nothing here yet.');
             return Column(children: [for (final r in items) _supCard(r)]);
           }
-          final l = asList(st == 'places' ? j['places'] : j['requests']).map(asMap).toList();
+          var l = asList(st == 'places' ? j['places'] : j['requests']).map(asMap).toList();
+          if (st == 'reviewed') {
+            final all = l.length;
+            l = l
+                .where((r) => (revSt == 'all' || r['status'] == revSt) && (revKind == 'all' || _kindOf(r) == revKind))
+                .toList();
+            if (l.isEmpty) return mu(all == 0 ? 'Nothing reviewed yet.' : 'Nothing matches these filters.');
+            final na = l.where((r) => r['status'] == 'approved').length;
+            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              mu('${l.length} shown · $na approved · ${l.length - na} rejected', size: 12),
+              gap(8),
+              for (final r in l) ReqCard(key: ValueKey(r['id']), r: r, st: toS(r['status']), onDone: _load, onMap: showOnMap),
+            ]);
+          }
           if (l.isEmpty) return mu(st == 'pending' ? 'No suggestions waiting for review' : 'Nothing here yet.');
           return Column(children: [
             for (final r in l)
@@ -230,6 +275,17 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
                 }
               },
               child: Text(on ? 'Hide from everyone' : 'Show again')),
+          FilledButton.tonalIcon(
+              onPressed: () => openEditPlace(context, p, building: true, onSaved: _load),
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              label: const Text('Update')),
+          OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: TG.bad),
+              onPressed: () async {
+                if (await deleteLivePlace(context, p, building: true)) _load();
+              },
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('Delete')),
         ]),
       ]),
     );
@@ -260,12 +316,24 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
                   await Backend.api('setActive', {'id': p['id'], 'active': !on});
                   Places.commT = 0;
                   Places.community(force: true);
+                  MapPlaces.i.refresh(); // its name on the map at the next camera stop
                   _load();
                 } catch (e) {
                   app.toast('$e');
                 }
               },
               child: Text(on ? 'Hide from everyone' : 'Show again')),
+          FilledButton.tonalIcon(
+              onPressed: () => openEditPlace(context, p, building: false, onSaved: _load),
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              label: const Text('Update')),
+          OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: TG.bad),
+              onPressed: () async {
+                if (await deleteLivePlace(context, p, building: false)) _load();
+              },
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('Delete')),
         ]),
       ]),
     );
@@ -394,6 +462,7 @@ class _ReqCardState extends State<ReqCard> {
       });
       Places.commT = 0;
       Places.community(force: true);
+      MapPlaces.i.refresh(); // its name on the map at the next camera stop
       Places.fees.clear();
       app.toast(dec == 'approve'
           ? (r['kind'] == 'time'
@@ -478,7 +547,11 @@ class _ReqCardState extends State<ReqCard> {
       final reviewed = DateTime.tryParse(toS(r['reviewedAt']))?.millisecondsSinceEpoch ?? toI(r['reviewedAt']);
       return TgCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          mu(top, size: 12),
+          Row(children: [
+            Badge2(widget.st == 'approved' ? 'Approved' : 'Rejected', green: widget.st == 'approved'),
+            gap(8),
+            Expanded(child: mu(top, size: 12)),
+          ]),
           gap(6),
           _media(false),
           gap(6),
