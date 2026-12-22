@@ -697,6 +697,13 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       if (!str(x.name, 120).trim()) throw 'Please give the place a name.';
       if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw 'The pin location is not valid.';
       const id = newId('R');
+      if (x.kind === 'building') { // a shop, office, clinic, home…: shown on the map once an admin approves it
+        const bp = bldg(x);
+        await q(`insert into requests (id, email, name, category, description, lat, lng, media, status, kind, address, phone, website)
+          values ($1,$2,$3,$4,$5,$6,$7,'[]','uploading','building',$8,$9,$10)`,
+        [id, u.email, bp.name, bp.category, str(x.description, 2000), lat, lng, bp.address, bp.phone, bp.website]);
+        return { ok: true, id };
+      }
       await q(`insert into requests (id, email, name, category, description, lat, lng, media, status, kind, fee, ownership, season, tod, tip)
         values ($1,$2,$3,$4,$5,$6,$7,'[]','uploading','place',$8,$9,$10,$11,$12)`,
       [id, u.email, str(x.name, 120), str(x.category, 40), str(x.description, 2000), lat, lng, str(x.fee, 120),
@@ -898,6 +905,19 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
           await upsertInfo(db, rr.name, +rr.lat, +rr.lng, {
             season: pick(val('season', rr.season), SEASONS), tod: pick(val('tod', rr.tod), TODS), tip: str(val('tip', rr.tip), 200),
           }, rr.email, u.email);
+        } else if (b.decision === 'approve' && rr.kind === 'building') {
+          pid = newId('M');
+          const drop: string[] = Array.isArray(b.drop) ? b.drop.map(String) : [];
+          const media = (Array.isArray(rr.media) ? rr.media : []).filter((m: { id: string }) => !drop.includes(m.id));
+          const bp = bldg({
+            name: b.name || rr.name, category: b.category || rr.category, address: val('address', rr.address),
+            phone: val('phone', rr.phone), website: val('website', rr.website),
+          });
+          await db.query(`insert into map_places (id, name, category, address, phone, website, lat, lng, media, added_by, approved_by, request_id)
+            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [pid, bp.name, bp.category, bp.address, bp.phone, bp.website,
+            Number.isFinite(num(b.lat)) ? num(b.lat) : rr.lat, Number.isFinite(num(b.lng)) ? num(b.lng) : rr.lng,
+            JSON.stringify(media), rr.email, u.email, rr.id]);
         } else if (b.decision === 'approve') {
           pid = newId('P');
           const drop: string[] = Array.isArray(b.drop) ? b.drop.map(String) : [];
@@ -928,6 +948,38 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       const r = (await q('delete from requests where id=$1 returning media', [str(b.id, 40)])).rows[0];
       if (!r) throw 'Request not found.';
       await dropFiles(r.media);
+      return { ok: true };
+    }
+
+    case 'adminAddMapPlace': { // admin: a shop / office / building straight onto the map
+      needAdmin(u);
+      const x = b.place || {}, lat = num(x.lat), lng = num(x.lng), bp = bldg(x);
+      if (!bp.name) throw 'Enter the name.';
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw 'Enter a valid location.';
+      if (!b.force) { // the same name within 100 m, or anything within 15 m
+        const { rows } = await q(`select id, name, st_distance(geog, st_setsrid(st_makepoint($2, $1), 4326)::geography) d from map_places
+          where st_dwithin(geog, st_setsrid(st_makepoint($2, $1), 4326)::geography, 100)`, [lat, lng]);
+        const dup = rows.find((r) => +r.d < 15 || String(r.name).toLowerCase().trim() === bp.name.toLowerCase());
+        if (dup) return { ok: true, dup: { id: dup.id, name: dup.name, km: r2(+dup.d / 1000) } };
+      }
+      const id = newId('M');
+      await q(`insert into map_places (id, name, category, address, phone, website, lat, lng, added_by, approved_by)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`, [id, bp.name, bp.category, bp.address, bp.phone, bp.website, lat, lng, u.email]);
+      return { ok: true, placeId: id };
+    }
+
+    case 'mapPlaceList': { // admin: the shops / buildings on the map (newest first), optionally by name
+      needAdmin(u);
+      const s = str(b.q, 60).toLowerCase().replace(/[%_]/g, '');
+      const { rows } = await q(`select id, name, category, address, phone, website, lat, lng, media, added_by, approved_by, created, active
+        from map_places ${s ? 'where lower(name) like $1' : ''} order by created desc limit 200`, s ? ['%' + s + '%'] : []);
+      return { ok: true, places: rows.map(camel) };
+    }
+
+    case 'mapPlaceSetActive': {
+      needAdmin(u);
+      const r = await q('update map_places set active=$2 where id=$1', [str(b.id, 40), !!b.active]);
+      if (!r.rowCount) throw 'Place not found.';
       return { ok: true };
     }
 
@@ -1482,6 +1534,7 @@ app.get('/', async (c) => {
         return c.redirect(url, 302);
       }
       case 'places': return tagged(c, await communityPlaces());
+      case 'mapPlaces': return c.json(await mapPlaces(num(p('lat')), num(p('lng')), num(p('r')) || 3000, str(p('q'), 80)));
       case 'picks': return c.json(await picks(str(p('q'), 80), num(p('lat')), num(p('lng'))));
       case 'hazards': return c.json(await hazardsNear(num(p('lat')), num(p('lng')), num(p('r')) || 30000));
       case 'templates': {
@@ -1509,6 +1562,36 @@ app.get('/', async (c) => {
   }
 });
 
+/** The fields of a shop / office / building, checked and trimmed. */
+function bldg(x: Record<string, unknown>) {
+  const web = str(x.website, 200).trim();
+  return {
+    name: str(x.name, 120).trim(),
+    category: str(x.category, 40).trim(),
+    address: str(x.address, 300).trim(),
+    phone: str(x.phone, 60).replace(/[^\d+\s(),-]/g, '').trim(),
+    website: /^https?:\/\/[^\s]+$/i.test(web) ? web : '',
+  };
+}
+
+/** Shops / buildings near a point (within r metres, at most 5 km), or the ones whose name matches [qs]
+ *  within 100 km, nearest first. */
+async function mapPlaces(lat: number, lng: number, r: number, qs: string) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { ok: false, error: 'Bad location.' };
+  const s = qs.toLowerCase().replace(/[%_]/g, '').trim();
+  const { rows } = s
+    ? await q(MAP_BY_NAME, [lat, lng, '%' + s + '%'])
+    : await q(MAP_NEAR, [lat, lng, Math.min(5000, Math.max(100, r))]);
+  return { ok: true, places: rows.map(camel) };
+}
+const MAP_NEAR = `select id, name, category, address, phone, website, lat, lng, media from map_places
+  where coalesce(active, true) and st_dwithin(geog, st_setsrid(st_makepoint($2, $1), 4326)::geography, $3)
+  order by geog <-> st_setsrid(st_makepoint($2, $1), 4326)::geography limit 300`;
+const MAP_BY_NAME = `select id, name, category, address, phone, website, lat, lng, media from map_places
+  where coalesce(active, true) and lower(name) like $3
+    and st_dwithin(geog, st_setsrid(st_makepoint($2, $1), 4326)::geography, 100000)
+  order by geog <-> st_setsrid(st_makepoint($2, $1), 4326)::geography limit 8`;
+
 const MAX_PLACE_FILES = 20;
 /** The place exists and has room for one more photo / video. */
 async function placeRoom(pid: string) {
@@ -1527,6 +1610,7 @@ async function placeAdd(pid: string, m: { id: string; type: string }) {
 async function mayView(key: string, whom: string) {
   const m = JSON.stringify([{ id: 'n:' + key }]);
   if ((await q('select 1 from places where coalesce(active,true) and media @> $1::jsonb limit 1', [m])).rowCount) return true;
+  if ((await q('select 1 from map_places where coalesce(active,true) and media @> $1::jsonb limit 1', [m])).rowCount) return true;
   if (!whom.startsWith('u:')) return false;
   const email = whom.slice(2);
   if (ADMINS().includes(email)) return true;

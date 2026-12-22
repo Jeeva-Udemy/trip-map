@@ -197,6 +197,11 @@ ThemeData buildTheme() {
 }
 
 // ---------------- small helpers ----------------
+/// OpenStreetMap's editor at a point (zoomed in to one building), to add a missing place there.
+/// Edits made there reach the map's labels within about a week, and routing within a few days.
+String osmEditUrl(double lat, double lng) =>
+    'https://www.openstreetmap.org/edit?editor=id#map=19/${lat.toStringAsFixed(6)}/${lng.toStringAsFixed(6)}';
+
 Future<void> openUrl(String u) async {
   try {
     await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);

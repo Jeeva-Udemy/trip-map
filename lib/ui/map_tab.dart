@@ -9,6 +9,7 @@ import '../core/util.dart';
 import '../services/diary_store.dart';
 import '../services/friends.dart';
 import '../services/map_extras.dart';
+import '../services/map_places.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
 import '../state/app_state.dart';
@@ -67,7 +68,11 @@ class _MapTabState extends State<MapTab> {
     // a hazard / diary photo marker tapped on the map
     MapExtras.onTap = (k) {
       if (!mounted) return;
-      if (k.startsWith('hz:')) {
+      if (k.startsWith('mp:')) {
+        // a shop / building added in the app: its card with a Route button, like a name on the map
+        final p = MapPlaces.i.byId[k.substring(3)];
+        if (p != null) app.pickOnMap(p.n, p.sub.isNotEmpty ? p.sub : 'Place', p.ll);
+      } else if (k.startsWith('hz:')) {
         openHazardVote(context, k.substring(3));
       } else if (k.startsWith('photo:')) {
         final ph = app.dest?.photos.where((x) => x['id'] == k.substring(6)).firstOrNull;

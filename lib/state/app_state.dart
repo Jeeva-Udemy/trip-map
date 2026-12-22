@@ -563,14 +563,14 @@ abstract class AppBase extends ChangeNotifier {
     }
     final tok = key, ck = 'tb:$key', P = [...places];
     () async {
-      List<dynamic>? t = live ? null : asList(Store.get('r', ck));
+      List<dynamic>? t = live ? null : asList(Store.getRoad(ck, online: Net.online));
       if (t != null && t.isEmpty) t = null;
       if (t == null) {
         if (!Net.online) return;
         try {
           final res = await roads.table(src, P.map((p) => p.ll).toList());
           t = res;
-          if (!live) Store.put('r', ck, res);
+          if (!live) Store.putRoad(ck, res);
         } catch (_) {
           return;
         }
@@ -765,7 +765,7 @@ abstract class AppBase extends ChangeNotifier {
     // counted as work: the places are ordered again when it arrives (the loading card waits for it)
     busyOn('roadDistances');
     () async {
-      var m = asList(Store.get('r', ck));
+      var m = asList(Store.getRoad(ck, online: Net.online)); // a week old: fetched again (roads change)
       if (m.isEmpty) {
         if (!Net.online) {
           rkKey = ''; // try again when back online
@@ -774,7 +774,7 @@ abstract class AppBase extends ChangeNotifier {
         try {
           final res = await roads.matrix(P.map((p) => p.ll).toList());
           m = res;
-          Store.put('r', ck, res);
+          Store.putRoad(ck, res);
         } catch (_) {
           if (rkKey == key) rkKey = '';
           _rkFailT = nowMs();

@@ -203,6 +203,7 @@ class _AcFieldState extends State<AcField> {
                               'web': Icons.search,
                               'pf': Icons.place_outlined,
                               'pick': Icons.thumb_up_outlined,
+                              'mp': Icons.storefront_outlined,
                             }[x.e.k] ??
                             Icons.location_on_outlined,
                             size: 20,

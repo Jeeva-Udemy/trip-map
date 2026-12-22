@@ -353,9 +353,11 @@ class Routing {
     final av = (m == 'car' || m == 'moto') ? avoidSig() : '';
     return '$m${av.isNotEmpty ? '!$av' : ''}:${a.a.toStringAsFixed(5)},${a.o.toStringAsFixed(5)}>${b.a.toStringAsFixed(5)},${b.o.toStringAsFixed(5)}';
   }
+  /// A saved road leg: older than a week it is fetched again when online (a road may have been built, opened or
+  /// closed since); offline the saved one is used, however old.
   static Leg? legGet(String k) {
     if (_lc.containsKey(k)) return _lc[k];
-    final v = Store.get('r', k);
+    final v = Store.getRoad(k, online: Net.online);
     if (v == null) return null;
     final l = Leg.fromJson(v);
     _lc[k] = l;
@@ -364,7 +366,7 @@ class Routing {
 
   static void legPut(String k, Leg v) {
     _lc[k] = v;
-    Store.put('r', k, v.toJson());
+    Store.putRoad(k, v.toJson());
   }
 
   /// Road legs between consecutive points; null entries where no route could be found.
@@ -556,9 +558,49 @@ class Routing {
     return r.min * (1 + .45 * (1 - m));
   }
 
+  // ---------------- which route comes first: Fastest (default) · Shortest · Main roads ----------------
+  /// 'fast': least time · 'short': least distance · 'main': highways / main roads (up to 35% + 10 min slower).
+  static String pref() {
+    final v = Store.ls('rpref')?.toString();
+    return v == 'short' || v == 'main' ? v! : 'fast';
+  }
+
+  static void setPref(String v) => Store.lsSet('rpref', v == 'short' || v == 'main' ? v : null);
+
+  /// The routes in the order of the chosen preference (best first).
+  static List<RouteAlt> rank(List<RouteAlt> L, [String? by]) {
+    if (L.length < 2) return L;
+    switch (by ?? pref()) {
+      case 'short':
+        return [...L]..sort((x, y) => x.km.compareTo(y.km));
+      case 'main':
+        return rankMain(L);
+      default:
+        return [...L]..sort((x, y) => x.min.compareTo(y.min));
+    }
+  }
+
+  /// At most [n] routes in [rank] order, but never without the fastest and the shortest one: a much shorter road
+  /// is always offered, even when it is not first.
+  static List<RouteAlt> pickTop(List<RouteAlt> L, {int n = 3, String? by}) {
+    final r = rank(L, by);
+    final out = r.take(n).toList();
+    if (r.length <= n) return out;
+    for (final must in [r[fastestIdx(r)], r[shortestIdx(r)]]) {
+      if (out.any((x) => identical(x, must))) continue;
+      // replace the last one that is neither the first, the fastest nor the shortest
+      for (var i = out.length - 1; i > 0; i--) {
+        if (identical(out[i], r[fastestIdx(r)]) || identical(out[i], r[shortestIdx(r)])) continue;
+        out[i] = must;
+        break;
+      }
+    }
+    return out;
+  }
+
   /// Best road to travel first, then the others fastest first. The best road is never one that is
   /// much slower than the fastest (35% + 10 min at most).
-  static List<RouteAlt> rank(List<RouteAlt> L) {
+  static List<RouteAlt> rankMain(List<RouteAlt> L) {
     if (L.length < 2) return L;
     final fast = L.map((r) => r.min).reduce(math.min);
     final ok = L.where((r) => r.min <= fast * 1.35 + 10).toList()
@@ -573,6 +615,15 @@ class Routing {
     var bi = 0;
     for (var i = 1; i < l.length; i++) {
       if (l[i].min < l[bi].min) bi = i;
+    }
+    return bi;
+  }
+
+  /// Index of the shortest route (km) in a list.
+  static int shortestIdx(List<RouteAlt> l) {
+    var bi = 0;
+    for (var i = 1; i < l.length; i++) {
+      if (l[i].km < l[bi].km) bi = i;
     }
     return bi;
   }
@@ -676,7 +727,8 @@ class Routing {
     return o;
   }
 
-  static Future<List<RouteAlt>> valhallaAlts(Pt a, Pt b, List<Pt> via, {String tm = 'car'}) async {
+  /// [short]: mostly by distance (use_distance .9), to find a much shorter road the fastest-route search skips.
+  static Future<List<RouteAlt>> valhallaAlts(Pt a, Pt b, List<Pt> via, {String tm = 'car', bool short = false}) async {
     final costing = tm == 'motorcycle' ? 'motorcycle' : 'auto';
     final body = {
       'locations': [
@@ -687,12 +739,13 @@ class Routing {
         costing: {
           'use_tracks': .3,
           'use_living_streets': .5,
+          if (short) 'use_distance': .9,
           if (avoid().contains('toll')) 'use_tolls': 0,
           if (avoid().contains('motorway')) 'use_highways': 0,
           if (avoid().contains('ferry')) 'use_ferry': 0,
         }
       },
-      if (via.isEmpty) 'alternates': 2,
+      if (via.isEmpty && !short) 'alternates': 2,
       'directions_options': {'units': 'kilometers', 'language': 'en-US'},
     };
     final j = asMap(await Net.getJson('$vh/route?json=${Uri.encodeComponent(jsonEncode(body))}', ms: 25000));
@@ -723,18 +776,20 @@ class Routing {
         return osrmAlts(a, b, via);
       }
 
+      final road = tm == 'car' || tm == 'motorcycle';
       final res = await Future.wait([
         prim().catchError((_) => <RouteAlt>[]),
-        (tm == 'car' || tm == 'motorcycle')
-            ? valhallaAlts(a, b, via, tm: tm).catchError((_) => <RouteAlt>[])
-            : Future.value(<RouteAlt>[]),
+        road ? valhallaAlts(a, b, via, tm: tm).catchError((_) => <RouteAlt>[]) : Future.value(<RouteAlt>[]),
+        // the shortest road too: the fastest-route search can skip a much shorter road (that is what made some
+        // trips take the long way round)
+        road ? valhallaAlts(a, b, via, tm: tm, short: true).catchError((_) => <RouteAlt>[]) : Future.value(<RouteAlt>[]),
       ]);
       final L = <RouteAlt>[...res[0]];
-      for (final v in res[1]) {
+      for (final v in [...res[1], ...res[2]]) {
         if (!L.any((x) => _same(x, v))) L.add(v);
       }
       if (L.isEmpty) throw 'none';
-      return rank(L).take(3).toList();
+      return pickTop(L);
     } catch (_) {
       final P = [a, ...via, b].map((q) => q.ll).toList();
       final L = await routeLegs('car', P, nocache: true);

@@ -4,6 +4,7 @@ import '../core/util.dart';
 import '../services/auth.dart';
 import '../services/backend.dart';
 import '../services/geocode.dart';
+import '../services/map_places.dart';
 import '../services/net.dart';
 import '../services/places.dart';
 import '../services/video_access.dart';
@@ -42,6 +43,8 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
   late final TabController tc = TabController(length: tabs.length, vsync: this);
   String st = 'pending';
   String supF = 'open';
+  /// Live places: tourist spots, or the shops / buildings on the map.
+  bool bldList = false;
   Future<Map<String, dynamic>>? fut;
 
   @override
@@ -65,7 +68,11 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
       setState(() => fut = null);
       return;
     }
-    setState(() => fut = st == 'support' ? Backend.api('supportList', {'status': supF}) : Backend.api('list', {'status': st}));
+    setState(() => fut = st == 'support'
+        ? Backend.api('supportList', {'status': supF})
+        : st == 'places' && bldList
+            ? Backend.api('mapPlaceList')
+            : Backend.api('list', {'status': st}));
   }
 
   void showOnMap(String n, dynamic a, dynamic o) {
@@ -141,6 +148,20 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
     if (st == 'cand') return [const CandidatesAdmin()];
     if (st == 'crash') return [const CrashAdmin()];
     return [
+      if (st == 'places')
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Wrap(spacing: 6, children: [
+            for (final f in [(false, 'Tourist spots'), (true, 'Shops & buildings')])
+              ChoiceChip(
+                  label: Text(f.$2),
+                  selected: bldList == f.$1,
+                  onSelected: (_) {
+                    bldList = f.$1;
+                    _load();
+                  }),
+          ]),
+        ),
       if (st == 'support')
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -168,10 +189,50 @@ class _AdminTabState extends State<AdminTab> with SingleTickerProviderStateMixin
           }
           final l = asList(st == 'places' ? j['places'] : j['requests']).map(asMap).toList();
           if (l.isEmpty) return mu(st == 'pending' ? 'No suggestions waiting for review' : 'Nothing here yet.');
-          return Column(children: [for (final r in l) st == 'places' ? _placeCard(r) : ReqCard(r: r, st: st, onDone: _load, onMap: showOnMap)]);
+          return Column(children: [
+            for (final r in l)
+              st == 'places'
+                  ? (bldList ? _bldCard(r) : _placeCard(r))
+                  : ReqCard(r: r, st: st, onDone: _load, onMap: showOnMap)
+          ]);
         },
       ),
     ];
+  }
+
+  /// A shop / building on the map: where it is, who added it, hide / show.
+  Widget _bldCard(Map<String, dynamic> p) {
+    final on = p['active'] != false;
+    final sub = [toS(p['category']), toS(p['address']), toS(p['phone'])].where((x) => x.isNotEmpty).join(' · ');
+    return TgCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text(toS(p['name']), style: const TextStyle(fontWeight: FontWeight.w700))),
+          Badge2(on ? 'On the map' : 'Hidden', green: on),
+        ]),
+        if (sub.isNotEmpty) mu(sub, size: 12),
+        mu('Added by ${toS(p['addedBy'])}${toS(p['approvedBy']).isNotEmpty && p['approvedBy'] != p['addedBy'] ? ' · approved by ${toS(p['approvedBy'])}' : ''} on ${ft(DateTime.tryParse(toS(p['created']))?.millisecondsSinceEpoch)}',
+            size: 12),
+        gap(6),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          OutlinedButton.icon(
+              onPressed: () => showOnMap(toS(p['name']), p['lat'], p['lng']),
+              icon: const Icon(Icons.map_outlined, size: 18),
+              label: const Text('Show on map')),
+          OutlinedButton(
+              onPressed: () async {
+                try {
+                  await Backend.api('mapPlaceSetActive', {'id': p['id'], 'active': !on});
+                  MapPlaces.i.refresh();
+                  _load();
+                } catch (e) {
+                  app.toast('$e');
+                }
+              },
+              child: Text(on ? 'Hide from everyone' : 'Show again')),
+        ]),
+      ]),
+    );
   }
 
   Widget _placeCard(Map<String, dynamic> p) {
@@ -290,6 +351,10 @@ class _ReqCardState extends State<ReqCard> {
   late final nm = TextEditingController(text: toS(widget.r['name']));
   late final ds = TextEditingController(text: toS(widget.r['description']));
   late final fe = TextEditingController(text: toS(widget.r['fee']));
+  // shops / buildings
+  late final ad = TextEditingController(text: toS(widget.r['address']));
+  late final ph = TextEditingController(text: toS(widget.r['phone']));
+  late final wb = TextEditingController(text: toS(widget.r['website']));
   final nt = TextEditingController();
   late String cat = toS(widget.r['category']).isEmpty ? 'other' : toS(widget.r['category']);
   late String own = widget.r['ownership'] == 'private' ? 'private' : 'public';
@@ -322,13 +387,20 @@ class _ReqCardState extends State<ReqCard> {
         'season': tf.season,
         'tod': tf.tod,
         'tip': tf.tip.text.trim(),
+        'address': ad.text.trim(),
+        'phone': ph.text.trim(),
+        'website': wb.text.trim(),
         'drop': drop,
       });
       Places.commT = 0;
       Places.community(force: true);
       Places.fees.clear();
       app.toast(dec == 'approve'
-          ? (r['kind'] == 'time' ? 'Best time saved for “${toS(r['name'])}”' : '“${toS(r['name'])}” is now visible to everyone')
+          ? (r['kind'] == 'time'
+              ? 'Best time saved for “${toS(r['name'])}”'
+              : r['kind'] == 'building'
+                  ? '“${toS(r['name'])}” is now on the map for everyone'
+                  : '“${toS(r['name'])}” is now visible to everyone')
           : 'Suggestion rejected');
       widget.onDone();
     } catch (e) {
@@ -415,6 +487,8 @@ class _ReqCardState extends State<ReqCard> {
                   ? 'Best time · ${toS(r['name'])} · ${[seasTxt(toS(r['season'])), todTxt(toS(r['tod']))].where((s) => s.isNotEmpty).join(' · ')}${toS(r['tip']).isNotEmpty ? ' · ${toS(r['tip'])}' : ''}'
                   : kind == 'fee'
                       ? 'Entry fee · ${toS(r['name'])} · ${toS(r['fee'])}'
+                      : kind == 'building'
+                      ? 'Shop / building · ${toS(r['name'])} · ${toS(r['category'])}${toS(r['address']).isNotEmpty ? ' · ${toS(r['address'])}' : ''}'
                       : '${toS(r['name'])} · ${toS(r['category'])}${r['ownership'] == 'private' ? ' · Private property' : ''}${toS(r['fee']).isNotEmpty ? ' · Entry ${toS(r['fee'])}' : ''}',
               style: const TextStyle(fontWeight: FontWeight.w700)),
           mu('${toS(r['description']).isNotEmpty ? '${toS(r['description'])} · ' : ''}${widget.st == 'approved' ? 'Approved' : 'Rejected'} by ${toS(r['reviewedBy'])} on ${ft(reviewed)}${toS(r['adminNote']).isNotEmpty ? ' · Note: ${toS(r['adminNote'])}' : ''}',
@@ -423,7 +497,7 @@ class _ReqCardState extends State<ReqCard> {
           Wrap(spacing: 8, runSpacing: 8, children: [
             mapB,
             // a published place: its photos and videos can be added (or removed) later
-            if (widget.st == 'approved' && kind != 'fee' && kind != 'time' && toS(r['placeId']).isNotEmpty)
+            if (widget.st == 'approved' && kind != 'fee' && kind != 'time' && kind != 'building' && toS(r['placeId']).isNotEmpty)
               FilledButton.tonalIcon(
                   onPressed: () => openPlaceMedia(context, toS(r['placeId']), toS(r['name'])),
                   icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
@@ -433,12 +507,15 @@ class _ReqCardState extends State<ReqCard> {
         ]),
       );
     }
-    final catList = [...cats, if (!cats.contains(cat)) cat];
+    final bld = kind == 'building';
+    final cl = bld ? bcats : cats;
+    final catList = [...cl, if (!cl.contains(cat)) cat];
     return TgCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         mu(top, size: 12),
         if (kind == 'time') Text('Best time to visit ${toS(r['name'])}', style: const TextStyle(fontWeight: FontWeight.w700)),
         if (kind == 'fee') Text('Entry fee for ${toS(r['name'])}', style: const TextStyle(fontWeight: FontWeight.w700)),
+        if (bld) const Text('Shop / building (shown on the map, not in trips)', style: TextStyle(fontWeight: FontWeight.w700)),
         gap(6),
         _media(true),
         if (kind != 'time' && kind != 'fee') ...[
@@ -453,6 +530,15 @@ class _ReqCardState extends State<ReqCard> {
           ),
           gap(8),
           TextField(controller: ds, maxLines: 3, decoration: const InputDecoration(labelText: 'Description')),
+          if (bld) ...[
+            gap(8),
+            TextField(controller: ad, maxLines: 2, decoration: const InputDecoration(labelText: 'Address')),
+            gap(8),
+            TextField(controller: ph, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Phone')),
+            gap(8),
+            TextField(controller: wb, keyboardType: TextInputType.url, decoration: const InputDecoration(labelText: 'Website')),
+          ],
+          if (!bld) ...[
           gap(8),
           DropdownButtonFormField<String>(
             initialValue: own,
@@ -463,9 +549,10 @@ class _ReqCardState extends State<ReqCard> {
             ],
             onChanged: (v) => setState(() => own = v ?? 'public'),
           ),
+          ],
         ],
-        if (kind != 'fee') ...[gap(10), mu('Best time to visit'), gap(4), tf.widget()],
-        if (kind != 'time') ...[
+        if (kind != 'fee' && !bld) ...[gap(10), mu('Best time to visit'), gap(4), tf.widget()],
+        if (kind != 'time' && !bld) ...[
           gap(8),
           TextField(
               controller: fe,
@@ -482,7 +569,13 @@ class _ReqCardState extends State<ReqCard> {
           Wrap(spacing: 8, runSpacing: 6, children: [
             FilledButton(
                 onPressed: () => act('approve'),
-                child: Text(kind == 'fee' ? 'Approve fee' : kind == 'time' ? 'Approve best time' : 'Approve & publish')),
+                child: Text(kind == 'fee'
+                    ? 'Approve fee'
+                    : kind == 'time'
+                        ? 'Approve best time'
+                        : bld
+                            ? 'Approve & add to map'
+                            : 'Approve & publish')),
             OutlinedButton(
                 onPressed: () async {
                   if (nt.text.trim().isNotEmpty) {

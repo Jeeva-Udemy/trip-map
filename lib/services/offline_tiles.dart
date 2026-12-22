@@ -136,6 +136,21 @@ class OfflineTiles {
     }
   }
 
+  /// The regions saved on the phone: name → (when (ms), most zoom).
+  static Future<Map<String, (int, int)>> regionInfo() async {
+    if (kIsWeb) return {};
+    try {
+      final l = await getListOfRegions();
+      return {
+        for (final r in l)
+          if (r.metadata['name']?.toString().startsWith(_reg) == true)
+            r.metadata['name'].toString().substring(_reg.length): (toI(r.metadata['at']), toI(r.metadata['z'], 11))
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
   static Future<void> deleteRegion(String name) async {
     if (kIsWeb) return;
     try {

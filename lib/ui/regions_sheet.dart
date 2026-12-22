@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import '../core/store.dart';
+import '../core/util.dart';
 import '../services/net.dart';
 import '../services/offline_tiles.dart';
 import '../services/place_files.dart';
@@ -32,6 +34,26 @@ const regionBoxes = <String, (double, double, double, double)>{
   'Bihar': (24.3, 83.3, 27.6, 88.3),
   'Assam & North-East': (22.0, 89.7, 29.5, 97.5),
 };
+
+/// Saved regions older than a month are downloaded again on Wi-Fi, in the background (one at a time), so the
+/// offline map has new roads and places too. The map seen online is always the latest (updated every week).
+/// Waits a minute after the app starts, and checks at most once a day.
+Future<void> autoRefreshRegions() async {
+  if (kIsWeb) return;
+  final last = toI(Store.ls('regAuto'));
+  if (nowMs() - last < 86400000) return;
+  await Future.delayed(const Duration(minutes: 1));
+  if (!Net.online || !await Net.onWifi()) return;
+  Store.lsSet('regAuto', nowMs());
+  final info = await OfflineTiles.regionInfo();
+  for (final e in info.entries) {
+    final b = regionBoxes[e.key];
+    if (b == null || nowMs() - e.value.$1 < 30 * 86400000) continue;
+    if (!Net.online || !await Net.onWifi()) return;
+    final ok = await OfflineTiles.saveRegion(e.key, b.$1, b.$2, b.$3, b.$4, TG.light, e.value.$2, (_) {});
+    if (ok) app.toast('The offline map of ${e.key} was updated with the latest roads and places', ms: 5000);
+  }
+}
 
 /// ⋯ → "🗺️ Download regions": the map and the place search of a whole state, with size, progress and delete.
 void openRegions(BuildContext context) {

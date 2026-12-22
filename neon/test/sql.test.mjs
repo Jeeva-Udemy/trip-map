@@ -161,3 +161,23 @@ describe('photos / videos of a live place (admin)', () => {
     expect(m.map((x) => x.id)).toEqual(['n:places/PM2/c.jpg']);
   });
 });
+
+describe('shops and buildings (map places)', () => {
+  test('an approved suggestion goes onto the map, found nearby and by name; hidden ones are not', async () => {
+    const ins = sqlAfter("rr.kind === 'building'");
+    await q(ins, ['M1', 'Sri Balaji Medicals', 'pharmacy', '12 Main Rd, Harur', '9840012345', '', 12.05, 78.48, '[]', 'u@x', 'admin@x', 'R9']);
+    await q(ins, ['M2', 'Old Shop', 'shop', '', '', '', 12.051, 78.481, '[]', 'u@x', 'admin@x', 'R10']);
+    await q(`update map_places set active=false where id='M2'`);
+    const near = (await q(sqlAfter('const MAP_NEAR ='), [12.05, 78.48, 1000])).rows.map((r) => r.name);
+    expect(near).toEqual(['Sri Balaji Medicals']);
+    const byName = (await q(sqlAfter('const MAP_BY_NAME ='), [12.3, 78.6, '%balaji%'])).rows.map((r) => r.name);
+    expect(byName).toEqual(['Sri Balaji Medicals']);
+    expect((await q(sqlAfter('const MAP_NEAR ='), [13.5, 80.2, 1000])).rows).toHaveLength(0);
+  });
+  test('a building suggestion keeps its address, phone and website', async () => {
+    const ins = sqlAfter("if (x.kind === 'building')");
+    await q(ins, ['RB1', 'u@x', 'Kumar Clinic', 'clinic', '', 12, 78, 'Bus stand road', '04346 222333', 'https://kumar.example']);
+    const r = (await q(`select kind, status, address, phone, website from requests where id='RB1'`)).rows[0];
+    expect(r).toEqual({ kind: 'building', status: 'uploading', address: 'Bus stand road', phone: '04346 222333', website: 'https://kumar.example' });
+  });
+});

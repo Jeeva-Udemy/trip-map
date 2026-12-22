@@ -157,12 +157,23 @@ mixin TripsM on AppBase {
     ensureRoute(t);
   }
 
+  /// A trip opened again: its road is looked up again when it is missing or more than a day old (roads are
+  /// opened, closed and changed; the routing data is updated about daily). The road the user picked is kept
+  /// when it is still among the routes. Not while navigating.
   void ensureRoute(Trip t) {
-    if (t.from == null || (t.route != null && t.route!.pts.isNotEmpty) || !Net.online) return;
+    if (t.from == null || !Net.online || trk.on) return;
     if (hav(t.from!.lat, t.from!.lng, t.lat, t.lng) < 3) return;
+    final old = t.route;
+    if (old != null && old.pts.isNotEmpty && nowMs() - old.t < 86400000) return;
     roads.routes(t.from!, Pt(t.name, t.lat, t.lng), t.stops).then((l) {
-      if (l.isEmpty) return;
-      t.route = TripRoute.make(l, 0);
+      if (l.isEmpty || trk.on) return;
+      var k = 0;
+      if (old != null && old.alts.isNotEmpty && old.sel < old.alts.length) {
+        final was = old.alts[old.sel];
+        final i = l.indexWhere((x) => x.via == was.via && (x.km - was.km).abs() < math.max(2, was.km * .05));
+        if (i >= 0) k = i;
+      }
+      t.route = TripRoute.make(l, k);
       storeTrip(t);
       if (dest == t) {
         route = t.route;

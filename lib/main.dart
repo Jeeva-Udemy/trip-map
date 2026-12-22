@@ -22,6 +22,7 @@ import 'ui/help_sheet.dart';
 import 'ui/history_tab.dart';
 import 'ui/login_page.dart';
 import 'ui/map_tab.dart';
+import 'ui/regions_sheet.dart';
 import 'ui/services_ui.dart';
 import 'ui/trip_tab.dart';
 import 'ui/trip_video_sheet.dart';
@@ -132,6 +133,7 @@ class _TourGuideAppState extends State<TourGuideApp> with WidgetsBindingObserver
       app.initRegion();
       Friends.i.resume(); // keep sharing your location if it was left on
       LiveShare.i.resume(); // and the live-trip link, until it ends
+      autoRefreshRegions(); // offline maps older than a month: downloaded again on Wi-Fi
       if (!Net.online) app.say('You are offline. Open a saved trip from the Trip tab.');
     });
   }

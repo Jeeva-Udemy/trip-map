@@ -6,6 +6,7 @@ import '../core/store.dart';
 import '../core/util.dart';
 import 'backend.dart';
 import 'geocode.dart';
+import 'map_places.dart';
 import 'net.dart';
 import 'picks.dart';
 import 'place_files.dart';
@@ -30,8 +31,8 @@ class AcItem {
   AcItem(this.e, this.s);
 }
 
-const acIcons = {'rec': '🕘', 'sea': '⭐', 'gz': '📍', 'st': '🗺️', 'reg': '🗺️', 'db': '🏞️', 'web': '🔎', 'pf': '📌', 'pick': '👍'};
-const _ack = {'rec': 14, 'sea': 8, 'gz': 6, 'st': 2, 'reg': 3, 'db': 4, 'web': 0, 'pf': 0, 'pick': 0};
+const acIcons = {'rec': '🕘', 'sea': '⭐', 'gz': '📍', 'st': '🗺️', 'reg': '🗺️', 'db': '🏞️', 'web': '🔎', 'pf': '📌', 'pick': '👍', 'mp': '🏪'};
+const _ack = {'rec': 14, 'sea': 8, 'gz': 6, 'st': 2, 'reg': 3, 'db': 4, 'web': 0, 'pf': 0, 'pick': 0, 'mp': 0};
 
 /// Instant, typo-tolerant suggestions (popular towns, your trips, our database) + live results.
 class AC {
@@ -200,6 +201,7 @@ class AC {
     final k = acNorm(q);
     if (_remote.containsKey(k)) return _remote[k]!;
     final pkF = Picks.find(q, b);
+    final mpF = MapPlaces.byName(q, b); // shops / buildings added in the app
     final pfF = b != null
         ? PlaceFiles.search(q, b.lat, b.lng, limit: 6).catchError((_) => <PFHit>[])
         : Future.value(<PFHit>[]);
@@ -209,10 +211,11 @@ class AC {
         web = await _web(q, b);
       } catch (_) {}
     }
-    final pk = await pkF, pf = await pfF;
+    final pk = await pkF, pf = await pfF, mp = await mpF;
     String cat(String c) => c.isEmpty || c == 'town' ? '' : c.replaceAll('_', ' ');
     final top = <AcE>[
       for (final p in pk) AcE(p.$1, [], p.$2.isNotEmpty ? p.$2 : 'Picked by others', p.$3, p.$4, 'pick'),
+      for (final p in mp) AcE(p.n, [], p.sub.isNotEmpty ? p.sub : 'Added in the app', p.a, p.o, 'mp'),
       for (final h in pf)
         AcE(h.p.n, [], [h.p.ar, cat(h.p.c)].where((s) => s.isNotEmpty && s.toLowerCase() != h.p.n.toLowerCase()).join(' · '),
             h.p.a, h.p.o, 'pf'),

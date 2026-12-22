@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 
 import '../core/util.dart';
+import '../core/validate.dart';
 import '../services/auth.dart';
 import '../services/backend.dart';
 import '../services/geocode.dart';
+import '../services/map_places.dart';
 import '../services/net.dart';
 import '../services/places.dart';
 import 'common.dart';
 import 'map_picker.dart';
-import 'suggest_page.dart' show cats;
+import 'suggest_page.dart' show bcats, cats;
 
 /// One Wikipedia article found for what the admin typed.
 class WikiHit {
@@ -122,6 +124,25 @@ class _AddPlacePageState extends State<AddPlacePage> {
   final qC = TextEditingController();
   final name = TextEditingController(), desc = TextEditingController(), latC = TextEditingController(), lngC = TextEditingController();
   String cat = '', own = 'public', photo = '', wikiUrl = '', address = '', msg = '';
+  /// 'tourist': a tourist spot (live places, in trip plans; details from Wikipedia) ·
+  /// 'building': a shop, office, clinic, house… (on the map and in search, like Google Maps)
+  String kind = 'tourist';
+  final addrC = TextEditingController(), phoneC = TextEditingController(), webC = TextEditingController();
+  bool get bld => kind == 'building';
+
+  void _setKind(String k) {
+    if (k == kind) return;
+    setState(() {
+      kind = k;
+      hits = [];
+      chosen = null;
+      photo = '';
+      wikiUrl = '';
+      msg = '';
+      if (!(bld ? bcats : cats).contains(cat)) cat = '';
+      if (bld && addrC.text.trim().isEmpty && address.isNotEmpty) addrC.text = address;
+    });
+  }
   final fee = FeeVal();
   final time = TimeForm();
   List<WikiHit> hits = [];
@@ -168,6 +189,23 @@ class _AddPlacePageState extends State<AddPlacePage> {
     });
     try {
       final ll = parseLatLng(q);
+      if (bld) {
+        // shops / buildings are not on Wikipedia: the point (coordinates, or found on the map) and its address
+        if (ll != null) {
+          _setLL(ll);
+          var adr = '';
+          try {
+            adr = (await Geo.reverse(ll.a, ll.o))?.address ?? '';
+          } catch (_) {}
+          address = adr;
+          if (addrC.text.trim().isEmpty) addrC.text = adr;
+        } else {
+          if (name.text.trim().isEmpty) name.text = q;
+          await _geocode(q);
+          if (addrC.text.trim().isEmpty) addrC.text = address;
+        }
+        return;
+      }
       if (ll != null) {
         _setLL(ll);
         _address(ll);
@@ -250,7 +288,59 @@ class _AddPlacePageState extends State<AddPlacePage> {
 
   void _err(String m) => setState(() => msg = m);
 
+  /// A shop / building straight onto the map.
+  Future<void> _saveBuilding({bool force = false}) async {
+    final ll = _ll;
+    if (name.text.trim().isEmpty) return _err('Enter the name.');
+    if (ll == null) return _err('Enter a valid latitude and longitude, or use “Pick on map”.');
+    if (cat.isEmpty) return _err('Choose a category.');
+    final pe = officePhoneErr(phoneC.text);
+    if (pe.isNotEmpty) return _err(pe);
+    final w = webC.text.trim();
+    if (w.isNotEmpty && !RegExp(r'^https?://\S+$', caseSensitive: false).hasMatch(w)) return _err('The website should start with https://');
+    if (!Net.online) return _err('You are offline. Adding a place needs internet.');
+    setState(() {
+      saving = true;
+      msg = '';
+    });
+    try {
+      await Auth.withTok();
+      final r = await Backend.api('adminAddMapPlace', {
+        'force': force,
+        'place': {
+          'name': name.text.trim(),
+          'category': cat,
+          'address': addrC.text.trim(),
+          'phone': phoneC.text.trim(),
+          'website': w,
+          'lat': ll.a,
+          'lng': ll.o,
+        },
+      });
+      final dup = asMap(r['dup']);
+      if (dup.isNotEmpty) {
+        if (!mounted) return;
+        setState(() => saving = false);
+        final m = (toD(dup['km']) * 1000).round();
+        if (await uiConfirm(context, 'Already on the map?', '“${toS(dup['name'])}” is already on the map $m m from here. Add this one anyway?',
+            'Add anyway')) {
+          _saveBuilding(force: true);
+        }
+        return;
+      }
+      MapPlaces.i.refresh();
+      widget.onAdded?.call();
+      app.toast('“${name.text.trim()}” added — it is on the map for everyone now.', ms: 5000);
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) setState(() => msg = errMsg(e, 'Could not add the place. Please try again.'));
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
   Future<void> _save({bool force = false}) async {
+    if (bld) return _saveBuilding(force: force);
     final ll = _ll, f = fee.val;
     if (name.text.trim().isEmpty) return _err('Enter the place name.');
     if (ll == null) return _err('Enter a valid latitude and longitude, or use “Pick on map”.');
@@ -304,7 +394,7 @@ class _AddPlacePageState extends State<AddPlacePage> {
 
   @override
   void dispose() {
-    for (final c in [qC, name, desc, latC, lngC]) {
+    for (final c in [qC, name, desc, latC, lngC, addrC, phoneC, webC]) {
       c.dispose();
     }
     super.dispose();
@@ -361,6 +451,20 @@ class _AddPlacePageState extends State<AddPlacePage> {
     return Scaffold(
       appBar: AppBar(title: const Text('Add a place'), backgroundColor: TG.bg),
       body: ListView(padding: EdgeInsets.fromLTRB(14, 14, 14, 24 + MediaQuery.of(context).viewPadding.bottom), children: [
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'tourist', icon: Icon(Icons.landscape_outlined), label: Text('Tourist spot')),
+            ButtonSegment(value: 'building', icon: Icon(Icons.storefront_outlined), label: Text('Shop / building')),
+          ],
+          selected: {kind},
+          onSelectionChanged: (v) => _setKind(v.first),
+        ),
+        gap(6),
+        mu(bld
+            ? 'Shown on the map (when zoomed in) and found in search, like in Google Maps. Not added to trip plans.'
+            : 'Added to the live tourist places and to trip plans. Details come from Wikipedia.',
+            size: 12),
+        gap(10),
         TgCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             mu('Place name or coordinates'),
@@ -371,14 +475,20 @@ class _AddPlacePageState extends State<AddPlacePage> {
                   controller: qC,
                   textInputAction: TextInputAction.search,
                   onSubmitted: (_) => _find(),
-                  decoration: const InputDecoration(hintText: 'e.g. Hogenakkal Falls  or  12.1199, 77.7766', prefixIcon: Icon(Icons.search)),
+                  decoration: InputDecoration(
+                      hintText: bld ? 'e.g. Sri Balaji Medicals, Harur  or  12.0512, 78.4803' : 'e.g. Hogenakkal Falls  or  12.1199, 77.7766',
+                      prefixIcon: const Icon(Icons.search)),
                 ),
               ),
               gap(8),
               FilledButton(onPressed: finding ? null : _find, child: finding ? spin(16) : const Text('Find')),
             ]),
             gap(6),
-            mu('Details are looked up on Wikipedia. Coordinates can be copied from Google Maps (long-press a spot).', size: 12),
+            mu(
+                bld
+                    ? 'The spot is found on the map and its address filled in. Coordinates can be copied from Google Maps (long-press a spot).'
+                    : 'Details are looked up on Wikipedia. Coordinates can be copied from Google Maps (long-press a spot).',
+                size: 12),
             gap(4),
             TextButton.icon(onPressed: _pickMap, icon: const Icon(Icons.add_location_alt_outlined), label: const Text('Pick on map instead')),
           ]),
@@ -402,7 +512,7 @@ class _AddPlacePageState extends State<AddPlacePage> {
                 ClipRRect(borderRadius: BorderRadius.circular(12), child: netImg(photo, h: 180, w: double.infinity)),
                 gap(10),
               ],
-              TextField(controller: name, maxLength: 120, decoration: const InputDecoration(labelText: 'Place name')),
+              TextField(controller: name, maxLength: 120, decoration: InputDecoration(labelText: bld ? 'Name' : 'Place name')),
               Row(children: [
                 Expanded(
                     child: TextField(
@@ -418,7 +528,7 @@ class _AddPlacePageState extends State<AddPlacePage> {
                         keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
                         decoration: const InputDecoration(labelText: 'Longitude'))),
               ]),
-              if (address.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: mu(address, size: 12, maxLines: 2)),
+              if (address.isNotEmpty && !bld) Padding(padding: const EdgeInsets.only(top: 6), child: mu(address, size: 12, maxLines: 2)),
               Wrap(spacing: 8, children: [
                 TextButton.icon(
                     onPressed: _pickMap, icon: const Icon(Icons.map_outlined, size: 18), label: Text(ll == null ? 'Pick on map' : 'Check on map')),
@@ -428,14 +538,37 @@ class _AddPlacePageState extends State<AddPlacePage> {
               ]),
               gap(6),
               DropdownButtonFormField<String>(
-                key: ValueKey('cat$cat'),
+                key: ValueKey('cat$kind$cat'),
                 initialValue: cat.isEmpty ? null : cat,
                 decoration: InputDecoration(labelText: 'Category', helperText: chosen != null && cat.isNotEmpty ? 'Guessed from Wikipedia — change it if wrong' : null),
                 hint: const Text('Choose a category…'),
-                items: [for (final c in cats) DropdownMenuItem(value: c, child: Text(c))],
+                items: [for (final c in bld ? bcats : cats) DropdownMenuItem(value: c, child: Text(c))],
                 onChanged: (v) => setState(() => cat = v ?? ''),
               ),
               gap(10),
+              if (bld) ...[
+                TextField(
+                    controller: addrC,
+                    maxLines: 2,
+                    maxLength: 300,
+                    decoration: const InputDecoration(labelText: 'Address', hintText: 'Door no., street, area, town')),
+                TextField(
+                    controller: phoneC,
+                    keyboardType: TextInputType.phone,
+                    maxLength: 60,
+                    decoration: const InputDecoration(labelText: 'Phone (optional)')),
+                TextField(
+                    controller: webC,
+                    keyboardType: TextInputType.url,
+                    maxLength: 200,
+                    decoration: const InputDecoration(labelText: 'Website (optional)', hintText: 'https://…')),
+                if (ll != null)
+                  TextButton.icon(
+                      onPressed: () => openUrl(osmEditUrl(ll.a, ll.o)),
+                      icon: const Icon(Icons.public, size: 18),
+                      label: const Text('Also add it to OpenStreetMap (other map apps, and this map’s labels)')),
+              ],
+              if (!bld) ...[
               DropdownButtonFormField<String>(
                 initialValue: own,
                 decoration: const InputDecoration(labelText: 'Property type'),
@@ -459,6 +592,7 @@ class _AddPlacePageState extends State<AddPlacePage> {
               mu('Best time to visit (optional)'),
               gap(4),
               time.widget(),
+              ],
             ]),
           ),
         if (showForm && !finding) ...[
@@ -466,10 +600,14 @@ class _AddPlacePageState extends State<AddPlacePage> {
           FilledButton.icon(
             onPressed: saving || loadingHit ? null : _save,
             icon: saving ? spin(16) : const Icon(Icons.check),
-            label: const Text('Add to live places'),
+            label: Text(bld ? 'Add to the map' : 'Add to live places'),
           ),
           gap(8),
-          mu('The place goes live for everyone straight away (no review needed). Photos in the place details come from Wikipedia.', size: 12),
+          mu(
+              bld
+                  ? 'It is shown on the map for everyone straight away (no review needed).'
+                  : 'The place goes live for everyone straight away (no review needed). Photos in the place details come from Wikipedia.',
+              size: 12),
         ],
       ]),
     );

@@ -35,9 +35,32 @@ class _AvoidChipsState extends State<AvoidChips> {
             app.refreshRoutes();
           },
         );
+    final pf = Routing.pref();
+    Widget pch(String k, String label, IconData ic) => ChoiceChip(
+          avatar: Icon(ic, size: 18),
+          showCheckmark: false,
+          label: Text(label, style: const TextStyle(fontSize: TS.m)),
+          selected: pf == k,
+          onSelected: (_) {
+            if (pf == k) return;
+            Routing.setPref(k);
+            setState(() {});
+            if (!Net.online) {
+              app.toast('Saved — the routes change when you are back online');
+              return;
+            }
+            app.refreshRoutes();
+          },
+        );
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        // which route comes first (the others are still listed above, the shortest one always among them)
+        mu('Prefer', size: 12.5),
+        pch('fast', 'Fastest', Icons.speed),
+        pch('short', 'Shortest', Icons.straighten),
+        pch('main', 'Main roads', Icons.add_road),
+        const SizedBox(width: double.infinity, height: 2),
         mu('Avoid', size: 12.5),
         chip('toll', 'Tolls'),
         chip('motorway', 'Highways'),

@@ -42,6 +42,16 @@ class Net {
     Connectivity().onConnectivityChanged.listen((r) => _set(!r.contains(ConnectivityResult.none)));
   }
 
+  /// On Wi-Fi (or a wired connection) now: big downloads only then.
+  static Future<bool> onWifi() async {
+    try {
+      final r = await Connectivity().checkConnectivity();
+      return r.contains(ConnectivityResult.wifi) || r.contains(ConnectivityResult.ethernet);
+    } catch (_) {
+      return false;
+    }
+  }
+
   static void _set(bool v) {
     online = v;
     onlineChanges.value = v;

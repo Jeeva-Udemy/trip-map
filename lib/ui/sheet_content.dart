@@ -432,7 +432,8 @@ class DidYou extends StatelessWidget {
 class RoutesPanel extends StatelessWidget {
   const RoutesPanel({super.key});
 
-  Widget _alt(RouteAlt x, int k, bool sel, bool fastest, VoidCallback onTap, {bool best = false, bool ranked = false}) {
+  Widget _alt(RouteAlt x, int k, bool sel, bool fastest, VoidCallback onTap,
+      {bool best = false, bool ranked = false, bool shortest = false}) {
     final t = app.trafficInfo(x);
     final col = t.$1 == 'bad'
         ? TG.bad
@@ -453,7 +454,8 @@ class RoutesPanel extends StatelessWidget {
           Row(children: [
             Text(fmt(x.min), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: TS.l)),
             if (best) ...[gap(6), const Badge2('Best road', green: true)],
-            if (fastest) ...[gap(6), Badge2('Fastest', green: !ranked)],
+            if (fastest) ...[gap(6), Badge2('Fastest', green: Routing.pref() == 'fast')],
+            if (shortest) ...[gap(6), Badge2('Shortest', green: Routing.pref() == 'short')],
             gap(8),
             Expanded(child: mu('${x.km.toStringAsFixed(1)} km${x.via.isNotEmpty ? ' · via ${x.via}' : ''}', size: 12, maxLines: 2)),
           ]),
@@ -556,7 +558,12 @@ class RoutesPanel extends StatelessWidget {
         for (var k = 0; k < al.length; k++)
           _alt(al[k], k, k == r.sel, al.length > 1 && k == Routing.fastestIdx(al), () {
             if (k != r.sel) a.pickAlt(k);
-          }, best: k == 0 && Routing.ranked(al), ranked: Routing.ranked(al)),
+          },
+              best: k == 0 && Routing.pref() == 'main' && Routing.ranked(al),
+              ranked: Routing.ranked(al),
+              shortest: al.length > 1 &&
+                  k == Routing.shortestIdx(al) &&
+                  al[Routing.shortestIdx(al)].km < al[Routing.fastestIdx(al)].km - .5),
         const AvoidChips(),
         ElevationCard(r.pts),
         if (d.stops.isNotEmpty && r.legs.length == d.stops.length + 1)

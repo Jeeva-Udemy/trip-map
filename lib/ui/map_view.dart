@@ -15,6 +15,7 @@ import '../core/store.dart';
 import '../core/util.dart';
 import '../services/friends.dart';
 import '../services/map_extras.dart';
+import '../services/map_places.dart';
 import '../services/map_style.dart';
 import '../services/net.dart';
 import '../state/app_state.dart';
@@ -1248,6 +1249,9 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
           // zoomed to another level: the lines are drawn again with the detail that level needs
           final zl = (c?.cameraPosition?.zoom ?? 5).floor();
           if (app.trk.on || app.pinPt != null || zl != _simpZ) _sync();
+          // shops / buildings added in the app: shown when zoomed in to street level
+          final cp = c?.cameraPosition;
+          if (cp != null) MapPlaces.i.around(LL(cp.target.latitude, cp.target.longitude), cp.zoom);
         },
       ),
     );

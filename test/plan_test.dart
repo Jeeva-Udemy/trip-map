@@ -1,11 +1,13 @@
 import 'dart:math' as math;
 
+import 'package:flutter_map_app/core/models.dart';
 import 'package:flutter_map_app/core/place_index.dart';
 import 'package:flutter_map_app/core/plan_algo.dart';
 import 'package:flutter_map_app/core/simplify.dart';
 import 'package:flutter_map_app/core/util.dart';
 import 'package:flutter_map_app/services/gps_filter.dart';
 import 'package:flutter_map_app/services/roads.dart';
+import 'package:flutter_map_app/services/routing.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Random places with road-like (asymmetric) distances: start = row/column 0.
@@ -127,6 +129,23 @@ void main() {
       final k = GpsKalman()..add(12, 78, 10, 0, 0);
       final p = k.add(12.01, 78, 10, 0, 1000); // ~1.1 km
       expect(p.a, 12.01);
+    });
+  });
+
+  group('route choice', () {
+    RouteAlt rt(double min, double km) => RouteAlt(const [LL(12, 78), LL(12.1, 78)], km, min, []);
+    final a = rt(60, 50), b = rt(70, 40), c = rt(65, 55), d = rt(80, 30);
+    test('fastest first, and the much shorter road is never left out', () {
+      final l = Routing.pickTop([a, b, c, d], by: 'fast');
+      expect(l.first, same(a));
+      expect(l, contains(same(d)));
+      expect(l.length, 3);
+    });
+    test('shortest first when chosen', () {
+      expect(Routing.pickTop([a, b, c, d], by: 'short').first, same(d));
+    });
+    test('three or fewer routes are all kept', () {
+      expect(Routing.pickTop([a, b], by: 'fast').length, 2);
     });
   });
 

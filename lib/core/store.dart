@@ -97,6 +97,24 @@ class Store {
   // ---- buckets ----
   static dynamic get(String st, String k) => _dec(_m[st]?[k]);
 
+  // ---- road data (routes, road distances): fetched again once old, because roads change ----
+  /// Saved road data older than this is fetched again when online; offline any age is used.
+  static const roadTtl = 7 * 86400000;
+
+  /// The saved road data for [k]: null when there is none, or when [online] and it is older than [roadTtl]
+  /// (also data saved before it had a date: its age is unknown).
+  static dynamic getRoad(String k, {required bool online}) {
+    final v = get('r', k);
+    if (v is Map && v.containsKey('_t') && v.containsKey('v')) {
+      final t = v['_t'];
+      if (online && (t is! num || DateTime.now().millisecondsSinceEpoch - t > roadTtl)) return null;
+      return v['v'];
+    }
+    return online ? null : v;
+  }
+
+  static Future<void> putRoad(String k, dynamic v) => put('r', k, {'_t': DateTime.now().millisecondsSinceEpoch, 'v': v});
+
   static Future<void> put(String st, String k, dynamic v) async {
     final s = jsonEncode(v);
     final b = _b(st)
