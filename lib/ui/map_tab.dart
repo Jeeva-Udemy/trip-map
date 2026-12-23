@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../core/log.dart';
 import '../core/store.dart';
 import '../core/util.dart';
+import '../services/crossings.dart';
 import '../services/diary_store.dart';
 import '../services/friends.dart';
 import '../services/map_extras.dart';
@@ -66,6 +67,8 @@ class _MapTabState extends State<MapTab> {
     super.initState();
     app.sheetReq.addListener(_sheet);
     app.barMinReq.addListener(_bar);
+    Crossings.i.addListener(app.crossingsChanged);
+    Crossings.onNew = (_) => app.toast('🛣️ New road crossing learned here: it is on your map and in your routes now', ms: 6000);
     // a hazard / diary photo marker tapped on the map
     MapExtras.onTap = (k) {
       if (!mounted) return;
@@ -115,6 +118,7 @@ class _MapTabState extends State<MapTab> {
   void dispose() {
     app.sheetReq.removeListener(_sheet);
     app.barMinReq.removeListener(_bar);
+    Crossings.i.removeListener(app.crossingsChanged);
     sideSc.dispose();
     super.dispose();
   }

@@ -148,6 +148,9 @@ class Leg {
   List<double>? cum;
   double len = 0;
 
+  /// Learned road crossings this route uses: id → metres along the line (see core/crossings.dart).
+  Map<String, double> xs = {};
+
   /// Speed limits along the line, only where they change: [[point index, km/h], …] (0 = not known).
   /// From OSRM's maxspeed annotations or TomTom's speed-limit sections.
   List<List<int>> sl = [];

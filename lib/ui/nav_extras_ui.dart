@@ -291,7 +291,7 @@ void openNavSettings(BuildContext context) {
               gap(6),
               const VehicleIconPicker('car'),
               gap(10),
-              mu('Bike icon (when you navigate by two-wheeler)'),
+              mu('Bike icon (when you navigate by bike)'),
               gap(6),
               const VehicleIconPicker('bike'),
               StatefulBuilder(

@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import '../core/store.dart';
 import 'common.dart';
 
-/// The vehicle shown on the map while navigating: one of the 3D pictures, or the simple top view.
-/// The map registers each picture as `nav-bike-KEY` / `nav-car-KEY`.
+/// The vehicle shown on the map while navigating: one of the 3D ones (it turns and, a bike, leans with the road, see
+/// vehicle_sprites.dart), or the simple top view. Map icon: `nav-bike-KEY` / `nav-car-KEY`.
 class VehicleIcons {
   /// key, picture, name
   static const bikes = [
@@ -40,7 +40,7 @@ class VehicleIcons {
   }
 }
 
-/// "Bike icon" / "Car icon" in Voice & navigation. The chosen one floats gently with its ring glowing.
+/// "Bike icon" / "Car icon" in Voice & navigation. The chosen one floats gently, its tile glowing.
 class VehicleIconPicker extends StatefulWidget {
   final String kind; // 'bike' | 'car'
   const VehicleIconPicker(this.kind, {super.key});

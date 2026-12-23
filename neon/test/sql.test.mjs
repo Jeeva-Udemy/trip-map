@@ -200,3 +200,34 @@ describe('admin: update and delete live places', () => {
     expect((await q(sqlAfter("case 'mapPlaceDelete'"), ['MU1'])).rowCount).toBe(1);
   });
 });
+
+describe('road crossings learned from driving', () => {
+  const near = [12, 12.2, 78, 78.3];
+  const lnAdd = src.indexOf("case 'lnAdd'");
+  const after = (s) => { // the first SQL string after [s] inside lnAdd
+    const i = src.indexOf(s, lnAdd), a = src.indexOf('`', i), b = src.indexOf('`', a + 1);
+    return src.slice(a + 1, b);
+  };
+  const same = (a, b, hi, ho) => q(after('const same ='), [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.abs(((ho - hi + 540) % 360) - 180)]);
+  const list = async () => (await q(sqlAfter('async function linksNear'), near)).rows;
+
+  test('others see it only after two different drivers', async () => {
+    const a = [12.1100, 78.1510], b = [12.1100, 78.1511];
+    await q(after("newId('L')"), ['L1', ...a, ...b, 10, 190, 'a@x']);
+    expect(await list()).toHaveLength(0);
+    await q(after('if (same)'), ['L1', 'a@x']); // the same driver again does not count
+    expect(await list()).toHaveLength(0);
+    await q(after('if (same)'), ['L1', 'b@x']);
+    const l = await list();
+    expect(l).toHaveLength(1);
+    expect(l[0]).toMatchObject({ id: 'L1', n: 2, hi: 10, ho: 190 });
+    expect(JSON.stringify(l)).not.toContain('@'); // never who drove it
+  });
+  test('the same crossing is found driven either way, another turn or place is not', async () => {
+    const a = [12.11005, 78.1510], b = [12.11005, 78.1511];
+    expect((await same(a, b, 12, 188)).rows).toHaveLength(1);
+    expect((await same(b, a, 190, 10)).rows).toHaveLength(1);
+    expect((await same(a, b, 10, 100)).rows).toHaveLength(0);
+    expect((await same([12.112, 78.151], [12.112, 78.1511], 10, 190)).rows).toHaveLength(0);
+  });
+});

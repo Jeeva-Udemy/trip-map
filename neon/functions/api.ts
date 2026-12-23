@@ -457,6 +457,17 @@ async function hazardsNear(lat: number, lng: number, r: number) {
   return { ok: true, hazards: rows.map((x) => ({ ...x, t: Number(x.t) })) };
 }
 
+// ---------------------------------------------------------------- road crossings learned from driving
+async function linksNear(lat: number, lng: number, r: number) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw 'Bad location.';
+  const km = Math.min(150, Math.max(1, r / 1000)), dLat = km / 111, dLng = km / (111 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+  // two different drivers must have used it: one GPS error or one wrong turn never changes other people's routes
+  const { rows } = await q(`select id, alat, alng, blat, blng, hin as hi, hout as ho, cardinality(drivers) as n
+      from road_links where cardinality(drivers) >= 2 and alat between $1 and $2 and alng between $3 and $4
+      order by updated desc limit 800`, [lat - dLat, lat + dLat, lng - dLng, lng + dLng]);
+  return { ok: true, links: rows };
+}
+
 // ---------------------------------------------------------------- groups: shared trip, votes, arrivals, expenses
 async function needMember(code: string, email: string) {
   if (!(await q('select 1 from friend_members where code=$1 and email=$2', [code, email])).rowCount) throw 'You are not in this group.';
@@ -1217,6 +1228,29 @@ async function post(b: Record<string, any>): Promise<Record<string, unknown>> {
       return { ok: true };
     }
 
+    // ------------------------------------------------ road crossings learned from driving
+    case 'lnAdd': { // sent by the app by itself after you drove over a crossing the map does not have
+      const pt = (v: unknown) => (Array.isArray(v) ? [num(v[0]), num(v[1])] : [NaN, NaN]);
+      const [alat, alng] = pt(b.a), [blat, blng] = pt(b.b), hi = num(b.hi), ho = num(b.ho);
+      if (!(Math.abs(alat) <= 90 && Math.abs(blat) <= 90 && Math.abs(alng) <= 180 && Math.abs(blng) <= 180 && hi >= 0 && hi <= 360 && ho >= 0 && ho <= 360)) throw 'Bad location.';
+      const mLat = (blat - alat) * 110540, mLng = (blng - alng) * 111320 * Math.cos(alat * Math.PI / 180);
+      if (Math.hypot(mLat, mLng) > 80) throw 'Bad crossing.'; // a crossing is a few metres long
+      const n = (await q(`select count(*)::int as n from road_links where $1 = any(drivers) and updated > now() - interval '1 day'`, [u.email])).rows[0].n;
+      if (n >= 40) return { ok: true, skipped: true };
+      // the same crossing (its middle within ~30 m, the same kind of turn), driven either way
+      const same = (await q(`select id from road_links where abs((alat+blat)/2 - $1) < 0.00027 and abs((alng+blng)/2 - $2) < 0.00027
+          and abs(abs(mod((hout - hin + 540)::numeric, 360) - 180) - $3) < 45 order by cardinality(drivers) desc limit 1`,
+        [(alat + blat) / 2, (alng + blng) / 2, Math.abs(((ho - hi + 540) % 360) - 180)])).rows[0];
+      if (same) {
+        await q(`update road_links set drivers = case when $2 = any(drivers) then drivers else (drivers || $2)[1:50] end, updated = now() where id=$1`, [same.id, u.email]);
+        return { ok: true, id: same.id, merged: true };
+      }
+      const id = newId('L');
+      await q(`insert into road_links (id, alat, alng, blat, blng, hin, hout, drivers) values ($1,$2,$3,$4,$5,$6,$7,array[$8])`,
+        [id, alat, alng, blat, blng, hi, ho, u.email]);
+      return { ok: true, id };
+    }
+
     // ------------------------------------------------ road hazards
     case 'hzAdd': { // one tap while navigating: speed breaker / pothole / police / accident / flood
       const type = Object.keys(HAZARDS).includes(String(b.type)) ? String(b.type) : 'other';
@@ -1580,6 +1614,7 @@ app.get('/', async (c) => {
       case 'mapPlaces': return c.json(await mapPlaces(num(p('lat')), num(p('lng')), num(p('r')) || 3000, str(p('q'), 80)));
       case 'picks': return c.json(await picks(str(p('q'), 80), num(p('lat')), num(p('lng'))));
       case 'hazards': return c.json(await hazardsNear(num(p('lat')), num(p('lng')), num(p('r')) || 30000));
+      case 'links': return c.json(await linksNear(num(p('lat')), num(p('lng')), num(p('r')) || 30000));
       case 'templates': {
         const { rows } = await q(`select id, title, dest, lat, lng, days, about, trip from trip_templates where active order by created desc limit 100`);
         return c.json({ ok: true, templates: rows });

@@ -484,11 +484,11 @@ class RoutesPanel extends StatelessWidget {
     final al = r.alts.isNotEmpty ? r.alts : <RouteAlt>[r];
     final tt = a.trafficInfo(r);
     a.prefetchModes();
-    final modeLbl = {'car': '${fmt(r.min)} · ${r.km.toStringAsFixed(0)} km', 'train': 'Train', 'bike': 'Two-wheeler', 'bus': 'Bus'};
+    final modeLbl = {'car': '${fmt(r.min)} · ${r.km.toStringAsFixed(0)} km', 'train': 'Train', 'bike': 'Bike', 'bus': 'Bus'};
     final sub = a.rcMode == 'car'
         ? '${d.stops.isNotEmpty ? '${d.stops.length} stop${d.stops.length > 1 ? 's' : ''} · ' : ''}${r.via.isNotEmpty ? 'via ${r.via} · ' : ''}${tt.$2}${al.length > 1 ? ' · ${al.length} routes' : ''}'
         : a.rcMode == 'bike'
-            ? 'Two-wheeler routes'
+            ? 'Bike routes'
             : 'Step-by-step directions';
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -525,7 +525,7 @@ class RoutesPanel extends StatelessWidget {
         if (a.rcOpen) ...[
           gap(6),
           Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final m in [('car', 'Car'), ('train', 'Train'), ('bus', 'Bus'), ('bike', 'Two-wheeler')])
+            for (final m in [('car', 'Car'), ('train', 'Train'), ('bus', 'Bus'), ('bike', 'Bike')])
               ChoiceChip(
                 avatar: Icon(routeModeIcon(m.$1), size: 18),
                 showCheckmark: false,
@@ -604,7 +604,7 @@ class RoutesPanel extends StatelessWidget {
             a.bikeSel = k;
             a.showModeOnMap('bike');
           }),
-        mu('Two-wheeler routes${a.bikeList.isNotEmpty && a.bikeList.first.src == 'tomtom' ? ' with live traffic' : ''}. Tap a route to see it on the map.',
+        mu('Bike routes${a.bikeList.isNotEmpty && a.bikeList.first.src == 'tomtom' ? ' with live traffic' : ''}. Tap a route to see it on the map.',
             size: 12),
       ];
     }

@@ -1,5 +1,6 @@
 import '../core/models.dart';
 import '../core/util.dart';
+import 'crossings.dart';
 import 'routing.dart';
 
 /// Where the app's road data comes from (repository pattern): road routes, the roads through a list of points,
@@ -26,20 +27,33 @@ abstract class Roads {
 }
 
 /// The real roads: OSRM (free), with TomTom live traffic when it is set up (see [Routing]).
+/// Road crossings the map does not have, learned from driving, shorten the routes (see [Crossings]).
 class LiveRoads implements Roads {
   const LiveRoads();
   @override
   Future<List<RouteAlt>> routes(Pt from, Pt to, List<Pt> stops, {String tm = 'car'}) =>
-      Routing.altRoutes(from, to, stops, tm: tm);
+      _routes(from, to, stops, tm);
+
+  Future<List<RouteAlt>> _routes(Pt from, Pt to, List<Pt> stops, String tm) async {
+    final l = await Future.wait([
+      Routing.altRoutes(from, to, stops, tm: tm),
+      // other drivers' crossings around the start, fetched meanwhile (never waited for longer than the 3 s)
+      Crossings.i.refresh(from.ll).timeout(const Duration(seconds: 3), onTimeout: () {}).then((_) => <RouteAlt>[]),
+    ]);
+    // a route may now be the shortest / fastest one: put them in order again
+    return Routing.rank(Crossings.i.applyAll(l.first));
+  }
+
   @override
   Future<List<Leg?>> legs(String mode, List<LL> pts, {bool nocache = false}) =>
-      Routing.routeLegs(mode, pts, nocache: nocache);
+      Routing.routeLegs(mode, pts, nocache: nocache).then((l) => mode == 'foot' ? l : [for (final x in l) x == null ? null : Crossings.i.apply(x)]);
   @override
   Future<List<List<double?>>> matrix(List<LL> pts) => Routing.matrix(pts);
   @override
   Future<List<List<double?>>> table(LL src, List<LL> pts) => Routing.table(src, pts);
   @override
-  Future<Leg> leg(LL a, LL b, String mode) => Routing.legRoute(a, b, mode);
+  Future<Leg> leg(LL a, LL b, String mode) =>
+      Routing.legRoute(a, b, mode).then((l) => mode == 'foot' ? l : Crossings.i.apply(l));
 }
 
 /// Made-up roads for tests: straight lines, road km = straight km × [wind].

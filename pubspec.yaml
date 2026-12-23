@@ -41,5 +41,5 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/vehicles/   # the 3D bike riders for navigation
+    - assets/vehicles/   # the 3D cars and bikes for navigation
 

@@ -12,6 +12,23 @@ mixin NavM on AppBase, TripsM {
   /// Where you were on each road last time (metres along it): the next fix is searched near there.
   final _lastS = Expando<double>();
 
+  /// The road followed last (kept while you are off it).
+  Leg? _onLeg;
+
+  /// A crossing was learned, or other drivers' ones arrived: the road still ahead of you may be shorter now.
+  void crossingsChanged() {
+    notifyListeners(); // drawn on the map
+    final p = trk.navLeg, t = navTarget();
+    if (!navOn || p == null || t == null) return;
+    final c = cands().where((x) => identical(x.p, p) && x.to == t).toList();
+    if (c.isEmpty) return;
+    final n = Crossings.i.apply(p, after: trk.navS + 80);
+    if (identical(n, p)) return;
+    trk.rr = (p: n, to: t, steps: n.steps, min: n.min);
+    toast('🛣️ Shorter way over a road crossing: ${fmt(n.min)}', ms: 5000);
+    navUpdate();
+  }
+
   // ---------- place details ----------
   int detIdx = -1;
   final Map<String, Journey> detRes = {};
@@ -335,6 +352,8 @@ mixin NavM on AppBase, TripsM {
   void stopTrk() {
     _gpsF.reset();
     _spdT?.cancel();
+    Crossings.i.stop();
+    _onLeg = null;
     if (trk.on && dest != null && dest!.track.isNotEmpty) storeTrip(dest!);
     trk.on = false;
     navOn = false;
@@ -439,15 +458,18 @@ mixin NavM on AppBase, TripsM {
   /// [near]: where you were on this road last time (metres along it). Then only the road from 300 m behind to
   /// 2 km ahead is searched (a few dozen segments instead of every one of thousands on a long route); the
   /// whole road is searched only when nothing close is found there.
-  ({double d, double s, double a, double o}) proj(Leg p, double a, double o, {double? near}) {
+  ///
+  /// [h]: the way you are driving. The two sides of a divided road are only a few metres apart, less than the GPS
+  /// error: the side that goes your way is chosen, not simply the nearest line.
+  ({double d, double s, double a, double o}) proj(Leg p, double a, double o, {double? near, double? h}) {
     prep(p);
     final n = p.pts.length - 1;
     if (near != null && n > 64) {
       final c = p.cum!;
-      final w = _projRange(p, a, o, _cumIdx(c, near - 300), _cumIdx(c, near + 2000) + 1);
+      final w = _projRange(p, a, o, _cumIdx(c, near - 300), _cumIdx(c, near + 2000) + 1, h);
       if (w.d <= 60) return w;
     }
-    return _projRange(p, a, o, 0, n);
+    return _projRange(p, a, o, 0, n, h);
   }
 
   /// Index of the last point at or before [m] metres along (binary search on the running totals).
@@ -466,17 +488,22 @@ mixin NavM on AppBase, TripsM {
     return lo;
   }
 
-  ({double d, double s, double a, double o}) _projRange(Leg p, double a, double o, int from, int to) {
+  ({double d, double s, double a, double o}) _projRange(Leg p, double a, double o, int from, int to, [double? h]) {
     final k = math.cos(a * math.pi / 180) * 111320;
     const kk = 110540.0;
     var best = (d: 1e9, s: 0.0, a: a, o: o);
+    var bestC = 1e9;
     for (var i = math.max(0, from); i < math.min(to, p.pts.length - 1); i++) {
       final aa = p.pts[i], bb = p.pts[i + 1];
       final ax = (aa.o - o) * k, ay = (aa.a - a) * kk, dx = (bb.o - aa.o) * k, dy = (bb.a - aa.a) * kk;
       final l2 = dx * dx + dy * dy;
       final t = l2 > 0 ? (-(ax * dx + ay * dy) / l2).clamp(0.0, 1.0).toDouble() : 0.0;
       final px = ax + t * dx, py = ay + t * dy, d = math.sqrt(px * px + py * py);
-      if (d < best.d) best = (d: d, s: p.cum![i] + t * (p.cum![i + 1] - p.cum![i]), a: a + py / kk, o: o + px / k);
+      // a line that goes the other way counts as 25 m further off
+      final c = h != null && l2 > 0 && angDiff(math.atan2(dx, dy) * 180 / math.pi, h) > 100 ? d + 25 : d;
+      if (c >= bestC) continue;
+      bestC = c;
+      best = (d: d, s: p.cum![i] + t * (p.cum![i + 1] - p.cum![i]), a: a + py / kk, o: o + px / k);
     }
     return best;
   }
@@ -564,12 +591,13 @@ mixin NavM on AppBase, TripsM {
     if (!check && now - trk.rrT < 8000) return;
     trk.rrT = now;
     trk.rrBusy = true;
+    if (!check) Crossings.i.left(_onLeg, LL(pos.a, pos.o), pos.h);
     final m = navMode();
     final here = LL(pos.a, pos.o);
     final off = !Net.online;
     final Future<List<Leg>> job = off
         // no signal: work the way out on the phone, on the roads saved around the route
-        ? OfflineRouter.i.route(here, t.ll).then((l) => l == null ? <Leg>[] : [l])
+        ? OfflineRouter.i.route(here, t.ll).then((l) => l == null ? <Leg>[] : [Crossings.i.apply(l)])
         : (m == 'car' || m == 'moto')
         ? roads.routes(Pt('My location', pos.a, pos.o), Pt(t.n, t.a, t.o), const [],
                 tm: m == 'moto' ? 'motorcycle' : 'car')
@@ -607,7 +635,7 @@ mixin NavM on AppBase, TripsM {
     ({({Leg p, Place to, List<RStep> steps, double min}) c, ({double d, double s, double a, double o}) r})? best;
     for (final c in cands()) {
       if (c.p.pts.length < 2) continue;
-      final r = proj(c.p, pos.a, pos.o, near: _lastS[c.p]);
+      final r = proj(c.p, pos.a, pos.o, near: _lastS[c.p], h: trk.spd > 2 ? pos.h : null);
       _lastS[c.p] = r.s;
       if (best == null || r.d < best.r.d) best = (c: c, r: r);
     }
@@ -627,6 +655,7 @@ mixin NavM on AppBase, TripsM {
       trk.offN++;
     }
     trk.navLeg = null;
+    trk.snap = false;
     trk.navHint = '';
     trk.navLanes = '';
     trk.navMod = '';
@@ -635,8 +664,12 @@ mixin NavM on AppBase, TripsM {
       trk
         ..navLeg = p
         ..navS = r.s;
+      _onLeg = p;
       // on the road: drawn on it, pointing along it (turns follow the road's own bends, not GPS noise)
-      if (r.d < 30) trk.disp = (a: r.a, o: r.o, acc: pos.acc, h: _roadHeading(p, r.s) ?? pos.h);
+      if (r.d < 30) {
+        trk.disp = (a: r.a, o: r.o, acc: pos.acc, h: _roadHeading(p, r.s) ?? pos.h);
+        trk.snap = true;
+      }
       final rem = math.max(0.0, p.len - r.s);
       var sum = 0.0;
       final ds = <double>[];
@@ -799,6 +832,12 @@ mixin NavM on AppBase, TripsM {
     Friends.i.gps(c.latitude, c.longitude, c);
     recTrack(c);
     navUpdate();
+    // learns road crossings the map does not have (only when driving or riding)
+    if (navMode() == 'car' || navMode() == 'moto') {
+      final me = LL(c.latitude, c.longitude);
+      Crossings.i.fix(Fix(me, c.heading, spd, acc, c.timestamp.millisecondsSinceEpoch), trk.navLeg ?? _onLeg);
+      Crossings.i.refresh(me);
+    }
     updDist();
     if (trk.follow) {
       final d = trk.disp ?? trk.pos!;

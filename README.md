@@ -47,6 +47,12 @@ iOS background location) · speed and speed-limit sign with an over-limit warnin
 Waze-style hazard reports (speed breaker, pothole, police, accident, water) with a warning ~300 m before ·
 avoid tolls / highways / ferries · petrol, CNG and EV chargers within 2 km of the road (tap Go for a detour) ·
 "Next stop" widget on the Android home screen.
+The 3D car / bike is seen from behind, drives along the road and turns into every bend (a bike leans); its pictures are
+made with `tool/vehicles/render.py` (Blender) into `assets/vehicles/*_3d.webp`.
+**Missing road crossings** — when you make a U-turn or cross to a side road where the map has no crossing (a gap in the
+median, for example), the app learns it: `lib/core/crossings.dart` compares your GPS track with OpenStreetMap's roads. From then on
+it is drawn on the map and routes use it. Signed-in users share the two ends of the crossing (never the trip); others get
+it after two different drivers used it (table `road_links`, `neon/sql/011_road_links.sql`).
 **Trip planning** — opening hours (OpenStreetMap) with closed days planned around · arrive / leave times per place,
 sunrise and sunset spots at the right time (⋯ → day start time) · 💰 budget (fuel, fees, food, stay, tolls, split per
 person) · 🏨 stay / 🍽 eat near each night's last stop · weather and rain warnings per day (Open-Meteo) ·

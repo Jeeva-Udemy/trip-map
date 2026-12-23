@@ -110,12 +110,14 @@ class OfflineRouter extends ChangeNotifier {
     }
   }
 
-  static Future<String> _ask(String q) async {
+  static Future<String> _ask(String q) async => jsonEncode(await ask(q, ms: 150000));
+
+  /// Asks OpenStreetMap's road data (Overpass) question [q]: the next server when one is busy.
+  static Future<dynamic> ask(String q, {int ms = 40000}) async {
     Object? last;
     for (final u in _op) {
       try {
-        final r = await Net.postForm(u, 'data=${Uri.encodeComponent(q)}', ms: 150000);
-        return jsonEncode(r);
+        return await Net.postForm(u, 'data=${Uri.encodeComponent(q)}', ms: ms);
       } catch (e) {
         last = e;
       }

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../core/crossings.dart';
 import '../core/models.dart';
 import '../core/place_types.dart';
 import '../core/plan_algo.dart';
@@ -17,6 +18,7 @@ import '../services/auth.dart';
 import '../services/autocomplete.dart';
 import '../services/backend.dart';
 import '../services/bg_location.dart';
+import '../services/crossings.dart';
 import '../services/day_plan.dart';
 import '../services/details.dart';
 import '../services/geocode.dart';
@@ -86,6 +88,8 @@ class Trk {
   // the road being followed and how far along it you are (metres) — the part behind you is drawn grey
   Leg? navLeg;
   double navS = 0;
+  // you are drawn on that road (not beside it, where the GPS says you are)
+  bool snap = false;
   // speed limit of the road you are on (km/h, 0 = not known) and whether you are over it
   int limit = 0;
   bool over = false;
