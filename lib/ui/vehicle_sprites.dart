@@ -1,76 +1,138 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/widgets.dart';
 
-/// The 3D car / bike shown while navigating: one picture sheet per vehicle (assets/vehicles/NAME_3d.webp) with the
-/// vehicle seen from behind and above, turned to every side — and for the bike also leaning into the bend. The map
-/// shows the picture that fits the direction at each moment, so the vehicle turns and leans like a real one.
-/// The sheets are made with tool/vehicles/render.py.
+/// The car / bike shown while navigating: one picture sheet per vehicle (assets/vehicles/NAME_3d.webp) with its 3D
+/// model (built from the reference sheet) seen from every side. Made with tool/vehicles/from_sheet.py.
 class VehicleSprites {
-  static const cellW = 256, cellH = 224, cols = 10;
+  static const cols = 10, count = 76;
 
-  /// Degrees: small steps while driving ahead (turning a little left / right), larger ones to the sides.
-  static const _near = [-30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30];
-  static const _leans = [-24, -12, 0, 12, 24];
+  /// Turned at most [_near] degrees from straight ahead: a picture every [_step] degrees; further round: every 10.
+  static const _near = 48, _step = 2;
 
-  /// How far below the middle of a picture the vehicle stands on the road (pixels).
-  static const groundCar = 23.0, groundBike = 53.2;
+  /// The largest lean of a bike, and how far the camera may lag behind a turn (degrees).
+  static const maxLean = 24.0, maxYaw = 45.0;
 
-  /// The largest lean there is a picture for.
-  static const maxLean = 24.0;
+  static bool isBike(String v) => v.startsWith('bike');
 
-  /// (direction, lean) of every picture in the sheet, in order.
-  static List<(int, int)> frames(bool bike) => [
-        for (final l in bike ? _leans : const [0])
-          for (final y in _near) (y, l),
-        for (var y = 40; y <= 320; y += 10) (y, 0),
-      ];
+  /// Size of one picture in the sheet (pixels).
+  static int cellW(bool bike) => bike ? 256 : 352;
+  static int cellH(bool bike) => bike ? 256 : 208;
 
-  static String _name(String v, int yaw, int lean) => 'v3-$v-$yaw-$lean';
+  /// Width of a picture on the screen (points).
+  static double width(String v) => isBike(v) ? 108 : 158;
 
-  /// The picture of [v] for a vehicle turned [yaw] degrees from straight up on the screen (+ = right) and leaning
-  /// [lean] degrees, and how much to turn that picture to make up the small rest.
-  static ({String icon, double rot}) pick(String v, double yaw, double lean) {
+  /// The point of the picture that stands on your position (0..1 from the left / top): under the vehicle, so that
+  /// the blue route ahead comes out from behind it and only grey road shows around the back tyres.
+  static Offset ground(String v) => Offset(.5, isBike(v) ? .690 : .644);
+
+  /// Where a bike's back tyre touches the road (0..1 from the top of the picture).
+  static const _tyre = .860;
+
+  /// The pictures for a vehicle turned [yaw] degrees (+ = right) and how strong each one is drawn: two neighbours are
+  /// mixed, so it doesn't turn in steps.
+  static List<({int cell, double alpha})> frames(double yaw) {
     final y = (yaw + 540) % 360 - 180; // -180..180
-    if (y.abs() <= 35) {
-      final fy = ((y / 5).round() * 5).clamp(-30, 30);
-      final bike = v.startsWith('bike');
-      final fl = bike ? ((lean / 12).round() * 12).clamp(-24, 24) : 0;
-      return (icon: _name(v, fy, fl), rot: (y - fy) * .6 + (bike ? (lean - fl) * .9 : 0));
+    if (y.abs() > _near + 1) {
+      final far = (((y + 360) % 360) / 10).round().clamp(5, 31); // 50, 60 … 310 degrees
+      return [(cell: count - 27 + far - 5, alpha: 1.0)];
     }
-    final far = (((y + 360) % 360) / 10).round() * 10;
-    return (icon: _name(v, far.clamp(40, 320), 0), rot: 0);
+    const last = _near ~/ _step;
+    final a = (y / _step).clamp(-last * 1.0, last * 1.0), i = a.floor(), mix = a - i;
+    return [
+      (cell: i + last, alpha: 1.0),
+      if (mix > .02) (cell: i + 1 + last, alpha: mix),
+    ];
   }
 
-  /// Cuts the sheet of [v] ('car_black', 'bike_red'…) into its pictures and gives each one to [add].
-  static Future<void> load(String v, Future<void> Function(String name, Uint8List png) add) async {
+  static Rect _cell(bool bike, int i) {
+    final w = cellW(bike) * 1.0, h = cellH(bike) * 1.0;
+    return Rect.fromLTWH((i % cols) * w, (i ~/ cols) * h, w, h);
+  }
+
+  static final _sheets = <String, ui.Image>{};
+
+  /// The sheet of [v] ('car_black', 'bike_red'…), read once.
+  static Future<ui.Image> sheet(String v) async {
+    final have = _sheets[v];
+    if (have != null) return have;
     final data = await rootBundle.load('assets/vehicles/${v}_3d.webp');
     final codec = await ui.instantiateImageCodec(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
-    final sheet = (await codec.getNextFrame()).image;
+    final img = (await codec.getNextFrame()).image;
     codec.dispose();
-    // a browser counts these pixels as screen points (2–3 pixels on a phone): half the size there
-    const k = kIsWeb ? .5 : 1.0;
-    final w = (cellW * k).round(), h = (cellH * k).round();
-    try {
-      final f = frames(v.startsWith('bike'));
-      for (var i = 0; i < f.length; i++) {
-        final rec = ui.PictureRecorder();
-        ui.Canvas(rec).drawImageRect(
-            sheet,
-            ui.Rect.fromLTWH((i % cols) * cellW * 1.0, (i ~/ cols) * cellH * 1.0, cellW * 1.0, cellH * 1.0),
-            ui.Rect.fromLTWH(0, 0, w * 1.0, h * 1.0),
-            ui.Paint()..filterQuality = ui.FilterQuality.medium);
-        final pic = rec.endRecording();
-        final img = await pic.toImage(w, h);
-        final png = await img.toByteData(format: ui.ImageByteFormat.png);
-        img.dispose();
-        pic.dispose();
-        if (png != null) await add(_name(v, f[i].$1, f[i].$2), png.buffer.asUint8List());
-      }
-    } finally {
-      sheet.dispose();
-    }
+    return _sheets[v] = img;
   }
+
+  /// Draws [v], its picture [w] wide, standing at [at], turned [yaw] and leaning [lean] degrees. Nothing when its
+  /// sheet is not read yet.
+  static void paint(Canvas cv, String v, Offset at, double w, double yaw, double lean) {
+    final img = _sheets[v];
+    if (img == null) return;
+    final bike = isBike(v), g = ground(v), h = w * cellH(bike) / cellW(bike);
+    final dst = Rect.fromLTWH(-g.dx * w, -g.dy * h, w, h);
+    final p = Paint()..filterQuality = FilterQuality.medium;
+    cv.save();
+    cv.translate(at.dx, at.dy);
+    if (bike && lean != 0) {
+      final tyre = (_tyre - g.dy) * h; // it leans over on its tyres
+      cv.translate(0, tyre);
+      cv.rotate(lean * math.pi / 180);
+      cv.translate(0, -tyre);
+    }
+    for (final f in frames(yaw)) {
+      p.color = Color.fromRGBO(0, 0, 0, f.alpha);
+      cv.drawImageRect(img, _cell(bike, f.cell), dst, p);
+    }
+    cv.restore();
+  }
+
+  /// The vehicle turned [yaw] as a picture for the map itself, [scale] pixels per point, its place on the road in the
+  /// middle.
+  static Future<Uint8List> icon(String v, double scale, double yaw) async {
+    await sheet(v);
+    final w = width(v) * scale, n = (w * 1.7).round();
+    final rec = ui.PictureRecorder();
+    paint(Canvas(rec), v, Offset(n / 2, n / 2), w, yaw, 0);
+    final pic = rec.endRecording();
+    final img = await pic.toImage(n, n);
+    final png = await img.toByteData(format: ui.ImageByteFormat.png);
+    img.dispose();
+    pic.dispose();
+    return png!.buffer.asUint8List();
+  }
+}
+
+/// What the vehicle drawn over the map looks like right now. The map moves under it, so it stands perfectly still on
+/// the screen and only turns and leans.
+class VehiclePose extends ChangeNotifier {
+  String? v; // null: not shown
+  double yaw = 0, lean = 0;
+
+  void set(String? v, double yaw, double lean) {
+    if (v == this.v && (yaw - this.yaw).abs() < .02 && (lean - this.lean).abs() < .02) return;
+    this.v = v;
+    this.yaw = yaw;
+    this.lean = lean;
+    notifyListeners();
+  }
+}
+
+class VehiclePainter extends CustomPainter {
+  final VehiclePose pose;
+
+  /// Where the map keeps your position on the screen.
+  final Offset at;
+  VehiclePainter(this.pose, this.at) : super(repaint: pose);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final v = pose.v;
+    if (v != null) VehicleSprites.paint(canvas, v, at, VehicleSprites.width(v), pose.yaw, pose.lean);
+  }
+
+  @override
+  bool shouldRepaint(VehiclePainter old) => old.at != at || old.pose != pose;
 }

@@ -1,8 +1,10 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter_map_app/core/crossings.dart';
 import 'package:flutter_map_app/core/models.dart';
 import 'package:flutter_map_app/core/util.dart';
+import 'package:flutter_map_app/ui/bike_icons.dart';
 import 'package:flutter_map_app/ui/vehicle_sprites.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -120,22 +122,22 @@ void main() {
   });
 
   group('3D vehicle pictures', () {
-    test('there is a picture for every direction and lean', () {
-      for (final v in ['car_black', 'bike_red']) {
-        final names = {for (final f in VehicleSprites.frames(v.startsWith('bike'))) 'v3-$v-${f.$1}-${f.$2}'};
-        for (var y = -360.0; y <= 360; y += 1.5) {
-          for (var l = -24.0; l <= 24; l += 4) {
-            final p = VehicleSprites.pick(v, y, l);
-            expect(names, contains(p.icon), reason: '$v $y $l');
-            expect(p.rot.abs(), lessThan(9));
-          }
-        }
+    test('every vehicle in the picker has its picture and its sheet', () {
+      for (final v in [...VehicleIcons.bikes, ...VehicleIcons.cars]) {
+        expect(File(v.$2).existsSync(), isTrue, reason: v.$2);
+        expect(File(v.$2.replaceAll('.png', '_3d.webp')).existsSync(), isTrue, reason: v.$2);
       }
     });
-    test('driving straight on: seen from behind, upright', () {
-      final p = VehicleSprites.pick('car_black', 0, 0);
-      expect(p.icon, 'v3-car_black-0-0');
-      expect(p.rot, 0);
+    test('driving straight on: one picture, seen from behind', () {
+      expect(VehicleSprites.frames(0), [(cell: 24, alpha: 1.0)]);
+    });
+    test('there is a picture for every direction', () {
+      for (var y = -360.0; y <= 360; y += .7) {
+        for (final f in VehicleSprites.frames(y)) {
+          expect(f.cell, inInclusiveRange(0, VehicleSprites.count - 1), reason: '$y');
+          expect(f.alpha, inInclusiveRange(0, 1));
+        }
+      }
     });
   });
 }

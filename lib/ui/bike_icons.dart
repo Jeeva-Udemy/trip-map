@@ -8,10 +8,12 @@ import 'common.dart';
 class VehicleIcons {
   /// key, picture, name
   static const bikes = [
-    ('b1', 'assets/vehicles/bike_black.png', 'Black'),
+    ('b1', 'assets/vehicles/bike_black.png', 'Stealth charcoal'),
+    ('b4', 'assets/vehicles/bike_white.png', 'White & red'),
+    ('b3', 'assets/vehicles/bike_green.png', 'Matte green'),
+    ('b5', 'assets/vehicles/bike_blue.png', 'Electric blue'),
+    ('b6', 'assets/vehicles/bike_orange.png', 'Sunset orange'),
     ('b2', 'assets/vehicles/bike_red.png', 'Red'),
-    ('b3', 'assets/vehicles/bike_green.png', 'Green'),
-    ('b4', 'assets/vehicles/bike_white.png', 'White'),
   ];
   static const cars = [
     ('c1', 'assets/vehicles/car_black.png', 'Stealth black'),
@@ -87,7 +89,8 @@ class _VehicleIconPickerState extends State<VehicleIconPicker> with SingleTicker
               Transform.translate(offset: Offset(0, on ? -3 * t : 0), child: Transform.scale(scale: on ? 1 + .04 * t : 1, child: child)),
               gap(4),
               Text(name,
-                  maxLines: 1,
+                  maxLines: 2,
+                  textAlign: TextAlign.center,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: TS.s, fontWeight: on ? FontWeight.w700 : FontWeight.w500)),
             ]),
@@ -106,7 +109,7 @@ class _VehicleIconPickerState extends State<VehicleIconPicker> with SingleTicker
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        height: 120,
+        height: 138, // names of two lines
         child: ListView(scrollDirection: Axis.horizontal, children: [
           for (final v in VehicleIcons.of(widget.kind)) _tile(v.$1, v.$2, v.$3),
           _tile('simple', null, 'Simple'),

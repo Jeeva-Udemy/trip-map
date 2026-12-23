@@ -90,6 +90,7 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     _deb?.cancel();
     c?.removeListener(_camMoved);
     _tk.dispose();
+    _pose.dispose();
     super.dispose();
   }
 
@@ -98,15 +99,19 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   // it is drawn to the new fix over the time until the next one, following every bend, at screen speed. The camera
   // moves with it in the same frame and turns a moment later than the vehicle: going into a bend you see the vehicle
   // turn first (a bike leans into it too), then the map comes round until the road ahead is up again.
+  // While following you, the 3D vehicle is drawn over the map by Flutter (VehiclePainter) at the point where the map keeps
+  // your position: it never trembles against the moving map. When you look around the map, it is an icon on the map.
   late final Ticker _tk = createTicker(_tick);
   ({double a, double o, double h})? _pFrom, _pTo, _pNow;
   String _ic = 'nav-car';
-  int _t0 = 0, _lastFix = 0, _lastPush = 0;
+  int _t0 = 0, _lastFix = 0, _lastPush = 0, _lastTail = 0;
   double _dur = 1000;
-  bool _pushing = false;
-  // driving along this road from _s0 to _s1 (metres), now at _s; null: straight from fix to fix (off the road)
+  bool _pushing = false; // an icon / line update is on its way to the map
+  int _moves = 0; // camera moves on their way
+  final _pose = VehiclePose();
+  // driving along this road: now at _s metres with _v m/s, the last fix was at _s1; null: straight from fix to fix
   Leg? _path;
-  double _s0 = 0, _s1 = 0, _s = 0;
+  double _s1 = 0, _s = 0, _v = 0;
   // the direction the vehicle is drawn in, the camera's, and how far the bike leans (degrees, + = right)
   double _veh = 0, _camB = 0, _lean = 0, _rate = 0;
   bool _camOn = false; // the camera direction is ours (following you)
@@ -159,21 +164,21 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     // first fix, or a jump (re-route, GPS back after a tunnel): go straight there
     if (cur == null || hav(cur.a, cur.o, a, o) * 1000 > 250) {
       _pFrom = _pTo = _pNow = to;
-      _s0 = _s1 = _s = s;
+      _s = s;
       _veh = h;
       _lean = _rate = 0;
+      _v = app.trk.spd;
       _dur = 1;
     } else {
       _pFrom = cur;
       _pTo = to;
-      _s0 = _s = math.max(0, from);
-      // a fix a little behind (GPS error): wait there, a vehicle doesn't slide backwards
-      _s1 = s < _s0 && _s0 - s < 20 ? _s0 : s;
+      _s = math.max(0, from);
       // glide over about the time between fixes (a little longer, so it never stops and starts)
       _dur = ((now - _lastFix) * 1.1).clamp(300, 1800).toDouble();
     }
+    _s1 = s;
     // much further along or back on the same road (a loop): not along the road, straight there
-    _path = leg != null && (_s1 - _s0).abs() <= 300 ? leg : null;
+    _path = leg != null && (_s1 - _s).abs() <= 300 ? leg : null;
     _lastFix = now;
     _t0 = now;
     _run();
@@ -181,7 +186,7 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
 
   void _run() {
     if (_tk.isActive) return;
-    _lastPush = DateTime.now().millisecondsSinceEpoch - 33;
+    _lastPush = DateTime.now().millisecondsSinceEpoch - 16;
     _tk.start();
   }
 
@@ -189,8 +194,9 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     if (_tk.isActive) _tk.stop();
     _pFrom = _pTo = _pNow = null;
     _path = _greyLeg = null;
-    _lean = _rate = 0;
+    _lean = _rate = _v = 0;
     _fol = _camOn = false;
+    _pose.set(null, 0, 0);
     _lastSig = '';
     _sent.remove('me'); // the normal drawing takes the vehicle back
     c?.setGeoJsonSource('tail', _none).catchError((_) {});
@@ -199,7 +205,7 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   static const _none = {'type': 'FeatureCollection', 'features': <dynamic>[]};
   String _lastSig = '';
 
-  /// The map was turned by hand: show the side of the vehicle that is seen from there.
+  /// The map was moved or turned by hand: the vehicle is an icon on the map, seen from that side (see _iconFor).
   void _camMoved() {
     if (_pTo != null && !_tk.isActive && !(_fol && app.trk.follow)) _run();
   }
@@ -208,18 +214,30 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     final m = c, to = _pTo, from = _pFrom;
     if (m == null || !ready || to == null || from == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (_pushing || now - _lastPush < 30) return; // ~30 frames a second is smooth and light on the phone
-    final ms = math.min(now - _lastPush, 200);
+    if (now - _lastPush < 6 || _moves > 1) return; // every screen frame, unless the map can't keep up
+    final ms = math.min(now - _lastPush, 100);
     _lastPush = now;
     final f = ((now - _t0) / _dur).clamp(0.0, 1.0);
     final p = _path;
     LL at;
     double h;
+    var still = f >= 1;
     if (p != null) {
-      _s = _s0 + (_s1 - _s0) * f;
+      // Where you should be by now: the last fix, and on from there at your speed until the next one is due (every 5 m or
+      // every second). The vehicle steers its own speed towards that, so it speeds up and slows down like a real one instead of
+      // changing pace at every fix; and it never rolls backwards.
+      final spd = app.trk.spd;
+      final due = spd > 0 ? (6000 / spd).clamp(1200, 2600) : 0; // ms
+      final err = _s1 + spd * math.min(now - _t0, due) / 1000 - _s;
+      final on = now - _t0 < due ? spd : 0.0; // no fix when one was due: you are stopping
+      final want = math.max(0.0, err > 40 ? err * 1.5 : math.min(on + err * .5, spd * 1.7 + 5));
+      _v += (want - _v) * _ease(ms, 450);
+      if (want < .05 && _v < .05) _v = 0;
+      _s = math.min(p.len, _s + _v * ms / 1000);
+      still = _v == 0 && want < .05 || _s >= p.len;
       at = _along(p, _s);
-      // the direction of the road under the vehicle, from its back wheels to just ahead of its front ones
-      final b0 = _along(p, _s - 4), b1 = _along(p, _s + 6);
+      // the direction of the road under the vehicle and just ahead: further ahead the faster you go
+      final b0 = _along(p, _s - 5), b1 = _along(p, _s + 7 + math.min(spd, 25) * .4);
       h = havLL(b0, b1) * 1000 > 1 ? bearing(b0, b1) : to.h;
     } else {
       at = LL(from.a + (to.a - from.a) * f, from.o + (to.o - from.o) * f);
@@ -230,57 +248,70 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     final v0 = _veh;
     _veh = _lerpH(_veh, h, _ease(ms, 220));
     // a rider leans with speed × how fast the bike turns, like in real life
-    _rate += (angTurn(v0, _veh) * 1000 / ms - _rate) * _ease(ms, 250);
-    final lean = math.atan(app.trk.spd * _rate * math.pi / 180 / 9.81) * 180 / math.pi * 1.4;
-    _lean += (lean.clamp(-VehicleSprites.maxLean, VehicleSprites.maxLean) - _lean) * _ease(ms, 200);
+    _rate += (angTurn(v0, _veh) * 1000 / ms - _rate) * _ease(ms, 300);
+    final lean = math.atan(app.trk.spd * _rate * math.pi / 180 / 9.81) * 180 / math.pi * 1.3;
+    _lean += (lean.clamp(-VehicleSprites.maxLean, VehicleSprites.maxLean) - _lean) * _ease(ms, 280);
 
     final hold = now < _holdUntil; // the flight to you (start, re-centre) is still going on
     final follow = _fol && app.trk.follow && !hold;
     final mapB = m.cameraPosition?.bearing ?? 0;
     if (follow) {
       if (!_camOn) _camB = mapB;
-      _camB = _lerpH(_camB, _veh, _ease(ms, 800));
+      _camB = _lerpH(_camB, _veh, _ease(ms, 900));
+      // in a tight turn (a U-turn) the map keeps up, so you never see the vehicle from the front
+      final lag = angTurn(_camB, _veh);
+      if (lag.abs() > VehicleSprites.maxYaw) _camB = (_veh - lag.sign * VehicleSprites.maxYaw + 360) % 360;
       _cz = _cz == null || _fz == null ? _fz : _cz! + (_fz! - _cz!) * _ease(ms, 400); // zoom / tilt ease in, never jump
       _ct = _ct == null || _ft == null ? _ft : _ct! + (_ft! - _ct!) * _ease(ms, 400);
     }
     _camOn = follow;
     final yaw = angTurn(follow ? _camB : mapB, _veh); // + = turned to the right on the screen
-    final settled = !hold && f >= 1 && angDiff(_veh, h) < .3 && _lean.abs() < .3 &&
+    final settled = !hold && still && angDiff(_veh, h) < .3 && _lean.abs() < .3 &&
         (!follow || angDiff(_camB, _veh) < .3 && ((_fz ?? 0) - (_cz ?? 0)).abs() < .01 && ((_ft ?? 0) - (_ct ?? 0)).abs() < .1);
 
     final v = _v3(_ic);
+    final over = follow && v != null && _loaded.contains(v); // drawn over the map, not on it
+    if (over) _pose.set(v, yaw, VehicleSprites.isBike(v) ? _lean : 0);
     Map<String, dynamic> props;
     if (v != null && _loaded.contains(v)) {
-      final s = VehicleSprites.pick(v, yaw, _lean);
-      props = {'v3': 1, 'ic': s.icon, 'r': (s.rot * 10).round() / 10, 'gy': v.startsWith('bike') ? 1 : 0};
+      props = {'v3': 1, 'ic': over ? '' : _iconFor(v, yaw)};
     } else {
       if (v != null) _loadV3(v);
       props = {'h': _veh, 'ic': v == null ? _ic : (v.startsWith('bike') ? 'nav-bike' : 'nav-car')};
     }
-    // the road driven since the last full drawing, grey right up to the vehicle
-    final tail = p != null && identical(p, _greyLeg) && _s > _greyTo ? _between(p, _greyTo, _s) : const <LL>[];
-    final sig = '${at.a},${at.o},$props,${tail.length}';
-    final jobs = <Future<void>>[
-      if (sig != _lastSig) ...[
-        m.setGeoJsonSource('me', {
-          'type': 'FeatureCollection',
-          'features': [_pt(at, props)]
-        }),
-        m.setGeoJsonSource('tail', tail.length < 2 ? _none : {
-          'type': 'FeatureCollection',
-          'features': [_grey(tail)]
-        }),
-      ],
-      if (follow)
-        m.moveCamera(CameraUpdate.newCameraPosition(CameraPosition(
-            target: LatLng(at.a, at.o), zoom: _cz ?? m.cameraPosition?.zoom ?? 16, bearing: _camB, tilt: _ct ?? 55))),
-    ];
-    _lastSig = sig;
-    if (jobs.isNotEmpty) {
-      _pushing = true;
-      Future.wait(jobs).catchError((_) => <void>[]).whenComplete(() => _pushing = false);
+    if (follow) {
+      _moves++;
+      Future<void>.value(m.moveCamera(CameraUpdate.newCameraPosition(CameraPosition(
+              target: LatLng(at.a, at.o), zoom: _cz ?? m.cameraPosition?.zoom ?? 16, bearing: _camB, tilt: _ct ?? 55))))
+          .catchError((_) {})
+          .whenComplete(() => _moves--);
     }
-    if (settled) _tk.stop();
+    // The icon on the map (when it is not drawn over it) and the road driven since the last full drawing, grey right up to the
+    // vehicle. Under the vehicle nobody sees the last metre: the line alone needs only ten updates a second.
+    if (!_pushing && (!over || settled || now - _lastTail > 100 || _lastSig == '')) {
+      final tail = p != null && identical(p, _greyLeg) && _s > _greyTo ? _between(p, _greyTo, _s) : const <LL>[];
+      final sig = '${at.a},${at.o},${over ? '' : props},${tail.length}';
+      if (sig != _lastSig) {
+        _lastSig = sig;
+        _lastTail = now;
+        _pushing = true;
+        Future.wait(<Future<void>>[
+          m.setGeoJsonSource('me', over ? _none : {
+            'type': 'FeatureCollection',
+            'features': [_pt(at, props)]
+          }),
+          m.setGeoJsonSource('tail', tail.length < 2 ? _none : {
+            'type': 'FeatureCollection',
+            'features': [_grey(tail)]
+          }),
+        ]).catchError((_) => <void>[]).whenComplete(() {
+          _pushing = false;
+          // the icon is on the map now: the one drawn over it can go (not before, or it would blink)
+          if (!over && _pTo != null) _pose.set(null, 0, 0);
+        });
+      }
+    }
+    if (settled && !_pushing) _tk.stop();
   }
 
   /// The road already driven: grey.
@@ -317,24 +348,50 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   static String? _v3(String ic) => _v3s[ic];
   final _loaded = <String>{}, _loading = <String>{};
 
-  /// Gives the pictures of vehicle [v] to the map (about a second; the simple icon is shown until then).
+  /// Reads the pictures of vehicle [v] and gives its icon to the map (the simple icon is shown until then).
   Future<void> _loadV3(String v) async {
     final m = c;
     if (m == null || _loaded.contains(v) || !_loading.add(v)) return;
     final seq = _styleLoads;
     try {
-      await VehicleSprites.load(v, (name, png) async {
-        if (seq != _styleLoads) throw 'new style'; // the map was drawn anew meanwhile: its pictures are gone
-        await m.addImage(name, png);
-      });
+      _dpr = kIsWeb ? 1.0 : MediaQuery.devicePixelRatioOf(context); // the map counts real pixels on a phone
+      final png = await VehicleSprites.icon(v, _dpr, 0);
+      if (seq != _styleLoads) return; // the map was drawn anew meanwhile
+      await m.addImage('v3-$v-0', png);
       if (seq == _styleLoads) {
         _loaded.add(v);
+        _icons['v3-$v-0'] = true;
         _lastSig = '';
         if (_pTo != null) _run();
       }
     } catch (e) {
       Log.add('map: vehicle $v not loaded ($e)'); // the simple icon stays; tried again when the map is drawn anew
     }
+  }
+
+  double _dpr = 1;
+
+  /// The icons given to the map: true = there, false = on its way.
+  final _icons = <String, bool>{};
+  String _lastIcon = '';
+
+  /// The map icon of [v] turned [yaw] degrees on the screen, while you look around the map. Each direction (every 10
+  /// degrees) is given to the map when it is first needed; until it is there, the one before is shown.
+  String _iconFor(String v, double yaw) {
+    final d = ((yaw + 360) % 360 / 10).round() % 36 * 10, k = 'v3-$v-$d';
+    final m = c, seq = _styleLoads;
+    if (_icons[k] == true) return _lastIcon = k;
+    if (m != null && !_icons.containsKey(k)) {
+      _icons[k] = false;
+      VehicleSprites.icon(v, _dpr, d * 1.0).then((png) async {
+        if (seq != _styleLoads) return;
+        await m.addImage(k, png);
+        if (seq != _styleLoads) return;
+        _icons[k] = true;
+        if (_pTo != null) _run();
+      }).catchError((e) => Log.add('map: icon $k not added ($e)'));
+    }
+    return _lastIcon.startsWith('v3-$v-') ? _lastIcon : 'v3-$v-0';
   }
 
   int _styleLoads = 0;
@@ -401,6 +458,9 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
     if (m == null) return;
     _sent.clear();
     _styleLoads++;
+    _moves = 0;
+    _icons.clear();
+    _lastIcon = '';
     _loaded.clear();
     _loading.clear();
     _lastSig = '';
@@ -555,26 +615,13 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
               iconAllowOverlap: true,
               iconIgnorePlacement: true),
           filter: ['!', ['has', 'v3']]);
-      // the 3D car / bike: the picture already shows it from the right side, so it stays upright on the screen
-      const k = kIsWeb ? .5 : 1.0; // the pictures are half the size there
+      // the 3D car / bike while you look around the map: upright on the screen
       await m.addSymbolLayer(
           'me',
           's-me3',
           SymbolLayerProperties(
               iconImage: ['get', 'ic'],
-              iconSize: [
-                'interpolate', ['linear'], ['zoom'],
-                10, ['match', ['get', 'gy'], 1, .8, .7],
-                16, ['match', ['get', 'gy'], 1, 1.1, .95],
-                19, ['match', ['get', 'gy'], 1, 1.35, 1.2],
-              ],
-              // where it stands on the road (not the picture's centre) is on your position
-              iconOffset: [
-                'match', ['get', 'gy'],
-                1, ['literal', [0, -VehicleSprites.groundBike * k]],
-                ['literal', [0, -VehicleSprites.groundCar * k]],
-              ],
-              iconRotate: ['get', 'r'],
+              iconSize: ['interpolate', ['linear'], ['zoom'], 10, .7, 16, 1.0],
               iconRotationAlignment: 'viewport',
               iconPitchAlignment: 'viewport',
               iconAllowOverlap: true,
@@ -591,6 +638,12 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
 
   double _lastH = 0;
   bool _navInset = false;
+
+  /// Where the map keeps your position while navigating, on a map of size [z] (see [_insets]).
+  Offset _youAt(Size z) {
+    final top = MediaQuery.sizeOf(context).height * .38;
+    return Offset(z.width / 2, top + (z.height - top - 90) / 2);
+  }
 
   /// While navigating, you sit low on the screen (more road ahead visible), like Google Maps.
   void _insets(bool nav) {
@@ -1446,7 +1499,19 @@ class TgMapState extends State<TgMap> with SingleTickerProviderStateMixin {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Stack(children: [
+        Positioned.fill(child: _map()),
+        // your car / bike while the map follows you
+        Positioned.fill(
+          child: IgnorePointer(
+            child: RepaintBoundary(
+              child: LayoutBuilder(builder: (_, z) => CustomPaint(painter: VehiclePainter(_pose, _youAt(z.biggest)))),
+            ),
+          ),
+        ),
+      ]);
+
+  Widget _map() {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (e) {

@@ -183,7 +183,7 @@ mixin NavM on AppBase, TripsM {
       // the bike chosen in Voice & navigation: one of the 3D riders (default the black one), or the simple top view
       final b = Store.ls('bikeIcon')?.toString();
       if (b == 'simple') return 'nav-bike';
-      return 'nav-bike-${const {'b1', 'b2', 'b3', 'b4'}.contains(b) ? b : 'b1'}';
+      return 'nav-bike-${const {'b1', 'b2', 'b3', 'b4', 'b5', 'b6'}.contains(b) ? b : 'b1'}';
     }
     if (m == 'train') return 'nav-train';
     if (m == 'bus') return 'nav-bus';
